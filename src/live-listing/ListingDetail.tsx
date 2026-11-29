@@ -23,6 +23,7 @@ import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
 import CostField, { useCost, useCostSupported } from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
+import { useSkin } from '../lib/skin'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -571,6 +572,31 @@ function SkuForm({
     ...(photo ? [] : [{ field: 'photo', message: 'A photo is required.' }]),
   ]
 
+  // Studio: labelled fields, and a List button that says what is missing (a
+  // disabled button with no reason sent a host on camera looking down to work
+  // it out). Classic is unchanged.
+  const studio = useSkin() === 'studio'
+  const empty = [
+    ...(photo ? [] : ['photo']),
+    ...(variant.trim() ? [] : ['name']),
+    ...(price.trim() ? [] : ['price']),
+    ...(stock.trim() ? [] : ['stock']),
+  ]
+  const fieldWord: Record<string, string> = {
+    photo: 'photo', variant_name: 'name', price: 'price', stock: 'stock', cost: 'cost', weight_kg: 'weight',
+  }
+  const listLabel =
+    busy === 'saving'
+      ? 'Listing…'
+      : !studio
+        ? `List ${identifier}`
+        : empty.length > 0
+          ? `Add ${empty.length > 1 ? empty.slice(0, -1).join(', ') + ' & ' + empty[empty.length - 1] : empty[0]} to list ${identifier}`
+          : problems.length > 0
+            ? `Check ${fieldWord[problems[0]!.field] ?? 'the details'} to list ${identifier}`
+            : `List ${identifier}`
+  const listDisabledStyle = studio ? 'disabled:bg-chip2 disabled:text-fg2' : 'disabled:opacity-40'
+
   async function save() {
     if (problems.length > 0) {
       setError(problems[0]!.message)
@@ -707,6 +733,12 @@ function SkuForm({
         ))}
       </div>
 
+      {studio && (
+        <div className="grid grid-cols-2 gap-2 text-xs leading-normal text-muted">
+          <span>Price (SGD) · buyers pay</span>
+          <span>Stock</span>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <div className="relative">
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-faint pointer-events-none">
@@ -716,7 +748,7 @@ function SkuForm({
             inputMode="decimal"
             value={price}
             onChange={(e) => setPrice(e.target.value)}
-            placeholder="Price"
+            placeholder={studio ? '18.90' : 'Price'}
             aria-label="Price in Singapore dollars"
             className="w-full bg-sunken border border-line rounded-lg pl-7 pr-3 h-11 text-sm text-fg outline-none focus:border-accent"
           />
@@ -725,12 +757,15 @@ function SkuForm({
           inputMode="numeric"
           value={stock}
           onChange={(e) => setStock(e.target.value)}
-          placeholder="Stock"
+          placeholder={studio ? 'e.g. 4' : 'Stock'}
           aria-label="Stock"
           className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
         />
       </div>
 
+      {studio && costSupported && (
+        <p className="text-xs leading-normal text-muted">Cost each · optional, never sent to TikTok</p>
+      )}
       {costSupported && (
         <CostField
           cost={unitCost.cost}
@@ -748,9 +783,9 @@ function SkuForm({
       <button
         onClick={save}
         disabled={busy !== '' || problems.length > 0}
-        className="hidden md:flex w-full min-h-11 items-center justify-center rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-40 text-sm font-semibold text-white transition-colors"
+        className={`hidden md:flex w-full min-h-11 items-center justify-center rounded-lg bg-accent hover:bg-accent-hover ${listDisabledStyle} text-sm font-semibold text-white transition-colors`}
       >
-        {busy === 'saving' ? 'Listing…' : `List ${identifier}`}
+        {listLabel}
       </button>
 
       {/*
@@ -769,9 +804,9 @@ function SkuForm({
           <button
             onClick={save}
             disabled={busy !== '' || problems.length > 0}
-            className="w-full min-h-11 flex items-center justify-center rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 text-[15px] font-semibold text-white transition-colors"
+            className={`w-full min-h-11 flex items-center justify-center rounded-xl bg-accent hover:bg-accent-hover ${listDisabledStyle} text-[15px] font-semibold text-white transition-colors`}
           >
-            {busy === 'saving' ? 'Listing…' : `List ${identifier}`}
+            {listLabel}
           </button>
         </div>
       </div>

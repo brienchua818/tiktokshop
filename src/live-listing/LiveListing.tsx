@@ -4,6 +4,7 @@ import type { Listing, Shop } from '../types'
 import ListingDetail from './ListingDetail'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
+import { useSkin } from '../lib/skin'
 
 /**
  * Pick the factory livestream to list against, or add a new one.
@@ -29,6 +30,9 @@ export default function LiveListing({
   const [hiding, setHiding] = useState<Listing | null>(null)
   const [busyId, setBusyId] = useState('')
   const [showRemoved, setShowRemoved] = useState(false)
+  // Studio leads each card with the name and says "Hide" in words; Classic is
+  // unchanged.
+  const studio = useSkin() === 'studio'
   // A failed remove or put back, shown where it was tapped: the page's own
   // error line is at the top, off screen on a phone with a long list.
   const [actionError, setActionError] = useState<{ id: string; text: string } | null>(null)
@@ -203,12 +207,28 @@ export default function LiveListing({
                     onClick={() => setSelected(listing)}
                     className="flex-1 min-w-0 text-left px-4 py-3"
                   >
-                    <p className="text-xs font-mono text-ref truncate">{listing.listing_id}</p>
-                    {listing.product_name && (
-                      <p className="text-sm text-fg font-medium mt-0.5">{listing.product_name}</p>
-                    )}
-                    {listing.supplier && (
-                      <p className="text-xs text-faint mt-0.5">{listing.supplier}</p>
+                    {studio ? (
+                      <>
+                        <p className="text-base text-fg font-semibold leading-snug">
+                          {listing.product_name || listing.listing_id}
+                        </p>
+                        {listing.supplier && (
+                          <p className="text-[13px] text-muted mt-0.5">{listing.supplier}</p>
+                        )}
+                        <p className="text-[11px] font-mono text-faint mt-1 truncate">
+                          TikTok ID {listing.listing_id}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-mono text-ref truncate">{listing.listing_id}</p>
+                        {listing.product_name && (
+                          <p className="text-sm text-fg font-medium mt-0.5">{listing.product_name}</p>
+                        )}
+                        {listing.supplier && (
+                          <p className="text-xs text-faint mt-0.5">{listing.supplier}</p>
+                        )}
+                      </>
                     )}
                   </button>
                   <button
@@ -218,9 +238,10 @@ export default function LiveListing({
                     }}
                     disabled={busyId === listing.listing_id}
                     aria-label={`Remove ${listing.product_name || listing.listing_id} from this list`}
-                    className="shrink-0 w-12 min-h-11 flex items-center justify-center text-faint hover:text-fg border-l border-line2 disabled:opacity-50"
+                    className={`shrink-0 ${studio ? 'w-16 flex-col gap-0.5 text-[11px]' : 'w-12'} min-h-11 flex items-center justify-center text-faint hover:text-fg border-l border-line2 disabled:opacity-50`}
                   >
                     <Icon name="close" />
+                    {studio && <span>Hide</span>}
                   </button>
                 </li>
               ))}
@@ -234,7 +255,13 @@ export default function LiveListing({
                 aria-expanded={showRemoved}
                 className="min-h-11 text-xs text-muted hover:text-fg"
               >
-                {showRemoved ? 'Hide removed' : `Removed (${removed.length})`}
+                {studio
+                  ? showRemoved
+                    ? 'Hide this section'
+                    : `Hidden from this list (${removed.length}) · still on TikTok`
+                  : showRemoved
+                    ? 'Hide removed'
+                    : `Removed (${removed.length})`}
               </button>
               {showRemoved && (
                 <ul className="space-y-2 mt-1">

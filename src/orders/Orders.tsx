@@ -13,6 +13,7 @@ import Icon from '../ui/Icon'
 import BarSpacer from '../ui/BarSpacer'
 import { useDismiss } from '../ui/useDismiss'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
+import { useSkin } from '../lib/skin'
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -27,6 +28,27 @@ import { useAutoRefresh } from '../hooks/useAutoRefresh'
  * and a factory being paid for Tuesday night should not be credited with
  * Tuesday afternoon's organic sales.
  */
+
+/**
+ * How far this phone's clock is from Singapore's, in words, or '' when it is
+ * on Singapore time. Every time on this screen is Singapore time; in India
+ * (2½ hours behind) that is easy to misread (review, 29 Nov).
+ */
+function offsetFromSgt(): string {
+  try {
+    const now = new Date()
+    const at = (tz?: string) =>
+      new Date(now.toLocaleString('en-US', tz ? { timeZone: tz } : {})).getTime()
+    const mins = Math.round((at() - at('Asia/Singapore')) / 60000)
+    if (mins === 0) return ''
+    const h = Math.floor(Math.abs(mins) / 60)
+    const m = Math.abs(mins) % 60
+    const span = `${h ? `${h}h` : ''}${m ? `${h ? ' ' : ''}${m}m` : ''}`
+    return `your phone is ${span} ${mins < 0 ? 'behind' : 'ahead'}`
+  } catch {
+    return ''
+  }
+}
 
 /** Today in Singapore, as yyyy-MM-dd. */
 function todaySgt(): string {
@@ -69,6 +91,8 @@ const FIELD_SETTLE_MS = 500
 
 export default function Orders({ shop }: { shop: Shop }) {
   const today = todaySgt()
+  const studio = useSkin() === 'studio'
+  const offsetNote = studio ? offsetFromSgt() : ''
 
   // Defaults to the whole of today. A stream is normally the evening just
   // gone, and narrowing from a full day is easier than widening from an
@@ -326,7 +350,25 @@ export default function Orders({ shop }: { shop: Shop }) {
    * purchase order is cut the next morning. Typing four fields to say that was
    * the single biggest waste of space on this screen.
    */
+  // Studio adds a rolling window for a stream that is still going, in
+  // Singapore time like everything here.
+  const sixHoursAgo = new Date(Date.now() - 6 * 3600000)
+    .toLocaleString('sv-SE', { timeZone: 'Asia/Singapore' })
+    .slice(0, 16)
   const presets = [
+    ...(studio
+      ? [
+          {
+            label: 'Last 6 hours (to now)',
+            win: {
+              from_date: sixHoursAgo.slice(0, 10),
+              from_time: sixHoursAgo.slice(11, 16),
+              to_date: today,
+              to_time: '23:59',
+            },
+          },
+        ]
+      : []),
     {
       label: 'Last night 6pm–12am',
       win: { from_date: sgtDay(1), from_time: '18:00', to_date: sgtDay(1), to_time: '23:59' },
@@ -346,7 +388,7 @@ export default function Orders({ shop }: { shop: Shop }) {
   ]
 
   /** The window as one line, for the chip. */
-  const rangeLabel = `${shortDate(win.from_date)} ${win.from_time} → ${shortDate(win.to_date)} ${win.to_time}`
+  const rangeLabel = `${shortDate(win.from_date)} ${win.from_time} → ${shortDate(win.to_date)} ${win.to_time}${studio ? ' SGT' : ''}`
 
   return (
     <div className="space-y-2.5">
@@ -399,9 +441,12 @@ export default function Orders({ shop }: { shop: Shop }) {
           ) : (
             // Every read, not only one after Sync: the screen now reads by
             // itself, and a figure needs its time beside it to be trusted.
-            readAt && <span className="text-xs text-faint">read {readAt}</span>
+            readAt && <span className="text-xs text-faint">read {readAt}{studio ? ' SGT' : ''}</span>
           )}
         </div>
+      )}
+      {studio && offsetNote && (
+        <p className="text-xs text-muted px-0.5 -mt-1">Times are Singapore time ({offsetNote})</p>
       )}
 
       {(error || readError) && (

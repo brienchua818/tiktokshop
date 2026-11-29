@@ -348,3 +348,29 @@ export function nameWithoutIdentifier(name: string, identifier: string): string 
   const trimmed = rest.replace(/^[\s\-–—:·,.]+/, '').trim()
   return trimmed || full
 }
+
+/**
+ * A listing's totals, summed from the same per-variation figures the rows
+ * show (29 Nov). Null until sold figures exist. `sales` only when every
+ * variation that sold carries its net sales from the backend; never derived
+ * from today's price.
+ */
+export function listingTotals(variants: readonly LiveVariant[]) {
+  const on = variants.filter((v) => !v.removed)
+  if (on.length === 0 || on.every((v) => v.sold === null)) return null
+  const sum = (pick: (v: LiveVariant) => number | null | undefined) =>
+    on.reduce((n, v) => n + (pick(v) ?? 0), 0)
+  const priced = on.filter((v) => (v.sold ?? 0) > 0)
+  return {
+    count: on.length,
+    sold: sum((v) => v.sold),
+    left: sum((v) => (v.on_tiktok ? v.stock_available : 0)),
+    cancelled: sum((v) => v.cancelled),
+    unpaid: sum((v) => v.unpaid),
+    out: on.filter((v) => soldOut(v)).length,
+    sales:
+      priced.length > 0 && priced.every((v) => typeof v.sales === 'number')
+        ? Math.round(priced.reduce((n, v) => n + (v.sales as number), 0) * 100) / 100
+        : null,
+  }
+}

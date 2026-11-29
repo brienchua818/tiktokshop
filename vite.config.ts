@@ -20,7 +20,8 @@ export default defineConfig({
         short_name: 'TikShop',
         description: 'Live listing and orders for TikTok Shop',
         theme_color: '#0f0f0f',
-        background_color: '#0f0f0f',
+        // The splash background (29 Nov), so Android's own splash matches it.
+        background_color: '#070708',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '/',

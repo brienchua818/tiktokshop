@@ -162,6 +162,14 @@ export interface LiveVariant {
    * from an older backend, where only the identifier can be matched.
    */
   push_key?: string
+  /**
+   * The cost typed for this variation and its currency (29 Nov). Absent from
+   * an older backend; blank when no cost was typed.
+   */
+  cost?: string
+  cost_currency?: string
+  /** Net sales in SGD at the prices paid (29 Nov). Absent from an older backend. */
+  sales?: number | null
   /** TikTok's own id, needed to remove it. Empty only for a never-seen pending row. */
   tiktok_sku_id: string
   /** TikTok's public picture of it — the thumbnail for a row this phone has no photo for. */

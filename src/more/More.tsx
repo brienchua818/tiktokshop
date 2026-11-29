@@ -6,6 +6,7 @@ import { resetDevice, unpushedCount } from '../offline/queue'
 import type { SignedInUser } from '../types'
 import Icon, { type IconName } from '../ui/Icon'
 import type { ThemeChoice } from '../lib/theme'
+import { setSkin, useSkin, type Skin } from '../lib/skin'
 
 /**
  * Everything that is not listing or orders.
@@ -70,6 +71,8 @@ export default function More({
           Remembered on this device.
         </p>
       </section>
+
+      <DisplayStyle />
 
       <section className="bg-raised border border-line2 rounded-xl overflow-hidden divide-y divide-hair">
         {user.admin && (
@@ -209,6 +212,37 @@ function ResetDevice() {
           </div>
         </div>
       )}
+    </section>
+  )
+}
+
+/**
+ * Classic or Studio, per device (Brien, 29 Nov). Classic is the app as it was
+ * and stays the default; Studio is the new look. Both do exactly the same
+ * things, so switching back is always safe.
+ */
+function DisplayStyle() {
+  const skin = useSkin()
+  const pick = (s: Skin) => () => setSkin(s)
+  const style = (s: Skin) =>
+    `flex-1 min-h-10 rounded-lg flex flex-col items-center justify-center px-2 py-1.5 text-sm ${
+      skin === s ? 'bg-raised border border-line text-fg font-semibold' : 'text-faint'
+    }`
+  return (
+    <section className="bg-raised border border-line2 rounded-xl p-3 space-y-2.5">
+      <p className="text-xs font-semibold tracking-wide text-muted uppercase">Display style</p>
+      <div className="flex gap-1 p-1 rounded-xl bg-sunken border border-line2" role="group" aria-label="Display style">
+        <button onClick={pick('classic')} aria-pressed={skin === 'classic'} className={style('classic')}>
+          Classic
+        </button>
+        <button onClick={pick('studio')} aria-pressed={skin === 'studio'} className={style('studio')}>
+          Studio
+        </button>
+      </div>
+      <p className="text-xs text-faint">
+        Classic is the app as you know it. Studio is the new look: the photo first, labelled fields,
+        clearer stock and sales. Same features either way. Remembered on this device.
+      </p>
     </section>
   )
 }

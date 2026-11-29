@@ -6,6 +6,7 @@ import {
   driftedDrafts,
   isRemoved,
   landed,
+  listingTotals,
   mergeRows,
   nameWithoutIdentifier,
   showsOriginalTotal,
@@ -526,5 +527,26 @@ describe('two phones, one number: matched by push key (29 Nov)', () => {
   })
   it('an older backend with no keys matches by number, as before', () => {
     expect(landed(state([variant({})]), 'B9', 'k-brien')).not.toBeNull()
+  })
+})
+
+describe('listingTotals (29 Nov)', () => {
+  it('sums sold, left, cancelled and unpaid over what is on the listing', () => {
+    const t = listingTotals([
+      variant({ identifier: 'A1', sold: 17, stock_available: 1, cancelled: 2, unpaid: 1, sales: 422.5 }),
+      variant({ identifier: 'A2', sold: 4, stock_available: 0, cancelled: 0, unpaid: 0, sales: 109.2, state: 'live' }),
+      variant({ identifier: 'A3', sold: 9, stock_available: 5, removed: true, sales: 90 }),
+    ])
+    expect(t).toMatchObject({ count: 2, sold: 21, left: 1, cancelled: 2, unpaid: 1, sales: 531.7 })
+  })
+  it('shows no money unless every variation that sold has its real sales', () => {
+    const t = listingTotals([
+      variant({ sold: 3, sales: 60 }),
+      variant({ identifier: 'B1', sold: 2 }),
+    ])
+    expect(t?.sales).toBeNull()
+  })
+  it('is nothing before any sold figures exist', () => {
+    expect(listingTotals([variant({ sold: null })])).toBeNull()
   })
 })

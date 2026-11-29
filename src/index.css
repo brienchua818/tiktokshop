@@ -314,3 +314,71 @@ button {
   -webkit-text-size-adjust: none;
   text-size-adjust: none;
 }
+
+/* ---------------------------------------------------------------------------
+   Studio: the new look, chosen per device in More (Brien, 29 Nov).
+
+   Everything here is under `[data-skin='studio']`, which only Studio sets, so
+   a device on Classic never matches a rule below and looks exactly as before.
+   Graphite surfaces, one electric-lime accent with dark ink on it, the amber
+   identifier kept, Geist type and rounder corners.
+   --------------------------------------------------------------------------- */
+:root[data-skin='studio']:not([data-theme='day']) {
+  --c-ink: #0b0b0c;
+  --c-surface: #141416;
+  --c-raised: #141416;
+  --c-sunken: #0f0f11;
+  --c-chip: rgba(255, 255, 255, 0.06);
+  --c-chip2: rgba(255, 255, 255, 0.1);
+
+  --c-hair: rgba(255, 255, 255, 0.05);
+  --c-line2: rgba(255, 255, 255, 0.08);
+  --c-line: rgba(255, 255, 255, 0.1);
+  --c-line3: rgba(255, 255, 255, 0.16);
+
+  --c-fg: #f4f4f5;
+  --c-fg2: #d4d4d8;
+  --c-muted: #a1a1aa;
+  --c-faint: #8a8a93;
+  --c-ghost: #71717a;
+
+  --c-accent: #d7ff3e;
+  --c-accent-hover: #e4ff7a;
+  --c-identifier: #fbbf24;
+  --c-voice: #5b3fd6;
+  --c-voice-hover: #6d4ff0;
+  --c-ok: #4ade80;
+}
+
+/* Studio in daylight: the lime cannot carry text on white, so the accent
+   deepens to olive and keeps white ink. */
+:root[data-skin='studio'][data-theme='day'] {
+  --c-accent: #4d7c0f;
+  --c-accent-hover: #3f6212;
+}
+
+/* Lime is light: anything sitting ON it takes dark ink, whatever text colour
+   the component asked for. Dark mode only; day keeps white on olive. */
+:root[data-skin='studio']:not([data-theme='day']) .bg-accent,
+:root[data-skin='studio']:not([data-theme='day']) .bg-accent *,
+:root[data-skin='studio']:not([data-theme='day']) .hover\:bg-accent-hover:hover {
+  color: #0b0b0c;
+}
+
+:root[data-skin='studio'] body {
+  font-family: Geist, Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+:root[data-skin='studio'] .font-mono {
+  font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Softer, rounder cards and controls. */
+:root[data-skin='studio'] .rounded-lg {
+  border-radius: 0.875rem;
+}
+:root[data-skin='studio'] .rounded-xl {
+  border-radius: 1.125rem;
+}
+:root[data-skin='studio'] .rounded-2xl {
+  border-radius: 1.5rem;
+}

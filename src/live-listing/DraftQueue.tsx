@@ -29,6 +29,7 @@ import {
   draftsTakenOver,
   driftedDrafts,
   landed,
+  listingTotals,
   mergeRows,
   nameWithoutIdentifier,
   showsOriginalTotal,
@@ -38,6 +39,7 @@ import {
 import { MAX_SKUS_PER_PRODUCT, validatePrice } from '../lib/tiktok-rules'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
+import { useSkin } from '../lib/skin'
 
 /** Between reads while something on the listing has not settled. */
 const POLL_SETTLING_MS = 20_000
@@ -76,6 +78,9 @@ export default function DraftQueue({
   onLive?: (state: ListingState | null) => void
   onDelete: (draftId: string) => void | Promise<void>
 }) {
+  // Studio: on an iPad the list runs the full height beside the form instead
+  // of a 320 px box with the bottom of the screen empty (review, 29 Nov).
+  const studioTall = useSkin() === 'studio' ? ' md:max-h-[calc(100dvh-12rem)]' : ''
   const online = useOnlineStatus()
   // Shown from the data, not from a flag a re-render can strand: a row is
   // uploading exactly when the sender has marked it so.
@@ -544,6 +549,7 @@ export default function DraftQueue({
           )
         }
         meta={v ? variantMeta(v) : ''}
+        chips={v ? <MetaChips v={v} /> : null}
         badge={<StatusBadge draft={draft} live={v} />}
         {...(canAdjust && v ? { onOpen: () => setAdjusting(v) } : {})}
         {...(remove ? { onDelete: remove.fn, deleteLabel: remove.label } : {})}
@@ -654,6 +660,8 @@ export default function DraftQueue({
         )}
       </div>
 
+      {tab === 'active' && live && <ListingTotals variants={live.variants} />}
+
       <div className="p-3 space-y-2.5">
 
       {removedNote && (
@@ -720,7 +728,7 @@ export default function DraftQueue({
       )}
 
       {tab === 'removed' && (
-        <ul className="space-y-1 max-h-80 overflow-y-auto">
+        <ul className={`space-y-1 max-h-80 overflow-y-auto${studioTall}`}>
           {removedBusy && <li className="text-xs text-faint py-4 text-center">Loading…</li>}
           {removedError && <li className="text-xs text-bad py-4 text-center">{removedError}</li>}
           {(removedRows ?? []).map((v) => (
@@ -747,7 +755,7 @@ export default function DraftQueue({
         </ul>
       )}
 
-      <ul className={`space-y-1 max-h-80 overflow-y-auto${tab === 'removed' ? ' hidden' : ''}`}>
+      <ul className={`space-y-1 max-h-80 overflow-y-auto${studioTall}${tab === 'removed' ? ' hidden' : ''}`}>
         {shown.map((row) =>
           row.kind === 'draft' ? (
             renderDraft(row.draft)
@@ -1110,6 +1118,7 @@ function RemoteRow({
         )
       }
       meta={variantMeta(v)}
+      chips={<MetaChips v={v} />}
       badge={<span className={`text-[12px] ${badge.cls}`}>{badge.text}</span>}
       {...(canAdjust ? { onOpen: () => onAdjust(v) } : {})}
       {...(canRemove
@@ -1647,6 +1656,7 @@ function VariantRow({
   price,
   stock,
   meta,
+  chips,
   badge,
   onOpen,
   onDelete,
@@ -1661,6 +1671,8 @@ function VariantRow({
   stock: ReactNode
   /** Sold, cancelled, who listed it: everything that qualifies the row. */
   meta: string
+  /** The same, as coloured chips with the cost, shown instead in Studio. */
+  chips?: ReactNode
   badge: ReactNode
   /** Opens the stock sheet. Absent while there is no stock to change. */
   onOpen?: () => void
@@ -1669,6 +1681,7 @@ function VariantRow({
   /** An error and a retry, below the row rather than crammed inside it. */
   children?: ReactNode
 }) {
+  const studio = useSkin() === 'studio'
   /**
    * Read at arm's length, in a factory, holding a phone in one hand.
    *
@@ -1699,10 +1712,17 @@ function VariantRow({
             {nameWithoutIdentifier(name, identifier)}
           </span>
         </span>
-        <span className="flex items-baseline gap-1.5 text-[13px] mt-0.5">
-          {stock}
-          {meta && <span className="text-[12px] text-ghost truncate">{meta}</span>}
-        </span>
+        {studio && chips ? (
+          <span className="flex flex-wrap items-center gap-1 text-[12px] mt-1">
+            <span className="text-[13px] mr-0.5">{stock}</span>
+            {chips}
+          </span>
+        ) : (
+          <span className="flex items-baseline gap-1.5 text-[13px] mt-0.5">
+            {stock}
+            {meta && <span className="text-[12px] text-ghost truncate">{meta}</span>}
+          </span>
+        )}
       </span>
       <span className="shrink-0 flex flex-col items-end gap-0.5 pl-1.5">
         {price && <span className="text-[15px] text-fg2 tabular-nums">${price}</span>}
@@ -1912,6 +1932,68 @@ function variantBadge(v: LiveVariant): { text: string; cls: string } {
     default:
       return { text: 'Not on TikTok', cls: 'text-muted' }
   }
+}
+
+/**
+ * The listing's totals, at a glance (Brien, 29 Nov: "total order and sales",
+ * in Classic too). Summed from the same per-variation figures the rows show,
+ * so the strip and the rows can never disagree. Sales in money only when the
+ * backend sends each variation's net sales at the prices paid; never worked
+ * out from today's price, which moves mid-stream.
+ */
+function ListingTotals({ variants }: { variants: LiveVariant[] }) {
+  const totals = listingTotals(variants)
+  if (!totals) return null
+  const { sold, left, cancelled, unpaid, out, sales, count } = totals
+  const tile = (label: string, value: number, cls = 'text-fg') => (
+    <div className="bg-sunken border border-line2 rounded-lg px-2.5 py-1.5 min-w-0">
+      <p className="text-[11px] text-muted truncate">{label}</p>
+      <p className={`text-lg font-semibold tabular-nums leading-tight ${cls}`}>{value}</p>
+    </div>
+  )
+  return (
+    <div className="px-1 pb-2 space-y-1.5" aria-label="Listing totals">
+      <div className="grid grid-cols-4 gap-1.5">
+        {tile('Sold', sold)}
+        {tile('Left', left)}
+        {tile('Cancelled', cancelled, cancelled > 0 ? 'text-bad' : 'text-fg')}
+        {tile('Unpaid', unpaid, unpaid > 0 ? 'text-warn' : 'text-fg')}
+      </div>
+      <p className="text-xs text-faint px-0.5">
+        {sales !== null && <span className="text-fg2">${sales.toFixed(2)} net sales · </span>}
+        {count} variation{count === 1 ? '' : 's'}
+        {out > 0 && ` · ${out} sold out`}
+      </p>
+    </div>
+  )
+}
+
+/**
+ * Studio's version of the meta line: each figure its own chip, so sold,
+ * cancelled and unpaid can be read at a glance, plus the cost (or an amber
+ * "no cost") once the backend sends it. Same figures as `variantMeta`.
+ */
+function MetaChips({ v }: { v: LiveVariant }) {
+  const chip = (text: string, cls: string) => (
+    <span key={text} className={`rounded-md px-1.5 py-0.5 leading-tight ${cls}`}>{text}</span>
+  )
+  const out: ReactNode[] = []
+  if (v.sold !== null && v.sold > 0) out.push(chip(`${v.sold} sold`, 'bg-chip2 text-fg2'))
+  if (v.refunded !== null && v.refunded > 0) out.push(chip(`${v.refunded} refunded`, 'bg-chip text-muted'))
+  if (v.at_risk !== null && v.at_risk > 0) out.push(chip(`${v.at_risk} returning`, 'bg-chip text-muted'))
+  if (v.held !== null && v.held > 0) out.push(chip(`${v.held} unconfirmed`, 'bg-warn-tint text-warn'))
+  if (v.unpaid != null && v.unpaid > 0) out.push(chip(`${v.unpaid} awaiting payment`, 'bg-warn-tint text-warn'))
+  if (v.cancelled !== null && v.cancelled > 0) out.push(chip(`${v.cancelled} cancelled`, 'bg-bad-tint text-bad'))
+  if (!v.external && v.cost !== undefined) {
+    out.push(
+      v.cost
+        ? chip(`${v.cost_currency === 'USD' ? 'US$' : 'S$'}${v.cost} cost`, 'bg-chip text-muted')
+        : chip('no cost', 'bg-warn-tint text-warn'),
+    )
+  }
+  if (v.external) out.push(<span key="ext" className="text-ghost">added outside this app</span>)
+  else if (v.created_by) out.push(<span key="by" className="text-ghost truncate">{v.created_by}</span>)
+  return <>{out}</>
 }
 
 /** Sold, cancelled and who listed it, as one line that truncates. */

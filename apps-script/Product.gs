@@ -999,6 +999,10 @@ function listingState_(listingId) {
       // number; the phone matches its draft to this, not to the number alone,
       // or another product's row would mark a refused draft as listed.
       push_key: String(r.idempotency_key || ''),
+      // The cost typed for it, if any, so the list can say "no cost" while
+      // the factory is still there to ask (29 Nov).
+      cost: String(r.cost === undefined || r.cost === null ? '' : r.cost),
+      cost_currency: String(r.cost_currency || ''),
       tiktok_sku_id: String((match && match.id) || r.tiktok_sku_id || ''),
       image_url: String((match && match.skuImgUrl) || ''),
       created_at: isoOf_(r.created_at),
@@ -1093,7 +1097,9 @@ function listingState_(listingId) {
        * name, which is how a basket waiting on payment came to read as
        * "1 cancelled" while nobody had cancelled anything.
        */
-      unpaid: sale ? (sale.unpaid || 0) : null
+      unpaid: sale ? (sale.unpaid || 0) : null,
+      /** Net sales in money, at the prices paid (29 Nov). */
+      sales: sale && typeof sale.sales === 'number' ? sale.sales : null
     };
   });
 
@@ -1140,7 +1146,8 @@ function listingState_(listingId) {
       // other.
       sold: extSale ? extSale.units : null,
       cancelled: extSale ? extSale.unsold : null,
-      unpaid: extSale ? (extSale.unpaid || 0) : null
+      unpaid: extSale ? (extSale.unpaid || 0) : null,
+      sales: extSale && typeof extSale.sales === 'number' ? extSale.sales : null
     });
   });
 

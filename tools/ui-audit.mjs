@@ -443,11 +443,20 @@ const seenControls = new Set()
 
 const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium' })
 
-for (const theme of ['dark', 'day']) {
+// Classic in both themes, then Studio (the new display style, 29 Nov) in
+// dark on the smallest phone, a usual phone and the iPad both ways: Studio
+// changes layout, so it needs the narrow and the wide case swept too.
+const PASSES = [
+  { theme: 'dark', skin: 'classic' },
+  { theme: 'day', skin: 'classic' },
+  { theme: 'dark', skin: 'studio' },
+]
+for (const { theme, skin } of PASSES) {
   for (const device of DEVICES) {
     // Only sweep every device in dark; day is about colour, not layout, so one
     // phone and one tablet prove it without quintupling the run.
     if (theme === 'day' && !['iPhone 15', 'iPad Pro 11 land'].includes(device.name)) continue
+    if (skin === 'studio' && !['iPhone SE', 'iPhone 15', 'iPad Pro 11', 'iPad Pro 11 land'].includes(device.name)) continue
 
     for (const screen of SCREENS) {
       const context = await browser.newContext({
@@ -475,12 +484,13 @@ for (const theme of ['dark', 'day']) {
         })
       })
       await context.addInitScript(
-        ([tok, mode]) => {
+        ([tok, mode, look]) => {
           localStorage.setItem('tikshop.session', tok)
           localStorage.setItem('tikshop.shop', 'HZ')
           localStorage.setItem('tikshop.theme', mode)
+          localStorage.setItem('tikshop.skin', look)
         },
-        [session, theme],
+        [session, theme, skin],
       )
 
       const page = await context.newPage()
@@ -503,9 +513,10 @@ for (const theme of ['dark', 'day']) {
       // after the sweep it shows whatever the last click left behind — a
       // day-mode run screenshotted in dark because the sweep pressed the
       // theme buttons. A shot of the screen as it loads is the reviewable one.
-      if (SHOTS) await page.screenshot({ path: `${OUT}/${theme}-${device.name.replace(/\s+/g, '-')}-${screen.id}.png` })
+      const look = skin === 'studio' ? 'studio-' : ''
+      if (SHOTS) await page.screenshot({ path: `${OUT}/${look}${theme}-${device.name.replace(/\s+/g, '-')}-${screen.id}.png` })
 
-      const label = `${theme}/${device.name}/${screen.id}`
+      const label = `${look}${theme}/${device.name}/${screen.id}`
       const report = await page.evaluate(INSPECT)
       checked += report.controls.length
       report.controls.forEach((c) => seenControls.add(`${screen.id}:${c.name || '(unnamed)'}`))
@@ -656,6 +667,74 @@ for (const theme of ['dark', 'day']) {
       await context.close()
     }
   }
+}
+
+/**
+ * Every field in both display styles (Brien, 29 Nov: "most important is to
+ * have all the needed fields"). The add screen is opened in Classic and in
+ * Studio, and each must offer the same fields and actions, and the same
+ * number of variation rows. Studio may only restyle, never drop.
+ */
+const REQUIRED = [
+  ['button', /^camera$/i, 'Camera'],
+  ['button', /^voice$/i, 'Voice'],
+  ['button', /^photos$/i, 'Photos'],
+  ['button', /ai name/i, 'AI name'],
+  ['button', /bulk add/i, 'Bulk add'],
+  ['button', /list [a-z]+\d+$/i, 'List button'],
+  ['input', /variant name/i, 'Variant name'],
+  ['input', /^price/i, 'Price'],
+  ['input', /^stock$/i, 'Stock'],
+  ['input', /^cost/i, 'Cost'],
+  ['button', /^sgd$/i, 'Cost currency SGD'],
+  ['button', /^usd$/i, 'Cost currency USD'],
+]
+const fieldsBy = {}
+for (const look of ['classic', 'studio']) {
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+  await context.route('**script.google.com/**', (route) => {
+    const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+    const body = REPLIES[action]
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+  })
+  await context.addInitScript(([tok, s]) => {
+    localStorage.setItem('tikshop.session', tok)
+    localStorage.setItem('tikshop.shop', 'HZ')
+    localStorage.setItem('tikshop.skin', s)
+  }, [session, look])
+  const page = await context.newPage()
+  await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+  const row = page.locator('text=I12 Clearance Sale').first()
+  if (await row.count()) await row.click()
+  await page.waitForTimeout(800)
+  fieldsBy[look] = await page.evaluate(() => {
+    const name = (el) => (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '').replace(/\s+/g, ' ').trim()
+    return {
+      button: [...document.querySelectorAll('button')].map(name),
+      input: [...document.querySelectorAll('input:not([type=file]):not([type=checkbox])')].map(name),
+      rows: document.querySelectorAll('button[aria-label^="Stock and price for"]').length,
+    }
+  })
+  await context.close()
+}
+let missingFields = 0
+for (const [kind, re, what] of REQUIRED) {
+  for (const look of ['classic', 'studio']) {
+    const found = fieldsBy[look][kind].some((n) => re.test(n) || (what === 'List button' && /to list [a-z]+\d+$/i.test(n)))
+    if (!found) {
+      failures++
+      missingFields++
+      console.log(`FAIL fields/${look}: no ${what} on the add screen`)
+    }
+  }
+}
+if (missingFields) {
+  // Reported above, field by field.
+} else if (fieldsBy.classic.rows !== fieldsBy.studio.rows) {
+  failures++
+  console.log(`FAIL fields: Classic shows ${fieldsBy.classic.rows} variation rows, Studio ${fieldsBy.studio.rows}`)
+} else {
+  console.log(`ok   fields: all ${REQUIRED.length} fields and actions in both styles, ${fieldsBy.studio.rows} variation rows in each`)
 }
 
 await browser.close()

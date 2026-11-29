@@ -828,7 +828,10 @@ function salesIndex_(byVariation) {
       held: g.held_units,
       unknown: g.unknown_units,
       refunded: g.refunded_units,
-      at_risk: g.at_risk_units
+      at_risk: g.at_risk_units,
+      // Net sales in money, at the prices buyers actually paid, so the
+      // listing's total is what was sold, not today's price times units.
+      sales: typeof g.sold_value === 'number' ? round2_(g.sold_value) : null
     };
     if (g.sku_id) compact['id:' + g.sku_id] = entry;
     /**
@@ -844,7 +847,7 @@ function salesIndex_(byVariation) {
     if (g.seller_sku) {
       var key = 'sku:' + g.seller_sku;
       if (compact[key] && compact[key].__owner !== g.sku_id) {
-        compact[key] = { units: null, unsold: null, unpaid: null, held: null, unknown: null, ambiguous: true };
+        compact[key] = { units: null, unsold: null, unpaid: null, held: null, unknown: null, sales: null, ambiguous: true };
       } else if (!compact[key]) {
         compact[key] = entry;
         compact[key].__owner = g.sku_id;

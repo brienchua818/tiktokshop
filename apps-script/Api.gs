@@ -82,6 +82,8 @@ function doPost(e) {
  */
 var WRITE_ACTIONS = {
   addListing: 1, saveSku: 1, pushSku: 1, setRole: 1,
+  // Writes one row of the Listings tab by position.
+  hideListing: 1,
   // Read-modify-write on TikTok's stock, so it must not interleave with
   // another phone doing the same thing to the same variation.
   setStock: 1,
@@ -340,6 +342,14 @@ function route_(action, params, body, user) {
         params.listing_id || body.listing_id,
         user.name,
         params.product_name || body.product_name || ''
+      ));
+
+    // Take a listing off the app's list, or put it back. TikTok is untouched.
+    case 'hideListing':
+      return json_(setListingHidden_(
+        params.listing_id || body.listing_id,
+        String(params.hidden || body.hidden) !== 'false',
+        user.name
       ));
 
     // What TikTok shows right now: review state, and stock per variation.

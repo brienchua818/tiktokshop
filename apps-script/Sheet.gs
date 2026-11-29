@@ -12,7 +12,13 @@
 function ss_() { return SpreadsheetApp.openById(DATA_SHEET_ID); }
 
 var HEADERS = {};
-HEADERS[TAB_LISTINGS] = ['listing_id', 'shop_id', 'brand', 'product_name', 'supplier', 'created_at'];
+HEADERS[TAB_LISTINGS] = ['listing_id', 'shop_id', 'brand', 'product_name', 'supplier', 'created_at',
+  /**
+   * Taken off the app's list, and by whom. The product itself is untouched on
+   * TikTok: this only tidies the picker, which otherwise grows by one listing
+   * per event for good (Brien, 29 Nov). Blank = on the list.
+   */
+  'hidden_at', 'hidden_by'];
 HEADERS[TAB_SKUS] = [
   'sku_id', 'listing_id', 'shop_id', 'brand', 'identifier', 'title', 'variant',
   'price', 'stock', 'weight_kg', 'dims_cm', 'tiktok_image_uri', 'photo_url',
@@ -33,7 +39,14 @@ HEADERS[TAB_SKUS] = [
    * `created_at` is when it was listed, which is a different question and the
    * wrong order for a list whose whole purpose is undoing the last mistake.
    */
-  'removed_at'
+  'removed_at',
+  /**
+   * What one unit cost us, and in which currency, as typed when the variation
+   * was added (Brien, 29 Nov). Never sent to TikTok. The purchase order
+   * multiplies it by units sold. USD and SGD are kept apart, never converted:
+   * there is no rate on record to convert with.
+   */
+  'cost', 'cost_currency'
 ];
 HEADERS[TAB_ORDERS] = [
   'order_id', 'shop_id', 'brand', 'status', 'created_at_sgt', 'created_epoch',
@@ -416,6 +429,9 @@ function addListing_(shopId, listingId, actor, productName) {
   var existing = listListings_(shopId).filter(function (r) {
     return String(r.listing_id) === String(listingId);
   })[0];
+  // Adding a listing that was taken off the list puts it back, rather than
+  // answering "already added" about something nobody can see.
+  if (existing && String(existing.hidden_at || '')) return setListingHidden_(listingId, false, actor);
   if (existing) return existing;
 
   // The picker already knows the name, so it sends it. A hand-typed id does
@@ -443,6 +459,41 @@ function addListing_(shopId, listingId, actor, productName) {
   appendRows_(TAB_LISTINGS, [HEADERS[TAB_LISTINGS].map(function (h) { return row[h]; })]);
   logEvent_(actor, 'add_listing', shop.brand, 'listing ' + listingId, 'ok');
   return row;
+}
+
+/**
+ * Take a listing off the app's list, or put it back. Returns the row.
+ *
+ * Only the app's own record changes: the product, its variations and its sales
+ * stay on TikTok, and its orders stay in the export. Runs under the write lock
+ * (WRITE_ACTIONS), so positions read here cannot shift before the write.
+ */
+function setListingHidden_(listingId, hidden, actor) {
+  var id = String(listingId || '');
+  if (!id) throw fail_('TS-SHT-12', 'Which listing? No listing id was sent.');
+  invalidateRead_(TAB_LISTINGS);
+  var rows = readAll_(TAB_LISTINGS);
+  var at = -1;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].listing_id) === id) { at = i; break; }
+  }
+  if (at < 0) throw fail_('TS-SHT-13', 'Listing ' + id + ' is not on the app\'s list.');
+  var row = rows[at];
+  var when = hidden ? new Date().toISOString() : '';
+  var who = hidden ? String(actor || '') : '';
+  var headers = HEADERS[TAB_LISTINGS];
+  var sh = sheet_(TAB_LISTINGS);
+  sh.getRange(at + 2, headers.indexOf('hidden_at') + 1).setValue(when);
+  sh.getRange(at + 2, headers.indexOf('hidden_by') + 1).setValue(who);
+  SpreadsheetApp.flush();
+  tabChanged_(TAB_LISTINGS);
+  logEvent_(actor, hidden ? 'hide_listing' : 'show_listing', String(row.brand || ''),
+    id + (row.product_name ? ' "' + row.product_name + '"' : ''), 'ok');
+  var out = {};
+  headers.forEach(function (h) { out[h] = row[h]; });
+  out.hidden_at = when;
+  out.hidden_by = who;
+  return out;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  validateCost,
   validateTitle,
   isTitleValid,
   validateSellerSku,
@@ -402,5 +403,16 @@ describe('the prefix and the identifier together', () => {
     const name = variantValueName('HZE100', 'Blue Reactive Glaze Mug')
     expect(name).toBe('HZE100 Blue Reactive Glaze Mug')
     expect(validateVariantName(name)).toEqual([])
+  })
+})
+
+describe('validateCost', () => {
+  it('allows blank, whole and two-decimal costs', () => {
+    for (const ok of ['', '  ', '0', '4', '4.5', '4.50', '100000']) expect(validateCost(ok)).toEqual([])
+  })
+  it('refuses anything else, in words', () => {
+    for (const bad of ['abc', '-1', '1.234', '.5', '1e3', '100000.01']) {
+      expect(validateCost(bad)[0]?.field).toBe('cost')
+    }
   })
 })

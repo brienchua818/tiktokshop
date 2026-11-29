@@ -166,6 +166,7 @@ ${src}
     tallyColumns_, tallyHeader_, tallyValues_, netExplainer_, TALLY_COLUMNS,
     summaryHeader_, summaryRow_, summaryTotalRow_, summaryOrderCount_,
     itemHeader_, itemRow_, itemTotalRow_, unitPriceOf_, summaryHeadRows_,
+    costIndex_, costTotal_, costFields_, validateCost_, setListingHidden_, addListing_,
     listingTopRows_, safeName_,
     lineStatusMeaning_, LINE_STATUS_MEANING,
     returnStatusMeaning_, RETURN_STATUS_MEANING, returnRows_, refundIndex_,
@@ -6501,6 +6502,166 @@ const PRICE_CASES = [
     eq(by('9004').price, '30.00', 'Seller Center, in review: the only price there is')
   })
 }
+
+
+// ---------------------------------------------------------------------------
+// Taking a listing off the Live Listing list, and putting it back (Brien,
+// 29 Nov). Only the two hidden_* cells change: nothing else on the row, and
+// nothing on TikTok.
+// ---------------------------------------------------------------------------
+console.log('\nremoving a listing from the list')
+describe_hideListing()
+function describe_hideListing() {
+  const H = gs.__realHeaders['Listings']
+  let rows, writes
+  const install = (seed) => {
+    rows = seed.map((r) => H.map((h) => (r[h] === undefined ? '' : r[h])))
+    writes = []
+    gs.__setHeaders('Listings', H)
+    gs.__setSheetImpl(() => ({
+      getLastRow: () => rows.length + 1,
+      getRange: (r, c) => ({
+        getValues: () => rows.map((x) => x.slice()),
+        setValue: (v) => { writes.push([r, c, v]); rows[r - 2][c - 1] = v },
+        setValues: (vs) => { vs.forEach((v) => rows.push(v.slice())) },
+        clearContent: () => {}, setFontWeight() { return this },
+      }),
+    }))
+    gs.invalidateRead_()
+  }
+  const col = (h) => H.indexOf(h) + 1
+  const seed = [
+    { listing_id: '1001', shop_id: 'HZ', brand: 'HOUZE', product_name: 'Bar stools', created_at: '2026-11-01T00:00:00Z' },
+    { listing_id: '1002', shop_id: 'HZ', brand: 'HOUZE', product_name: 'Lamps', created_at: '2026-11-02T00:00:00Z' },
+  ]
+
+  check('the Listings tab has the two new columns at its end', () => {
+    eq(H.slice(-2), ['hidden_at', 'hidden_by'])
+  })
+
+  check('hiding writes only hidden_at and hidden_by, on the right row', () => {
+    install(seed)
+    const out = gs.setListingHidden_('1002', true, 'Ela')
+    eq(writes.map((w) => [w[0], w[1]]), [[3, col('hidden_at')], [3, col('hidden_by')]])
+    eq(out.listing_id, '1002')
+    eq(out.product_name, 'Lamps')
+    eq(out.hidden_by, 'Ela')
+    eq(isNaN(Date.parse(out.hidden_at)), false)
+  })
+
+  check('putting back blanks both cells', () => {
+    install([Object.assign({}, seed[0], { hidden_at: '2026-11-29T01:00:00Z', hidden_by: 'Judy' })])
+    const out = gs.setListingHidden_('1001', false, 'Brien')
+    eq(out.hidden_at, '')
+    eq(out.hidden_by, '')
+    eq(writes.map((w) => w[2]), ['', ''])
+  })
+
+  check('an unknown or missing id is refused, and nothing is written', () => {
+    install(seed)
+    let code = ''
+    try { gs.setListingHidden_('9999', true, 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-13')
+    try { gs.setListingHidden_('', true, 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-12')
+    eq(writes.length, 0)
+  })
+
+  check('adding a removed listing again puts it back rather than duplicating it', () => {
+    install([Object.assign({}, seed[0], { hidden_at: '2026-11-29T01:00:00Z', hidden_by: 'Judy' })])
+    const out = gs.addListing_('HZ', '1001', 'Brien', 'Bar stools')
+    eq(rows.length, 1, 'no second row')
+    eq(out.hidden_at, '')
+    eq(out.listing_id, '1001')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Cost per variation (Brien, 29 Nov): typed in SGD or USD when the variation
+// is added, and shown in the export with its total against net sold. Never
+// converted, and never a reason to refuse a push.
+// ---------------------------------------------------------------------------
+console.log('\ncost per variation')
+
+check('the SKUs tab carries cost and its currency', () => {
+  const H = gs.__realHeaders['SKUs']
+  eq(H.indexOf('cost') >= 0 && H.indexOf('cost_currency') === H.indexOf('cost') + 1, true, H.join(','))
+})
+
+check('a cost is kept as typed, with its currency', () => {
+  eq(gs.costFields_({ cost: '12.5', cost_currency: 'usd' }), { cost: '12.5', cost_currency: 'USD' })
+  eq(gs.costFields_({ cost: ' 3 ', cost_currency: 'SGD' }), { cost: '3', cost_currency: 'SGD' })
+})
+
+check('no cost, or a bad one, is blank and never stops the push', () => {
+  eq(gs.costFields_({}), { cost: '', cost_currency: '' })
+  ;['abc', '-1', '1.234', '100000.01', '1e3'].forEach((bad) => {
+    eq(gs.costFields_({ cost: bad, cost_currency: 'SGD' }).cost, '', bad)
+  })
+  eq(gs.costFields_({ cost: '5', cost_currency: 'EUR' }).cost, '', 'unknown currency')
+})
+
+check('the cost index: a listed row wins over a removed one with the same identifier', () => {
+  const H = ['listing_id', 'identifier', 'status', 'cost', 'cost_currency', 'created_at']
+  const rows = [
+    ['L9', 'A1', 'removed', '9', 'SGD', '2026-11-20T00:00:00Z'],
+    ['L9', 'A1', 'pushed', '4', 'USD', '2026-11-10T00:00:00Z'],
+    ['L9', 'B2', 'pushed', '', '', '2026-11-10T00:00:00Z'],
+    ['L9', 'C3', 'pushed', '2.5', '', '2026-11-10T00:00:00Z'],
+    ['L8', 'D4', 'pushed', '7', 'SGD', '2026-11-10T00:00:00Z'],
+  ]
+  const real = gs.__headers('SKUs'), realSheet = gs.__getSheetImpl()
+  try {
+    gs.__setHeaders('SKUs', H)
+    gs.__setSheetImpl(() => ({
+      getLastRow: () => rows.length + 1,
+      getRange: () => ({ getValues: () => rows.map((r) => r.slice()), setFontWeight() { return this } }),
+    }))
+    gs.invalidateRead_(); CACHE.store = {}
+    const idx = gs.costIndex_('L9')
+    eq(idx.A1, { cost: 4, currency: 'USD' })
+    eq(idx.B2, undefined, 'no cost typed')
+    eq(idx.C3, { cost: 2.5, currency: 'SGD' }, 'a blank currency is SGD')
+    eq(idx.D4, undefined, 'another listing')
+  } finally {
+    gs.__setHeaders('SKUs', real); gs.__setSheetImpl(realSheet); gs.invalidateRead_(); CACHE.store = {}
+  }
+})
+
+check('the export cost columns: each, times net sold, totalled in one currency', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  const v = Object.assign({}, CLEAN, { cost_each: 4, cost_currency: 'USD' })
+  const head = gs.itemHeader_(cols, null, true)
+  const row = gs.itemRow_(cols, null, v, true)
+  eq(head.slice(-3), ['Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold'])
+  eq(row.slice(-3), ['USD', 4, 8])
+  const tot = gs.itemTotalRow_(cols, null, gs.addTally_(gs.emptyTally_(), CLEAN), [v], true)
+  eq(tot.slice(-3), ['USD', '', 8])
+  eq(row.length, head.length)
+  eq(tot.length, head.length)
+})
+
+check('a variation with no cost leaves the three cells blank, still the header width', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  const row = gs.itemRow_(cols, 2.5, Object.assign({}, CLEAN), true)
+  eq(row.slice(-3), ['', '', ''])
+  eq(row.length, gs.itemHeader_(cols, 2.5, true).length)
+})
+
+check('USD and SGD are never added together', () => {
+  const rows = [
+    Object.assign({}, CLEAN, { cost_each: 4, cost_currency: 'USD' }),
+    Object.assign({}, MESSY, { cost_each: 2.5, cost_currency: 'SGD' }),
+  ]
+  eq(gs.costTotal_(rows), ['Mixed', '', 'SGD 2.50 + USD 8.00'])
+  eq(gs.costTotal_([]), ['', '', ''])
+})
+
+check('without cost the factory sheet is exactly as before', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  eq(gs.itemHeader_(cols, 2.5, false), gs.itemHeader_(cols, 2.5))
+  eq(gs.itemRow_(cols, 2.5, CLEAN, false), gs.itemRow_(cols, 2.5, CLEAN))
+})
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')
 process.exit(fail ? 1 : 0)

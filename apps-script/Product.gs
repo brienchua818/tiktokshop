@@ -159,6 +159,44 @@ function validatePrice_(raw) {
   return '';
 }
 
+/** The largest unit cost accepted, and the currencies it may be in. */
+var COST_MAX = 100000;
+var COST_CURRENCIES = { SGD: 1, USD: 1 };
+
+/**
+ * A unit cost: optional, so blank is fine; else a decimal with at most two
+ * places, not negative. The same rules and words as validateCost in
+ * src/lib/tiktok-rules.ts. '' when acceptable, else the problem.
+ */
+function validateCost_(raw) {
+  var cost = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!cost) return '';
+  if (!/^\d+(\.\d{1,2})?$/.test(cost)) return 'Cost must be a number with at most two decimal places.';
+  if (Number(cost) > COST_MAX) return 'Cost must be at most ' + String(COST_MAX).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.';
+  return '';
+}
+
+/**
+ * The unit cost and currency to record for a push, or blanks.
+ *
+ * Never a reason to refuse a listing: cost is for the purchase order, and a
+ * variation not going live mid-broadcast over a typo in a field TikTok never
+ * sees would be the worse outcome. A bad one is logged and left blank, to be
+ * filled in on the SKUs tab.
+ */
+function costFields_(body) {
+  var raw = String(body && body.cost != null ? body.cost : '').trim();
+  if (!raw) return { cost: '', cost_currency: '' };
+  var currency = String(body.cost_currency || 'SGD').trim().toUpperCase();
+  var problem = validateCost_(raw) || (COST_CURRENCIES[currency] ? '' : 'Cost currency must be SGD or USD.');
+  if (problem) {
+    warn_('TS-PRD-40', String(body.identifier || '') + ': cost "' + raw + '" ' + currency +
+      ' not recorded: ' + problem + ' The variation was listed; add the cost on the SKUs tab.');
+    return { cost: '', cost_currency: '' };
+  }
+  return { cost: raw, cost_currency: currency };
+}
+
 /**
  * A price as whole cents, so "12.9" and "12.90" are one price.
  *
@@ -2112,6 +2150,7 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
 function skuRow_(body, user, prefix, shop, addition, photoUrl, categoryId, productId,
                  tiktokSkuId) {
   var now = new Date().toISOString();
+  var cost = costFields_(body);
   return {
     sku_id: Utilities.getUuid(),
     listing_id: productId, shop_id: prefix, brand: shop.brand,
@@ -2134,7 +2173,8 @@ function skuRow_(body, user, prefix, shop, addition, photoUrl, categoryId, produ
      */
     tiktok_sku_id: tiktokSkuId || '',
     idempotency_key: body.idempotency_key || '',
-    created_at: now, pushed_at: now, created_by: user.name
+    created_at: now, pushed_at: now, created_by: user.name,
+    cost: cost.cost, cost_currency: cost.cost_currency
   };
 }
 

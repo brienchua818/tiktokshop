@@ -3,6 +3,7 @@ import { toSquareJpeg } from '../capture/camera'
 import { formatIdentifier, parseIdentifier } from '../lib/identifiers'
 import {
   validateVariantName,
+  validateCost,
   validatePrice,
   validateStock,
   variantValueName,
@@ -13,6 +14,7 @@ import {
 import { enqueue } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
+import CostField, { useCost } from './CostField'
 
 /**
  * Bulk add: one set of details, many photos.
@@ -46,11 +48,13 @@ export default function BulkAdd({
   const [photos, setPhotos] = useState<{ blob: Blob; url: string }[]>([])
   const [name, setName] = useState('')
   const [price, setPrice] = useState('')
+  const unitCost = useCost()
   const [stock, setStock] = useState('')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const shootRef = useRef<HTMLInputElement | null>(null)
   const urls = useRef<string[]>([])
 
   // Object URLs are only freed on unmount, not per render — revoking one still
@@ -98,6 +102,7 @@ export default function BulkAdd({
     ...variantProblems,
     ...(name.trim() ? [] : [{ field: 'variant_name', message: 'Variant name is required.' }]),
     ...validatePrice(price),
+    ...validateCost(unitCost.cost),
     ...validateStock(Number.parseInt(stock, 10)),
     ...(photos.length === 0 ? [{ field: 'photos', message: 'Add at least one photo.' }] : []),
   ]
@@ -134,6 +139,7 @@ export default function BulkAdd({
         title: listing.product_name ?? shop.brand,
         variant_name: name.trim(),
         price,
+        ...(unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
         stock: Number.parseInt(stock, 10),
         weight_kg: DEFAULT_WEIGHT_KG,
         dimensions: { ...DEFAULT_DIMENSIONS },
@@ -185,12 +191,37 @@ export default function BulkAdd({
         </button>
       </div>
 
-      <button
-        onClick={() => fileRef.current?.click()}
-        className="w-full text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors"
-      >
-        Choose photos
-      </button>
+      {/* Two buttons, because one picker cannot be both. A multi-select
+          picker on Android often skips the camera altogether, so "Choose
+          photos" never offered one (Brien, 29 Nov). "Take photo" opens the
+          camera straight away (`capture`) and adds one shot each time, so a
+          batch can be shot, picked, or both. */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          onClick={() => shootRef.current?.click()}
+          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors"
+        >
+          Take photo
+        </button>
+        <button
+          onClick={() => fileRef.current?.click()}
+          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors"
+        >
+          Choose photos
+        </button>
+      </div>
+      <input
+        ref={shootRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        data-testid="bulk-camera-input"
+        onChange={(e) => {
+          void addFiles(e.target.files)
+          e.target.value = ''
+        }}
+      />
       <input
         ref={fileRef}
         type="file"
@@ -257,6 +288,17 @@ export default function BulkAdd({
             className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label className="text-xs text-muted">Cost each, optional (not sent to TikTok)</label>
+        <CostField
+          cost={unitCost.cost}
+          onCost={unitCost.setCost}
+          currency={unitCost.currency}
+          onCurrency={unitCost.setCurrency}
+          label="Cost each"
+        />
       </div>
 
       <div className="bg-sunken rounded-lg px-3 py-2">

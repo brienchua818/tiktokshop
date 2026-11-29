@@ -294,6 +294,7 @@ const WRITE_ACTIONS = new Set([
   // Read, compare, write, re-read: a timeout leaves it unknown whether the
   // price changed, exactly as for stock.
   'setPrice',
+  'hideListing',
   'reserveIdentifier',
   'removeVariation',
   'restoreVariation',

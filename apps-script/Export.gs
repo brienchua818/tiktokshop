@@ -66,11 +66,13 @@ function folderPath_(folder) {
 /**
  * Photo size in the purchase order, in pixels, as Excel draws it at 100%.
  *
- * 128 px is about 3.4 cm on screen: large enough to tell two similar bowls
- * apart without zooming, which is the whole point of the column. The row is
- * made a little taller than the picture so nothing is clipped.
+ * 160 px is about 4.2 cm on screen: large enough to tell two similar bowls
+ * apart without zooming, which is the whole point of the column. It was 128,
+ * and Brien asked for 20-30% larger to cross-check against (29 Nov); 160 is
+ * 25%, and still well under the 400 px copy it is drawn from. The row is made
+ * a little taller than the picture so nothing is clipped.
  */
-var PHOTO_PX = 128;
+var PHOTO_PX = 160;
 var PHOTO_ROW_PX = PHOTO_PX + 10;
 var PHOTO_COL_PX = PHOTO_PX + 14;
 
@@ -967,10 +969,48 @@ function summaryTotalRow_(cols, divisor, totals, orderCount, rows) {
   return row;
 }
 
-function itemHeader_(cols, divisor) {
+function itemHeader_(cols, divisor, withCost) {
   var head = ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(tallyHeader_(cols));
   if (divisor) head.push('Unit cost (SGD)', 'Net cost (SGD)');
+  if (withCost) head.push('Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold');
   return head;
+}
+
+/**
+ * identifier -> { cost, currency }, from the cost typed when each variation
+ * was added (Brien, 29 Nov). A listed row wins over a removed one with the
+ * same identifier, and the newest listed row over an older one.
+ */
+function costIndex_(listingId) {
+  var out = {};
+  var rank = {};
+  listSkus_(listingId).forEach(function (r) {
+    var id = String(r.identifier || '');
+    var cost = String(r.cost === undefined || r.cost === null ? '' : r.cost).trim();
+    if (!id || !cost || isNaN(Number(cost))) return;
+    var score = (String(r.status) === 'pushed' ? 2e13 : 0) + (Date.parse(isoOf_(r.created_at)) || 0);
+    if (rank[id] !== undefined && rank[id] >= score) return;
+    rank[id] = score;
+    out[id] = { cost: Number(cost), currency: String(r.cost_currency || 'SGD').toUpperCase() };
+  });
+  return out;
+}
+
+/**
+ * The TOTAL line's cost: one figure when every cost is in one currency, else
+ * one per currency in words. USD and SGD are never added together.
+ */
+function costTotal_(rows) {
+  var byCurrency = {};
+  (rows || []).forEach(function (v) {
+    if (!v.cost_each && v.cost_each !== 0) return;
+    var c = v.cost_currency || 'SGD';
+    byCurrency[c] = round2_((byCurrency[c] || 0) + round2_(v.cost_each * Number(v.sold_units || 0)));
+  });
+  var currencies = Object.keys(byCurrency).sort();
+  if (!currencies.length) return ['', '', ''];
+  if (currencies.length === 1) return [currencies[0], '', byCurrency[currencies[0]]];
+  return ['Mixed', '', currencies.map(function (c) { return c + ' ' + byCurrency[c].toFixed(2); }).join(' + ')];
 }
 
 /**
@@ -987,15 +1027,21 @@ function unitPriceOf_(v) {
   return isFinite(listed) ? listed : 0;
 }
 
-function itemRow_(cols, divisor, v) {
+function itemRow_(cols, divisor, v, withCost) {
   var unitPrice = unitPriceOf_(v);
   var row = ['', String(v.seller_sku || ''), String(v.variation || ''), round2_(unitPrice)]
     .concat(tallyValues_(cols, v));
   if (divisor) row.push(round2_(unitPrice / divisor), round2_(Number(v.sold_value || 0) / divisor));
+  if (withCost) {
+    var has = v.cost_each || v.cost_each === 0;
+    row.push(has ? String(v.cost_currency || 'SGD') : '',
+             has ? round2_(v.cost_each) : '',
+             has ? round2_(v.cost_each * Number(v.sold_units || 0)) : '');
+  }
   return row;
 }
 
-function itemTotalRow_(cols, divisor, totals, rows) {
+function itemTotalRow_(cols, divisor, totals, rows, withCost) {
   // Every figure here is the sum of the column above it, taken from the same
   // spec that wrote the column. Adding a column can no longer leave a TOTAL
   // that does not match it — and nor can the cost column, which is summed from
@@ -1006,6 +1052,7 @@ function itemTotalRow_(cols, divisor, totals, rows) {
       return n + round2_(Number(v.sold_value || 0) / divisor);
     }, 0)));
   }
+  if (withCost) row = row.concat(costTotal_(rows));
   return row;
 }
 
@@ -1129,9 +1176,17 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
       // listing's rows — a factory with no refunds is not shown a refund
       // column just because another factory in the same export had one.
       var itemCols = tallyColumns_(detail.variations);
-      var itemHeader = itemHeader_(itemCols, divisor);
+      // The cost typed when each variation was added, if any were. A listing
+      // with none gets no cost columns rather than three empty ones.
+      var costs = costIndex_(l.listing_id);
+      var withCost = false;
+      detail.variations.forEach(function (v) {
+        var c = costs[String(v.seller_sku || '')];
+        if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; withCost = true; }
+      });
+      var itemHeader = itemHeader_(itemCols, divisor, withCost);
       var itemRows = detail.variations.map(function (v) {
-        return itemRow_(itemCols, divisor, v);
+        return itemRow_(itemCols, divisor, v, withCost);
       });
 
       var top = listingTopRows_(l, window, itemCols);
@@ -1144,7 +1199,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
         s2.getRange(h0 + 1, 1, itemRows.length, itemHeader.length).setValues(itemRows);
       }
 
-      var tot = itemTotalRow_(itemCols, divisor, detail.totals, detail.variations);
+      var tot = itemTotalRow_(itemCols, divisor, detail.totals, detail.variations, withCost);
       s2.getRange(h0 + 1 + itemRows.length, 1, 1, tot.length)
         .setValues([tot]).setFontWeight('bold');
 

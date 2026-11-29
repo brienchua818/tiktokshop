@@ -965,6 +965,16 @@ export const api = {
     }),
 
   /**
+   * Take a listing off the Live Listing list, or put it back. The product,
+   * its variations and its orders are untouched, on TikTok and in the sheet:
+   * this only tidies the list (Brien, 29 Nov). Adding it again also puts it back.
+   */
+  hideListing: (listingId: string, hidden: boolean) =>
+    call<{ listing_id: string; hidden_at: string; hidden_by: string }>('hideListing', {
+      body: { listing_id: listingId, hidden: hidden ? 'true' : 'false' },
+    }),
+
+  /**
    * Claim the next identifier for a listing, so two phones cannot share one.
    *
    * Settled here rather than worked out on the phone, and settled BEFORE the
@@ -1002,6 +1012,9 @@ export const api = {
     title: string
     variant_name: string | null
     price: string
+    /** Unit cost and its currency; omitted when none was typed. */
+    cost?: string
+    cost_currency?: string
     stock: number
     weight_kg: string
     photo_base64?: string

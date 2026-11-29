@@ -40,6 +40,9 @@ export interface Listing {
    */
   default_weight_kg: string | null
   created_at: string
+  /** Taken off the Live Listing list (not off TikTok), and by whom. Blank when shown. */
+  hidden_at?: string | null
+  hidden_by?: string | null
 }
 
 export type DraftStatus = 'queued' | 'uploading' | 'pushed' | 'failed'
@@ -79,6 +82,13 @@ export interface Draft {
   title: string
   variant_name: string | null
   price: string
+  /**
+   * What one unit cost us, optional, as typed (Brien, 29 Nov). Never sent to
+   * TikTok: the backend keeps it for the purchase order. Absent on drafts made
+   * before it existed.
+   */
+  cost?: string | null
+  cost_currency?: 'SGD' | 'USD' | null
   stock: number
   /** Mandatory for TikTok in Singapore, in kilograms. */
   weight_kg: string

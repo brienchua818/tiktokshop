@@ -3,6 +3,7 @@ import { api, type ListingState } from '../lib/api'
 import { activePrefixFrom, formatIdentifier, nextIdentifier } from '../lib/identifiers'
 import {
   validateVariantName,
+  validateCost,
   validatePrice,
   validateStock,
   validateWeight,
@@ -20,6 +21,7 @@ import type { QueuedDraft } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
+import CostField, { useCost } from './CostField'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -461,6 +463,7 @@ function SkuForm({
   const [variant, setVariant] = useState('')
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
+  const unitCost = useCost()
   // The photo, base64-encoded once when it is taken. Encoding here rather
   // than at push time means the cost is paid while the operator is still
   // framing the next product, not while they are waiting for a queue to drain.
@@ -560,6 +563,7 @@ function SkuForm({
     // buyer even though TikTok would accept it.
     ...(variant.trim() ? [] : [{ field: 'variant_name', message: 'Variant name is required.' }]),
     ...validatePrice(price),
+    ...validateCost(unitCost.cost),
     ...validateStock(Number.parseInt(stock, 10)),
     ...validateWeight(DEFAULT_WEIGHT_KG),
     ...(photo ? [] : [{ field: 'photo', message: 'A photo is required.' }]),
@@ -588,6 +592,7 @@ function SkuForm({
         title: productTitle,
         variant_name: variant.trim(),
         price,
+        ...(unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
         stock: Number.parseInt(stock, 10),
         weight_kg: DEFAULT_WEIGHT_KG,
         dimensions: { ...DEFAULT_DIMENSIONS },
@@ -613,6 +618,7 @@ function SkuForm({
       setVariant('')
       setPrice('')
       setStock('')
+      unitCost.setCost('')
     } catch (e: unknown) {
       setError(`Could not save: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -722,6 +728,13 @@ function SkuForm({
           className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
         />
       </div>
+
+      <CostField
+        cost={unitCost.cost}
+        onCost={unitCost.setCost}
+        currency={unitCost.currency}
+        onCurrency={unitCost.setCurrency}
+      />
 
       {error && <p className="text-xs text-bad">{error}</p>}
 

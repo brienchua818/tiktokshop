@@ -173,6 +173,7 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
       title: draft.title,
       variant_name: draft.variant_name,
       price: draft.price,
+      ...(draft.cost ? { cost: draft.cost, cost_currency: draft.cost_currency || 'SGD' } : {}),
       stock: draft.stock,
       weight_kg: draft.weight_kg,
       photo_base64: photoBase64,

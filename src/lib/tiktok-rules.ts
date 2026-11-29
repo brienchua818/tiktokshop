@@ -368,6 +368,28 @@ export function validatePrice(raw: string): Violation[] {
   return []
 }
 
+/** The two currencies a unit cost may be typed in. Never converted. */
+export const COST_CURRENCIES = ['SGD', 'USD'] as const
+export type CostCurrency = (typeof COST_CURRENCIES)[number]
+export const COST_MAX = 100000
+
+/**
+ * A unit cost is optional: blank is fine. When given, a decimal with at most
+ * two places, not negative. The same rules and words as validateCost_ in
+ * apps-script/Product.gs.
+ */
+export function validateCost(raw: string): Violation[] {
+  const cost = raw.trim()
+  if (cost.length === 0) return []
+  if (!/^\d+(\.\d{1,2})?$/.test(cost)) {
+    return [{ field: 'cost', message: 'Cost must be a number with at most two decimal places.' }]
+  }
+  if (Number(cost) > COST_MAX) {
+    return [{ field: 'cost', message: `Cost must be at most ${COST_MAX.toLocaleString('en-US')}.` }]
+  }
+  return []
+}
+
 export function validateStock(stock: number): Violation[] {
   if (!Number.isInteger(stock)) {
     return [{ field: 'stock', message: 'Stock must be a whole number.' }]

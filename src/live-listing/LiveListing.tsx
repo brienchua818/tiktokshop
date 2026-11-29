@@ -24,6 +24,37 @@ export default function LiveListing({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [adding, setAdding] = useState(false)
+  // Taking a listing off this list (Brien, 29 Nov). Not off TikTok: the
+  // product, its orders and the exports are untouched.
+  const [hiding, setHiding] = useState<Listing | null>(null)
+  const [busyId, setBusyId] = useState('')
+  const [showRemoved, setShowRemoved] = useState(false)
+
+  const shown = listings.filter((l) => !l.hidden_at)
+  const removed = listings.filter((l) => l.hidden_at)
+
+  async function setHidden(listing: Listing, hidden: boolean) {
+    setBusyId(listing.listing_id)
+    setError('')
+    try {
+      const row = await api.hideListing(listing.listing_id, hidden)
+      setListings((was) =>
+        was.map((l) =>
+          l.listing_id === listing.listing_id
+            ? { ...l, hidden_at: row.hidden_at || null, hidden_by: row.hidden_by || null }
+            : l,
+        ),
+      )
+      setHiding(null)
+    } catch (e) {
+      const text = e instanceof ApiError ? e.display : String(e)
+      // An older backend answers "unknown action": say what fixes it.
+      setError(/unknown action/i.test(text) ? 'Removing listings needs the updated backend. Ask Brien to paste it.' : text)
+      setHiding(null)
+    } finally {
+      setBusyId('')
+    }
+  }
 
   const load = useCallback(() => {
     setLoading(true)
@@ -141,7 +172,7 @@ export default function LiveListing({
             Try again
           </button>
         </div>
-      ) : listings.length === 0 ? (
+      ) : shown.length === 0 && removed.length === 0 ? (
         <div className="py-10 text-center space-y-3">
           <p className="text-sm text-faint">No listings yet.</p>
           <button
@@ -152,24 +183,88 @@ export default function LiveListing({
           </button>
         </div>
       ) : (
-        <ul className="space-y-2">
-          {listings.map((listing) => (
-            <li key={listing.listing_id}>
+        <>
+          {shown.length === 0 ? (
+            <p className="text-sm text-faint py-6 text-center">Every listing is in Removed below.</p>
+          ) : (
+            <ul className="space-y-2">
+              {shown.map((listing) => (
+                <li
+                  key={listing.listing_id}
+                  className="flex items-stretch bg-raised border border-line2 rounded-xl hover:border-accent/50 transition-colors"
+                >
+                  <button
+                    onClick={() => setSelected(listing)}
+                    className="flex-1 min-w-0 text-left px-4 py-3"
+                  >
+                    <p className="text-xs font-mono text-ref truncate">{listing.listing_id}</p>
+                    {listing.product_name && (
+                      <p className="text-sm text-fg font-medium mt-0.5">{listing.product_name}</p>
+                    )}
+                    {listing.supplier && (
+                      <p className="text-xs text-faint mt-0.5">{listing.supplier}</p>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => setHiding(listing)}
+                    disabled={busyId === listing.listing_id}
+                    aria-label={`Remove ${listing.product_name || listing.listing_id} from this list`}
+                    className="shrink-0 w-12 min-h-11 flex items-center justify-center text-faint hover:text-fg border-l border-line2 disabled:opacity-50"
+                  >
+                    <Icon name="close" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {removed.length > 0 && (
+            <div className="pt-2">
               <button
-                onClick={() => setSelected(listing)}
-                className="w-full text-left bg-raised border border-line2 rounded-xl px-4 py-3 hover:border-accent/50 transition-colors"
+                onClick={() => setShowRemoved((v) => !v)}
+                aria-expanded={showRemoved}
+                className="min-h-11 text-xs text-muted hover:text-fg"
               >
-                <p className="text-xs font-mono text-ref">{listing.listing_id}</p>
-                {listing.product_name && (
-                  <p className="text-sm text-fg font-medium mt-0.5">{listing.product_name}</p>
-                )}
-                {listing.supplier && (
-                  <p className="text-xs text-faint mt-0.5">{listing.supplier}</p>
-                )}
+                {showRemoved ? 'Hide removed' : `Removed (${removed.length})`}
               </button>
-            </li>
-          ))}
-        </ul>
+              {showRemoved && (
+                <ul className="space-y-2 mt-1">
+                  {removed.map((listing) => (
+                    <li
+                      key={listing.listing_id}
+                      className="flex items-center gap-3 border border-dashed border-line2 rounded-xl px-4 py-2"
+                    >
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm text-muted truncate">
+                          {listing.product_name || listing.listing_id}
+                        </p>
+                        {listing.hidden_by && (
+                          <p className="text-xs text-faint">Removed by {listing.hidden_by}</p>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => void setHidden(listing, false)}
+                        disabled={busyId === listing.listing_id}
+                        className="shrink-0 min-h-11 text-xs px-3 rounded-lg bg-chip2 text-fg disabled:opacity-50"
+                      >
+                        {busyId === listing.listing_id ? 'Putting back…' : 'Put back'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {hiding && (
+        <HideDialog
+          listing={hiding}
+          busy={busyId === hiding.listing_id}
+          onCancel={() => setHiding(null)}
+          onConfirm={() => void setHidden(hiding, true)}
+        />
       )}
 
       {adding && (
@@ -178,11 +273,67 @@ export default function LiveListing({
           onClose={() => setAdding(false)}
           onAdded={(listing) => {
             setAdding(false)
-            setListings((prev) => [listing, ...prev])
+            // Adding one that was removed puts it back, so replace, not duplicate.
+            setListings((prev) => [listing, ...prev.filter((l) => l.listing_id !== listing.listing_id)])
             setSelected(listing)
           }}
         />
       )}
+    </div>
+  )
+}
+
+/**
+ * Confirm before taking a listing off the list. Not a deletion, so no red:
+ * it says plainly what stays, and how to undo it.
+ */
+function HideDialog({
+  listing,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  listing: Listing
+  busy: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  useDismiss(busy ? () => {} : onCancel)
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-scrim px-4 pb-6 sm:pb-0"
+      onClick={busy ? undefined : onCancel}
+    >
+      <div
+        className="w-full max-w-sm bg-surface border border-line2 rounded-2xl p-5 space-y-3"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="text-sm font-semibold text-fg">Remove from this list?</p>
+        <p className="text-xs text-muted -mt-1">{listing.product_name || listing.listing_id}</p>
+        <ul className="text-xs text-fg2 space-y-1.5 list-disc pl-4">
+          <li>The product stays on TikTok, and buyers can still buy it.</li>
+          <li>Its orders and exports are not affected.</li>
+          <li>Removed for everyone using the app. Put it back any time from Removed.</li>
+        </ul>
+        <div className="flex gap-2 pt-1">
+          <button
+            onClick={onCancel}
+            disabled={busy}
+            className="flex-1 min-h-11 rounded-lg border border-line3 text-sm text-fg"
+          >
+            Keep it
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={busy}
+            className="flex-1 min-h-11 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-sm text-fg font-medium"
+          >
+            {busy ? 'Removing…' : 'Remove'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

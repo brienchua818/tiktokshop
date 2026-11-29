@@ -239,3 +239,21 @@ describe('a long push', () => {
     expect(seen).toEqual([0, 0])
   })
 })
+
+describe('cost per variation (29 Nov)', () => {
+  it('sends the cost and its currency with the push', async () => {
+    const q = await enqueue({ ...draft(), cost: '4.50', cost_currency: 'USD' }, photo())
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1' })
+    await pushOne(await row(q.draft_id))
+    const body = vi.mocked(api.pushDraft).mock.calls[0]?.[0] as Record<string, unknown>
+    expect([body.cost, body.cost_currency]).toEqual(['4.50', 'USD'])
+  })
+
+  it('sends neither when no cost was typed', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1' })
+    await pushOne(await row(q.draft_id))
+    const body = vi.mocked(api.pushDraft).mock.calls[0]?.[0] as Record<string, unknown>
+    expect('cost' in body || 'cost_currency' in body).toBe(false)
+  })
+})

@@ -395,12 +395,17 @@ export default function App() {
         <div className="flex items-center gap-2 px-3 h-11 max-w-5xl mx-auto w-full">
           {/* Shops are labelled by brand, because that is how the team thinks
               about them — not by TikTok's numeric shop id. */}
-          <div className="relative shrink-0 min-w-0 max-w-[55%]">
+          {/* A chip as wide as the brand on it, not as wide as the longest
+              brand in the list (Brien, 29 Nov: "the drop down for brands
+              seems too big"). The real select lies invisibly over the chip,
+              full height, so the tap target stays 44px and the phone's own
+              picker still opens; the chip only shows what is chosen. */}
+          <div className="relative shrink-0 min-w-0 max-w-[45%] h-11 flex items-center">
             <select
               aria-label="Brand"
               value={shopId ?? ''}
               onChange={(e) => chooseShop(e.target.value)}
-              className="peer w-full appearance-none bg-raised border border-line rounded-lg pl-3 pr-8 h-8 text-sm font-semibold text-fg outline-none focus:border-accent"
+              className="peer absolute inset-0 w-full h-full opacity-0 cursor-pointer appearance-none"
             >
               {shops.length === 0 && <option value="">No shops yet</option>}
               {shops.map((s) => (
@@ -410,11 +415,17 @@ export default function App() {
                 </option>
               ))}
             </select>
-            <Icon
-              name="chevron-down"
-              size={16}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted pointer-events-none"
-            />
+            <span
+              aria-hidden="true"
+              className="relative pointer-events-none flex items-center gap-1 min-w-0 h-8 pl-3 pr-2 rounded-full bg-raised border border-line text-[15px] font-semibold text-fg peer-focus-visible:border-accent"
+            >
+              <span className="truncate">
+                {shops.length === 0
+                  ? 'No shops yet'
+                  : `${shop?.brand ?? ''}${shop && !shop.authorised ? ' (not connected)' : ''}`}
+              </span>
+              <Icon name="chevron-down" size={14} className="shrink-0 text-muted" />
+            </span>
           </div>
 
           {/* What this phone's LIVE has sold (Brien, 29 Nov), beside the

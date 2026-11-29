@@ -148,7 +148,7 @@ export default function LivePill({ shopId }: { shopId: string }) {
         title={name}
         className="h-11 min-w-11 shrink inline-flex items-center"
       >
-        <span className="h-8 max-w-full px-2.5 inline-flex items-center gap-1.5 rounded-lg bg-raised border border-line text-xs text-fg whitespace-nowrap overflow-hidden tabular-nums">
+        <span className="h-8 max-w-full px-2.5 inline-flex items-center gap-1.5 rounded-full bg-raised border border-line text-xs text-fg whitespace-nowrap overflow-hidden tabular-nums">
           {view.kind === 'live' && (
             <span className="relative inline-flex w-2 h-2 shrink-0" aria-hidden="true">
               {view.fresh && (

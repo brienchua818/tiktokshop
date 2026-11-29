@@ -359,8 +359,8 @@ button {
 
 /* Lime is light: anything sitting ON it takes dark ink, whatever text colour
    the component asked for. Dark mode only; day keeps white on olive. */
-:root[data-skin='studio']:not([data-theme='day']) .bg-accent,
-:root[data-skin='studio']:not([data-theme='day']) .bg-accent *,
+:root[data-skin='studio']:not([data-theme='day']) .bg-accent:not(:disabled),
+:root[data-skin='studio']:not([data-theme='day']) .bg-accent:not(:disabled) *,
 :root[data-skin='studio']:not([data-theme='day']) .hover\:bg-accent-hover:hover {
   color: #0b0b0c;
 }

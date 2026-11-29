@@ -262,6 +262,11 @@ export interface ListingState {
   /** How many have been removed, without carrying them. */
   removed_count?: number
   /**
+   * What the removed variations sold (29 Nov), so the listing's totals keep
+   * counting them. Absent from an older backend.
+   */
+  removed_totals?: { sold: number; cancelled: number; unpaid: number; sales: number; sales_known: boolean }
+  /**
    * The backend stores a cost per variation (29 Nov). Absent from an older
    * backend, which would drop a cost without a word, so no cost box then.
    */

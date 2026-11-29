@@ -549,4 +549,19 @@ describe('listingTotals (29 Nov)', () => {
   it('is nothing before any sold figures exist', () => {
     expect(listingTotals([variant({ sold: null })])).toBeNull()
   })
+
+  it('keeps counting what removed variations sold, from the backend', () => {
+    const t = listingTotals([variant({ sold: 3, sales: 60, cancelled: 1, unpaid: 0 })], {
+      sold: 5, cancelled: 2, unpaid: 1, sales: 100, sales_known: true,
+    })!
+    expect([t.sold, t.cancelled, t.unpaid, t.sales, t.includesRemoved]).toEqual([8, 3, 1, 160, true])
+  })
+
+  it('shows no money figure when a removed variation sold at an unknown price', () => {
+    const t = listingTotals([variant({ sold: 3, sales: 60 })], {
+      sold: 2, cancelled: 0, unpaid: 0, sales: 0, sales_known: false,
+    })!
+    expect(t.sales).toBeNull()
+    expect(t.sold).toBe(5)
+  })
 })

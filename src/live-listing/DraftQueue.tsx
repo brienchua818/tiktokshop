@@ -562,7 +562,7 @@ export default function DraftQueue({
         {stuckHere && (
           <button
             onClick={() => void retryDraft(draft.draft_id).then(onChanged)}
-            className="mt-1 text-[11px] px-2.5 min-h-8 inline-flex items-center gap-1 rounded-lg bg-accent/90 hover:bg-accent text-white"
+            className="mt-1 text-[11px] px-2.5 min-h-8 inline-flex items-center gap-1 rounded-lg bg-accent hover:bg-accent-hover text-white"
           >
             <Icon name="refresh" size={14} />
             Retry {draft.identifier}
@@ -660,7 +660,7 @@ export default function DraftQueue({
         )}
       </div>
 
-      {tab === 'active' && live && <ListingTotals variants={live.variants} />}
+      {tab === 'active' && live && <ListingTotals variants={live.variants} removed={live.removed_totals} />}
 
       <div className="p-3 space-y-2.5">
 
@@ -1941,8 +1941,14 @@ function variantBadge(v: LiveVariant): { text: string; cls: string } {
  * backend sends each variation's net sales at the prices paid; never worked
  * out from today's price, which moves mid-stream.
  */
-function ListingTotals({ variants }: { variants: LiveVariant[] }) {
-  const totals = listingTotals(variants)
+function ListingTotals({
+  variants,
+  removed,
+}: {
+  variants: LiveVariant[]
+  removed?: ListingState['removed_totals']
+}) {
+  const totals = listingTotals(variants, removed)
   if (!totals) return null
   const { sold, left, cancelled, unpaid, out, sales, count } = totals
   const tile = (label: string, value: number, cls = 'text-fg') => (
@@ -1963,6 +1969,7 @@ function ListingTotals({ variants }: { variants: LiveVariant[] }) {
         {sales !== null && <span className="text-fg2">${sales.toFixed(2)} net sales · </span>}
         {count} variation{count === 1 ? '' : 's'}
         {out > 0 && ` · ${out} sold out`}
+        {totals.includesRemoved && ' · incl. removed'}
       </p>
     </div>
   )

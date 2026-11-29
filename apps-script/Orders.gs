@@ -910,9 +910,16 @@ function variationSalesCached_(listingId, known_) {
 /** Sold and cancelled for one variation, by TikTok id then by identifier. */
 function salesFor_(sales, tiktokSkuId, identifier) {
   if (!sales) return null;
-  var hit = sales['id:' + String(tiktokSkuId || '')] ||
-            sales['sku:' + String(identifier || '')] ||
-            null;
+  var id = String(tiktokSkuId || '');
+  var hit = sales['id:' + id] || null;
+  if (!hit) {
+    var bySku = sales['sku:' + String(identifier || '')] || null;
+    // The identifier is a fallback for a row whose TikTok id has no orders
+    // under it. If that identifier's orders belong to a DIFFERENT TikTok id,
+    // they are that variation's, which gets them by its own id; handing them
+    // to this row too would count them twice in the listing's totals.
+    if (bySku && !(id && bySku.__owner && String(bySku.__owner) !== id)) hit = bySku;
+  }
   // An identifier two variations both answer to tells us nothing about either.
   // Null reads on screen as "no sold figure", which is true; a number would
   // not be.

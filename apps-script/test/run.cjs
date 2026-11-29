@@ -1581,6 +1581,17 @@ check('the index can be matched by TikTok id or by identifier', () => {
   eq(gs.salesFor_(idx, '9001', 'WRONG').units, 1)
 })
 
+check('an identifier owned by another TikTok id is not handed to a second row', () => {
+  // Review, 29 Nov: a row with its own TikTok id and no orders under it fell
+  // back to the identifier and took the other variation's sales, so the
+  // listing's totals counted them twice.
+  const idx = gs.salesIndex_(gs.groupVariationSales_([line({})]))
+  eq(gs.salesFor_(idx, '9001', 'L5').units, 1)
+  eq(gs.salesFor_(idx, '7777', 'L5'), null)
+  // With no TikTok id at all, the identifier is all there is.
+  eq(gs.salesFor_(idx, '', 'L5').units, 1)
+})
+
 check('no orders for a variation reads as unknown, not as zero sold', () => {
   // The screen renders null as "no sold figure" and 0 as "none sold". A
   // listing whose orders have never been synced must not claim nothing sold.

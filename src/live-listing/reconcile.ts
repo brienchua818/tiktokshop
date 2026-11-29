@@ -355,22 +355,36 @@ export function nameWithoutIdentifier(name: string, identifier: string): string 
  * variation that sold carries its net sales from the backend; never derived
  * from today's price.
  */
-export function listingTotals(variants: readonly LiveVariant[]) {
+export function listingTotals(
+  variants: readonly LiveVariant[],
+  removed?: ListingState['removed_totals'],
+) {
   const on = variants.filter((v) => !v.removed)
   if (on.length === 0 || on.every((v) => v.sold === null)) return null
   const sum = (pick: (v: LiveVariant) => number | null | undefined) =>
     on.reduce((n, v) => n + (pick(v) ?? 0), 0)
   const priced = on.filter((v) => (v.sold ?? 0) > 0)
+  const onSales =
+    priced.length === 0 || priced.every((v) => typeof v.sales === 'number')
+      ? priced.reduce((n, v) => n + (v.sales as number), 0)
+      : null
+  // A variation taken off still sold what it sold: its figures come from the
+  // backend, which no longer sends the removed rows themselves.
+  const sales =
+    onSales === null || (removed && !removed.sales_known)
+      ? null
+      : priced.length === 0 && !(removed && removed.sold > 0)
+        ? null
+        : Math.round((onSales + (removed?.sales ?? 0)) * 100) / 100
   return {
     count: on.length,
-    sold: sum((v) => v.sold),
+    sold: sum((v) => v.sold) + (removed?.sold ?? 0),
     left: sum((v) => (v.on_tiktok ? v.stock_available : 0)),
-    cancelled: sum((v) => v.cancelled),
-    unpaid: sum((v) => v.unpaid),
+    cancelled: sum((v) => v.cancelled) + (removed?.cancelled ?? 0),
+    unpaid: sum((v) => v.unpaid) + (removed?.unpaid ?? 0),
     out: on.filter((v) => soldOut(v)).length,
-    sales:
-      priced.length > 0 && priced.every((v) => typeof v.sales === 'number')
-        ? Math.round(priced.reduce((n, v) => n + (v.sales as number), 0) * 100) / 100
-        : null,
+    sales,
+    /** True when removed variations' sales are in the figures. */
+    includesRemoved: Boolean(removed && removed.sold + removed.cancelled + removed.unpaid > 0),
   }
 }

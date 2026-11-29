@@ -1189,6 +1189,10 @@ function listingState_(listingId) {
      * opened, which is the only time anybody wants them.
      */
     variants: variants.filter(function (v) { return !v.removed; }),
+    // What the removed ones sold, so the listing's totals on the phone still
+    // count them (29 Nov review): taking a variation off must not take its
+    // sales out of the listing's total.
+    removed_totals: removedTotals_(variants),
     removed_count: variants.filter(function (v) { return v.removed; }).length,
     checked_at: new Date().toISOString()
   };
@@ -3103,4 +3107,21 @@ function restoreVariation_(listingId, identifier, stock, user) {
     sku_id: String(skuId || ''),
     audit: 'pending'
   };
+}
+
+
+/** Sold, cancelled, unpaid and net sales across a listing's removed variations. */
+function removedTotals_(variants) {
+  var t = { sold: 0, cancelled: 0, unpaid: 0, sales: 0, sales_known: true };
+  variants.forEach(function (v) {
+    if (!v.removed) return;
+    t.sold += Number(v.sold) || 0;
+    t.cancelled += Number(v.cancelled) || 0;
+    t.unpaid += Number(v.unpaid) || 0;
+    if ((Number(v.sold) || 0) > 0) {
+      if (typeof v.sales === 'number') t.sales += v.sales; else t.sales_known = false;
+    }
+  });
+  t.sales = Math.round(t.sales * 100) / 100;
+  return t;
 }

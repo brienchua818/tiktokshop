@@ -203,34 +203,49 @@ export default function LiveListing({
                   key={listing.listing_id}
                   className="flex items-stretch bg-raised border border-line2 rounded-xl hover:border-accent/50 transition-colors"
                 >
-                  <button
+                  {/* The whole card still opens the listing: a tap anywhere
+                      on it bubbles to this div, the name is the real button
+                      (keyboard and screen readers), and only Copy stops the
+                      tap (Brien, 29 Nov: a copy button next to the TikTok ID).
+                      A button inside a button is not allowed. */}
+                  <div
                     onClick={() => setSelected(listing)}
-                    className="flex-1 min-w-0 text-left px-4 py-3"
+                    className="flex-1 min-w-0 text-left px-4 py-3 cursor-pointer"
                   >
                     {studio ? (
                       <>
-                        <p className="text-base text-fg font-semibold leading-snug">
-                          {listing.product_name || listing.listing_id}
-                        </p>
-                        {listing.supplier && (
-                          <p className="text-[13px] text-muted mt-0.5">{listing.supplier}</p>
-                        )}
-                        <p className="text-[11px] font-mono text-faint mt-1 truncate">
-                          TikTok ID {listing.listing_id}
-                        </p>
+                        <button type="button" className="block w-full text-left">
+                          <span className="block text-base text-fg font-semibold leading-snug">
+                            {listing.product_name || listing.listing_id}
+                          </span>
+                          {listing.supplier && (
+                            <span className="block text-[13px] text-muted mt-0.5">{listing.supplier}</span>
+                          )}
+                        </button>
+                        <div className="flex items-center gap-2 mt-1 min-w-0">
+                          <p className="text-[11px] font-mono text-faint truncate">TikTok ID {listing.listing_id}</p>
+                          <CopyId id={listing.listing_id} />
+                        </div>
                       </>
                     ) : (
                       <>
-                        <p className="text-xs font-mono text-ref truncate">{listing.listing_id}</p>
-                        {listing.product_name && (
-                          <p className="text-sm text-fg font-medium mt-0.5">{listing.product_name}</p>
-                        )}
-                        {listing.supplier && (
-                          <p className="text-xs text-faint mt-0.5">{listing.supplier}</p>
-                        )}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <p className="text-xs font-mono text-ref truncate">{listing.listing_id}</p>
+                          <CopyId id={listing.listing_id} />
+                        </div>
+                        <button type="button" className="block w-full text-left">
+                          {listing.product_name ? (
+                            <span className="block text-sm text-fg font-medium mt-0.5">{listing.product_name}</span>
+                          ) : (
+                            <span className="sr-only">Open {listing.listing_id}</span>
+                          )}
+                          {listing.supplier && (
+                            <span className="block text-xs text-faint mt-0.5">{listing.supplier}</span>
+                          )}
+                        </button>
                       </>
                     )}
-                  </button>
+                  </div>
                   <button
                     onClick={() => {
                       setActionError(null)
@@ -574,5 +589,53 @@ function AddListing({
         </button>
       </div>
     </div>
+  )
+}
+
+/**
+ * Copies a TikTok listing ID (Brien, 29 Nov). For pasting into Seller Center
+ * or a message without selecting a long number by hand. Says "Copied" for a
+ * moment so a tap is seen to have worked.
+ */
+function CopyId({ id }: { id: string }) {
+  const [done, setDone] = useState(false)
+  async function copy() {
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(id)
+      ok = true
+    } catch {
+      // Older browsers, or no clipboard permission: the old way.
+      try {
+        const t = document.createElement('textarea')
+        t.value = id
+        t.setAttribute('readonly', '')
+        t.style.position = 'fixed'
+        t.style.opacity = '0'
+        document.body.appendChild(t)
+        t.select()
+        ok = document.execCommand('copy')
+        t.remove()
+      } catch {
+        ok = false
+      }
+    }
+    if (ok) {
+      setDone(true)
+      setTimeout(() => setDone(false), 1500)
+    }
+  }
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation()
+        void copy()
+      }}
+      aria-label={done ? `Copied TikTok ID ${id}` : `Copy TikTok ID ${id}`}
+      className="shrink-0 min-h-11 min-w-11 px-2.5 rounded-lg text-[11px] font-medium text-muted hover:text-fg hover:bg-chip2 inline-flex items-center justify-center"
+    >
+      {done ? 'Copied' : 'Copy'}
+    </button>
   )
 }

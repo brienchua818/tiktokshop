@@ -200,6 +200,57 @@ async function isApproved(idToken: string, email: string): Promise<boolean> {
 }
 
 /**
+ * Who an app session belongs to, asked of the backend that signed it.
+ *
+ * The Google ID token these functions verify lives one hour, and Safari on
+ * iPhone often refuses the silent renewal, so AI name and Voice stopped an
+ * hour into every stream (Brien, 29 Nov: "AI name not working"). The app also
+ * holds the backend's own session — HMAC-signed by Apps Script, good for
+ * fourteen hours — so when the Google token cannot be renewed the app sends
+ * that instead, and this asks Apps Script's whoami who it is and whether they
+ * are approved. The signing secret never leaves Apps Script. A good answer is
+ * kept for a while per token, so a stream pays for this once, not per tap.
+ */
+const SESSION_CHECK_TTL_MS = 30 * 60_000
+const sessions = new Map<string, { user: IdentifiedUser; approved: boolean; checked: number }>()
+
+export async function whoIsSession(
+  token: string,
+  fetcher: typeof fetch = fetch,
+  now: number = Date.now(),
+): Promise<{ user: IdentifiedUser; approved: boolean } | null> {
+  const cached = sessions.get(token)
+  if (cached && now - cached.checked < SESSION_CHECK_TTL_MS) return cached
+  const base = appsScriptUrl()
+  if (!base) {
+    console.error('[tikshop] APPS_SCRIPT_URL is unset; cannot check a session')
+    return null
+  }
+  try {
+    const response = await fetcher(`${base}?action=whoami`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ session_token: token }),
+      redirect: 'follow',
+    })
+    const payload = (await response.json()) as { email?: string; name?: string; approved?: boolean; _status?: number }
+    if (payload._status !== undefined || !payload.email) return null
+    const entry = {
+      user: { email: String(payload.email).toLowerCase(), name: String(payload.name || '') },
+      approved: payload.approved === true,
+      checked: now,
+    }
+    // Only a recognised session is kept; a refusal is asked again next time.
+    sessions.set(token, entry)
+    if (sessions.size > 500) sessions.delete(sessions.keys().next().value as string)
+    return entry
+  } catch (error) {
+    console.error('[tikshop] session check failed', error)
+    return null
+  }
+}
+
+/**
  * Authenticate with a Google ID token, and require an approved account.
  *
  * The Apps Script backend is the app's identity authority. These functions are
@@ -231,10 +282,22 @@ export function withIdToken(
       }
 
       const idToken = body.id_token as string | undefined
-      const user = await verifyIdToken(idToken)
-      if (!user || !idToken) return unauthorised()
+      const sessionToken = body.session_token as string | undefined
+      let user = idToken ? await verifyIdToken(idToken) : null
+      let approved: boolean
+      if (user && idToken) {
+        approved = await isApproved(idToken, user.email)
+      } else if (sessionToken) {
+        // The Google token was stale or absent: the app's own session stands in.
+        const who = await whoIsSession(sessionToken)
+        if (!who) return unauthorised()
+        user = who.user
+        approved = who.approved
+      } else {
+        return unauthorised()
+      }
 
-      if (!(await isApproved(idToken, user.email))) {
+      if (!approved) {
         // Deliberately explicit: someone waiting for approval should know that
         // is what is happening, not see a generic refusal.
         return json(

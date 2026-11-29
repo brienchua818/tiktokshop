@@ -1,5 +1,5 @@
 import type { Shop, Listing, ExtractedFields, SignedInUser } from '../types'
-import { call, credentialEpoch, credentialsToSend, getIdToken, ScriptError, setIdToken, setSessionToken, tokenNeedsRenewal } from './script-api'
+import { call, credentialEpoch, credentialsToSend, getIdToken, getSessionToken, hasLiveSession, ScriptError, setIdToken, setSessionToken, tokenNeedsRenewal } from './script-api'
 import { onToken, promptSilently } from '../auth/google'
 
 /**
@@ -86,14 +86,23 @@ async function freshIdToken(): Promise<string> {
 }
 
 async function fn<T>(name: string, body: Record<string, unknown>): Promise<T> {
-  const token = await freshIdToken()
+  // The app's own fourteen-hour session rides along. The function uses it
+  // when the Google token is stale and Safari will not renew it quietly,
+  // which stopped AI name and Voice an hour into every stream (29 Nov).
+  const session = hasLiveSession() ? getSessionToken() : null
+  let token: string | undefined
+  try {
+    token = await freshIdToken()
+  } catch (e) {
+    if (!session) throw e
+  }
 
   let response: Response
   try {
     response = await fetch(`${FN}/${name}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ...body, id_token: token }),
+      body: JSON.stringify({ ...body, ...(token ? { id_token: token } : {}), ...(session ? { session_token: session } : {}) }),
     })
   } catch (cause) {
     throw new ScriptError(0, `No connection: ${(cause as Error).message}`)

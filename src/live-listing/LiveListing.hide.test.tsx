@@ -118,3 +118,26 @@ describe('removing listings from the list', () => {
     expect(row?.textContent).toContain('Put back') // still removed
   })
 })
+
+describe('copying the TikTok ID', () => {
+  beforeEach(() => { document.body.innerHTML = '' })
+
+  it('copies the ID, says Copied, and does not open the listing', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const el = await render()
+    await act(async () => button(el, /Copy TikTok ID 1001/).click())
+    await flush()
+    expect(writeText).toHaveBeenCalledWith('1001')
+    expect(button(el, /Copied TikTok ID 1001/).textContent).toBe('Copied')
+    expect(el.textContent).not.toContain('DETAIL')
+  })
+
+  it('a tap anywhere else on the card still opens the listing', async () => {
+    const el = await render()
+    const id = [...el.querySelectorAll('p')].find((p) => p.textContent?.includes('1001'))!
+    await act(async () => id.click())
+    expect(el.textContent).toContain('DETAIL')
+  })
+})
+

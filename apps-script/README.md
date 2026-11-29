@@ -57,6 +57,21 @@ two things hold the old one:
   not stop pushes or token refresh (neither redirects); it breaks the next
   `ttAuthorizeUrl` re-authorisation.
 
+**Deploy straight after saving.** Time triggers (the order sync, every
+minute) run the SAVED code at once, while `/exec` still serves the old version
+until "Deploy". When a build adds columns, the two then reshape the tabs back
+and forth every minute. Save and deploy in one go.
+
+**Never roll back to an older version once a newer one has added columns.**
+An older build lays the tab out to its own shorter list of columns and
+DROPS the ones it does not know, with their values. Rolling back from
+29 Nov (`cost`, `cost_currency`, `hidden_at`, `hidden_by`) to f301be4 would
+erase every cost typed and bring back every removed listing. Fix forward
+instead: paste the newer code with the fault fixed. If a rollback is
+unavoidable, copy the SKUs and Listings tabs first. Builds from 29 Nov on
+leave extra columns at the end alone, so a rollback between two of THOSE is
+safe.
+
 `?action=ping` on the `/exec` URL answers `{"ok":true,"build":"…"}` with no
 sign-in, and is the quickest proof of which build a URL is serving. An archived
 deployment answers "unable to open the file"; a URL that never existed answers

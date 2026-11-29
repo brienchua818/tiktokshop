@@ -995,6 +995,10 @@ function listingState_(listingId) {
       price: String((st.state === 'live' && match && match.priceAmount) || r.price || ''),
       status: String(r.status || ''),
       external: false,
+      // Which push recorded this row. Two phones can end up holding one
+      // number; the phone matches its draft to this, not to the number alone,
+      // or another product's row would mark a refused draft as listed.
+      push_key: String(r.idempotency_key || ''),
       tiktok_sku_id: String((match && match.id) || r.tiktok_sku_id || ''),
       image_url: String((match && match.skuImgUrl) || ''),
       created_at: isoOf_(r.created_at),

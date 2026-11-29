@@ -45,7 +45,8 @@ export default function BulkAdd({
   startIdentifier: string
   /** The backend says it stores costs. Without it, no cost box. */
   costSupported?: boolean
-  onSaved: () => Promise<void>
+  /** After a save, with how many SKUs it numbered. */
+  onSaved: (count: number) => Promise<void>
 }) {
   const [open, setOpen] = useState(false)
   const [photos, setPhotos] = useState<{ blob: Blob; url: string }[]>([])
@@ -161,7 +162,7 @@ export default function BulkAdd({
 
     setProgress('')
     setBusy(false)
-    await onSaved()
+    await onSaved(saved)
 
     if (saved === photos.length) {
       setPhotos([])

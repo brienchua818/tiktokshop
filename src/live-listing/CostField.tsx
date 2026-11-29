@@ -1,7 +1,40 @@
-import { useState } from 'react'
-import { COST_CURRENCIES, type CostCurrency } from '../lib/tiktok-rules'
+import { useEffect, useState } from 'react'
+import { COST_CURRENCIES, validateCost, type CostCurrency } from '../lib/tiktok-rules'
 
 const CURRENCY_KEY = 'tikshop:cost-currency'
+const SUPPORTED_KEY = 'tikshop:cost-supported'
+
+/**
+ * Whether the backend stores a cost, remembered between visits.
+ *
+ * Said by `listingState`, which needs a TikTok read: on its own the box would
+ * be missing until that read came back, and for good when it failed (review,
+ * 29 Nov). So the last answer is kept on the phone and used until a read says
+ * otherwise. A read that does not say so clears it: the backend is older, or
+ * was rolled back, and would drop a cost without a word.
+ *
+ * `fromRead` is undefined while no read has come back.
+ */
+export function useCostSupported(fromRead: boolean | undefined): boolean {
+  const [remembered, setRemembered] = useState(() => {
+    try {
+      return localStorage.getItem(SUPPORTED_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    if (fromRead === undefined) return
+    setRemembered(fromRead)
+    try {
+      if (fromRead) localStorage.setItem(SUPPORTED_KEY, '1')
+      else localStorage.removeItem(SUPPORTED_KEY)
+    } catch {
+      /* private mode: known for this visit only */
+    }
+  }, [fromRead])
+  return fromRead ?? remembered
+}
 
 /** The currency this phone last used for a cost, SGD if none. */
 export function rememberedCostCurrency(): CostCurrency {
@@ -45,31 +78,48 @@ export default function CostField({
   onCurrency: (c: CostCurrency) => void
   label?: string
 }) {
+  // Said here, under the box: a bad cost stops the List button, and a
+  // disabled button with no reason is a dead end mid-stream (review, 29 Nov).
+  const problem = validateCost(cost)[0]?.message ?? ''
   return (
-    <div className="flex items-center gap-2">
-      <input
-        inputMode="decimal"
-        value={cost}
-        onChange={(e) => onCost(e.target.value.replace(',', '.'))}
-        placeholder={label}
-        aria-label={`${label}, in ${currency}`}
-        className="flex-1 min-w-0 bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
-      />
-      <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-lg border border-line overflow-hidden">
-        {COST_CURRENCIES.map((c) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => onCurrency(c)}
-            aria-pressed={currency === c}
-            className={`min-h-11 min-w-14 px-3 text-xs font-medium transition-colors ${
-              currency === c ? 'bg-accent text-fg' : 'bg-sunken text-muted hover:text-fg'
-            }`}
-          >
-            {c}
-          </button>
-        ))}
+    <div className="space-y-1">
+      <div className="flex items-center gap-2">
+        <input
+          inputMode="decimal"
+          value={cost}
+          // A decimal comma ("4,50") is a decimal point. More than one comma is
+          // a thousands separator and left as typed, so it is refused visibly
+          // rather than read as 1.200.
+          onChange={(e) => {
+            const v = e.target.value
+            onCost((v.match(/,/g) || []).length === 1 && !v.includes('.') ? v.replace(',', '.') : v)
+          }}
+          aria-invalid={problem ? true : undefined}
+          placeholder={label}
+          aria-label={`${label}, in ${currency}`}
+          className="flex-1 min-w-0 bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
+        />
+        <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-lg border border-line overflow-hidden">
+          {COST_CURRENCIES.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => onCurrency(c)}
+              aria-pressed={currency === c}
+              className={`min-h-11 min-w-14 px-3 text-xs font-medium transition-colors ${
+                currency === c ? 'bg-accent text-fg' : 'bg-sunken text-muted hover:text-fg'
+              }`}
+            >
+              {c}
+            </button>
+          ))}
+        </div>
       </div>
+      {problem && (
+        <p role="alert" className="text-xs text-bad">
+          {problem}
+        </p>
+      )}
     </div>
   )
 }

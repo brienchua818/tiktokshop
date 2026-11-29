@@ -6506,6 +6506,7 @@ const PRICE_CASES = [
     eq(by('9004').price, '30.00', 'Seller Center, in review: the only price there is')
     // The phone shows the cost box only when it sees this (29 Nov).
     eq(st.cost_supported, true)
+    eq(st.variants.filter((v) => !v.external).every((v) => typeof v.push_key === 'string'), true, 'every row of ours says which push recorded it')
   })
 }
 
@@ -6756,6 +6757,16 @@ function describe_widen() {
     gs.ensureHeaders_('Listings', tab.sheet)
     eq(tab.grid[0].slice(0, REALL.length), REALL)
     eq(tab.rowWrites, 0)
+  })
+
+  check('a newer build\u2019s extra columns at the end are left alone, not re-laid away', () => {
+    const NEWER = REAL.concat(['some_future_column'])
+    const tab = fakeTab(NEWER, [NEWER.map((h) => h + '-1')], 28)
+    gs.__resetHeadersChecked()
+    gs.__setHeaders('SKUs', REAL)
+    gs.ensureHeaders_('SKUs', tab.sheet)
+    eq([tab.headerWrites.length, tab.rowWrites], [0, 0], 'nothing rewritten')
+    eq(tab.grid[1][NEWER.length - 1], 'some_future_column-1', 'its value survives')
   })
 
   gs.__setHeaders('SKUs', REAL)

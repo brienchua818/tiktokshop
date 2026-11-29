@@ -283,7 +283,7 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
         // added is under review and absent from TikTok's read for minutes.
         // Asking the second question is exactly how B9 read as failed while
         // the backend had it as pushed since 12:14:17.
-        if (landed(live, draft.identifier)) {
+        if (landed(live, draft.identifier, draft.idempotency_key)) {
           await updateDraft(draft.draft_id, {
             status: 'pushed',
             error: null,

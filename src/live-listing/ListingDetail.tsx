@@ -21,7 +21,7 @@ import type { QueuedDraft } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
-import CostField, { useCost } from './CostField'
+import CostField, { useCost, useCostSupported } from './CostField'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -167,15 +167,22 @@ export default function ListingDetail({
   // this phone has already used, and using it would hand out that number
   // twice (audit, 29 Nov).
   const next = pickNext(claimed, local)
+  // A read says so; until one comes back, what the last one said.
+  const costSupported = useCostSupported(live ? live.cost_supported === true : undefined)
 
   // Read at claim time without making every new draft re-claim.
   const localSeq = useRef(local.seq)
   localSeq.current = local.seq
 
-  const claim = useCallback(async () => {
+  // `atLeast` is the number after the one just saved. Passed in, because the
+  // screen's own count has not caught up when a save calls this: read from
+  // the render it would be the number just used, and the counter would stay
+  // one behind this phone (review, 29 Nov).
+  const claim = useCallback(async (atLeast?: number) => {
     if (!listing.listing_id) return
     try {
-      const r = await api.reserveIdentifier(listing.listing_id, prefix, localSeq.current || undefined)
+      const floor = Math.max(atLeast ?? 0, localSeq.current || 0)
+      const r = await api.reserveIdentifier(listing.listing_id, prefix, floor || undefined)
       setClaimed({ prefix: r.prefix, seq: r.seq })
     } catch {
       // Fall back to the local number. See above.
@@ -256,10 +263,10 @@ export default function ListingDetail({
             prefix={next.prefix}
             onEditPrefix={() => setEditingPrefix(true)}
             onBulkAdd={() => setBulkOpen(true)}
-            costSupported={live?.cost_supported === true}
+            costSupported={costSupported}
             onSaved={async () => {
               await refreshDrafts()
-              await claim()
+              await claim(next.seq + 1)
             }}
           />
         </div>
@@ -293,10 +300,10 @@ export default function ListingDetail({
             shop={shop}
             listing={current}
             startIdentifier={formatIdentifier(next.prefix, next.seq)}
-            costSupported={live?.cost_supported === true}
-            onSaved={async () => {
+            costSupported={costSupported}
+            onSaved={async (count) => {
               await refreshDrafts()
-              await claim()
+              await claim(next.seq + Math.max(1, count))
               setBulkOpen(false)
             }}
           />

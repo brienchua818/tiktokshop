@@ -497,3 +497,31 @@ describe('nameWithoutIdentifier', () => {
     expect(nameWithoutIdentifier('Ceramic Serving Bowl', 'A1')).toBe('Ceramic Serving Bowl')
   })
 })
+
+describe('two phones, one number: matched by push key (29 Nov)', () => {
+  // Ela's B9 is on the listing. Brien's B9 was refused (TS-PRD-41).
+  const elas = variant({ push_key: 'k-ela', tiktok_sku_id: '111' })
+  const brienRefused = draft({ idempotency_key: 'k-brien', status: 'failed', error: 'B9 is already on this listing… NOT listed', attempts: 1 })
+
+  it('another push under the same number is not this draft landing', () => {
+    expect(landed(state([elas]), 'B9', 'k-brien')).toBeNull()
+    expect(driftedDrafts([brienRefused], state([elas]))).toEqual([])
+  })
+  it('so the refused draft is kept, not taken over and deleted', () => {
+    expect(draftsTakenOver([brienRefused], state([elas]))).toEqual([])
+  })
+  it('both show: the draft row, and the other phone’s product as its own row', () => {
+    const rows = mergeRows([brienRefused], state([elas]))
+    expect(rows).toHaveLength(2)
+    const d = rows.find((r) => r.kind === 'draft')
+    expect(d && d.kind === 'draft' ? d.live : 'x').toBeNull()
+  })
+  it('its own push still lands', () => {
+    const mine = variant({ push_key: 'k-brien' })
+    expect(landed(state([mine]), 'B9', 'k-brien')).toBe(mine)
+    expect(driftedDrafts([brienRefused], state([mine]))).toHaveLength(1)
+  })
+  it('an older backend with no keys matches by number, as before', () => {
+    expect(landed(state([variant({})]), 'B9', 'k-brien')).not.toBeNull()
+  })
+})

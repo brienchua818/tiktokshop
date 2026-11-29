@@ -402,7 +402,7 @@ export default function DraftQueue({
    * against Apps Script's 20,000 a day (LIMITS.md).
    */
   const settling =
-    drafts.some((d) => d.status === 'pushed' && !landed(live, d.identifier)) ||
+    drafts.some((d) => d.status === 'pushed' && !landed(live, d.identifier, d.idempotency_key)) ||
     (live?.variants ?? []).some(
       (v) => v.state === 'reviewing' || v.state === 'pending' || v.state === 'not_listed',
     )
@@ -504,7 +504,7 @@ export default function DraftQueue({
   }
 
   const renderDraft = (draft: QueuedDraft) => {
-    const v = liveFor(live, draft.identifier)
+    const v = liveFor(live, draft.identifier, draft.idempotency_key)
     const canAdjust = Boolean(v && v.on_tiktok && !v.removed && v.stock_available !== null)
     // The same predicate the banner counts with, so the two can never
     // disagree about whether this row is still trying.
@@ -943,9 +943,17 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
   return <img src={src} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
 }
 
-/** The live record for one identifier, if a refresh has been done. */
-function liveFor(live: ListingState | null, identifier: string): LiveVariant | null {
-  return live?.variants.find((v) => v.identifier === identifier) ?? null
+/**
+ * The live record for this draft, if a refresh has been done: same number,
+ * and the same push where the backend says which push it was. Another
+ * phone's product under this number is not this draft's (29 Nov).
+ */
+function liveFor(live: ListingState | null, identifier: string, key?: string | null): LiveVariant | null {
+  return (
+    live?.variants.find(
+      (v) => v.identifier === identifier && (!key || !v.push_key || v.push_key === key),
+    ) ?? null
+  )
 }
 
 /**

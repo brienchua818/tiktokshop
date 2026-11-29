@@ -157,6 +157,11 @@ export interface LiveVariant {
   status: string
   /** Listed outside this app — Seller Center or another tool. Shown, read-only. */
   external: boolean
+  /**
+   * The idempotency key of the push that recorded this row (29 Nov). Absent
+   * from an older backend, where only the identifier can be matched.
+   */
+  push_key?: string
   /** TikTok's own id, needed to remove it. Empty only for a never-seen pending row. */
   tiktok_sku_id: string
   /** TikTok's public picture of it — the thumbnail for a row this phone has no photo for. */

@@ -12,7 +12,7 @@ import { createRoot } from 'react-dom/client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { enqueue } = vi.hoisted(() => ({ enqueue: vi.fn(async () => {}) }))
+const { enqueue, onSaved } = vi.hoisted(() => ({ enqueue: vi.fn(async () => {}), onSaved: vi.fn(async (_n: number) => {}) }))
 vi.mock('../offline/queue', async (orig) => ({ ...(await orig<typeof import('../offline/queue')>()), enqueue }))
 vi.mock('../capture/camera', async (orig) => ({
   ...(await orig<typeof import('../capture/camera')>()),
@@ -29,7 +29,7 @@ async function render(costSupported: boolean) {
   const el = document.createElement('div')
   document.body.appendChild(el)
   await act(async () => {
-    createRoot(el).render(<BulkAdd shop={shop} listing={listing} startIdentifier="A1" costSupported={costSupported} onSaved={async () => {}} />)
+    createRoot(el).render(<BulkAdd shop={shop} listing={listing} startIdentifier="A1" costSupported={costSupported} onSaved={onSaved} />)
   })
   await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
   return el
@@ -78,6 +78,8 @@ describe('Bulk Add cost', () => {
     await act(async () => save.click())
     await flush()
     expect(enqueue).toHaveBeenCalledTimes(2)
+    // The screen claims the next number past the whole batch, not past one.
+    expect(onSaved).toHaveBeenLastCalledWith(2)
     const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
     expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['4.50', 'SGD'], ['4.50', 'SGD']])
     // Open again for the next product: the cost box is empty.

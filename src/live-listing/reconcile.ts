@@ -17,10 +17,28 @@ import type { QueuedDraft } from '../offline/queue'
  * The first question is what the old check asked, and why B9 read as failed.
  */
 
-/** Did the backend record this identifier as pushed for the listing? */
-export function landed(live: ListingState | null, identifier: string): LiveVariant | null {
+/**
+ * Is this variation the one this push recorded?
+ *
+ * By identifier, and by push key when both sides have one. Two phones can end
+ * up holding one number; the second push is refused (TS-PRD-41), and matching
+ * on the number alone found the OTHER phone's row, marked the refused draft
+ * as listed and deleted it with its photo (review, 29 Nov). An older backend
+ * sends no key, so the identifier is all there is to go on.
+ */
+export function samePush(v: LiveVariant, identifier: string, key?: string | null): boolean {
+  if (v.external || v.identifier !== identifier) return false
+  return !key || !v.push_key || v.push_key === key
+}
+
+/** Did the backend record this push (this identifier, and this key if known)? */
+export function landed(
+  live: ListingState | null,
+  identifier: string,
+  key?: string | null,
+): LiveVariant | null {
   if (!live) return null
-  return live.variants.find((v) => !v.external && v.identifier === identifier) ?? null
+  return live.variants.find((v) => samePush(v, identifier, key)) ?? null
 }
 
 /**
@@ -37,7 +55,7 @@ export function driftedDrafts(drafts: readonly QueuedDraft[], live: ListingState
     (d) =>
       d.status !== 'pushed' &&
       (d.status === 'failed' || d.status === 'uploading' || d.attempts > 0) &&
-      landed(live, d.identifier) !== null,
+      landed(live, d.identifier, d.idempotency_key) !== null,
   )
 }
 
@@ -87,7 +105,7 @@ export function draftsTakenOver(
   if (!live) return []
   return drafts.filter((d) => {
     if (d.status !== 'pushed') return false
-    if (landed(live, d.identifier)) return true
+    if (landed(live, d.identifier, d.idempotency_key)) return true
     // Absent. Only meaningful once a read has happened since the push — the
     // same rule isRemoved uses, and for the same reason: a SKU pushed after
     // the last refresh is legitimately missing from it.
@@ -116,13 +134,14 @@ export function mergeRows(drafts: readonly QueuedDraft[], live: ListingState | n
     kind: 'draft',
     key: d.draft_id,
     draft: d,
-    live: live?.variants.find((v) => !v.external && v.identifier === d.identifier) ?? null,
+    live: live?.variants.find((v) => samePush(v, d.identifier, d.idempotency_key)) ?? null,
     sortKey: d.created_at,
   }))
   if (live) {
-    const local = new Set(drafts.map((d) => d.identifier))
     for (const v of live.variants) {
-      if (!v.external && local.has(v.identifier)) continue
+      // Shown once: as the draft that pushed it, else as a row of its own.
+      // Another phone's product under this phone's number is its own row.
+      if (drafts.some((d) => samePush(v, d.identifier, d.idempotency_key))) continue
       rows.push({
         kind: 'remote',
         key: `remote:${v.tiktok_sku_id || v.identifier || v.variant}`,

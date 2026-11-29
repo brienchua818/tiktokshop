@@ -218,7 +218,13 @@ function ensureHeaders_(name, sh) {
     var have = sh.getRange(1, 1, 1, width).getValues()[0]
       .map(function (h) { return String(h || '').trim(); });
     while (have.length && !have[have.length - 1]) have.pop();
-    return { have: have, width: width, current: have.join('\u0001') === want.join('\u0001') };
+    // Current, too, when the tab has every column this code knows, in order,
+    // plus more at the end: a later build added them. Re-laying the tab to
+    // this code's shape would drop them, which is how running an older build
+    // against a newer sheet destroys data (review, 29 Nov). Writes here fill
+    // only this code's columns, so the extra ones are left exactly as they are.
+    var known = have.slice(0, want.length).join('\u0001') === want.join('\u0001');
+    return { have: have, width: width, current: known && have.length >= want.length };
   };
 
   // Cheap check outside the lock, so the common case costs one read and no

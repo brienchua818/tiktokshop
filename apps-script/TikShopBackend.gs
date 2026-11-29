@@ -3734,6 +3734,10 @@ function listingState_(listingId) {
       // number; the phone matches its draft to this, not to the number alone,
       // or another product's row would mark a refused draft as listed.
       push_key: String(r.idempotency_key || ''),
+      // The cost typed for it, if any, so the list can say "no cost" while
+      // the factory is still there to ask (29 Nov).
+      cost: String(r.cost === undefined || r.cost === null ? '' : r.cost),
+      cost_currency: String(r.cost_currency || ''),
       tiktok_sku_id: String((match && match.id) || r.tiktok_sku_id || ''),
       image_url: String((match && match.skuImgUrl) || ''),
       created_at: isoOf_(r.created_at),
@@ -3828,7 +3832,9 @@ function listingState_(listingId) {
        * name, which is how a basket waiting on payment came to read as
        * "1 cancelled" while nobody had cancelled anything.
        */
-      unpaid: sale ? (sale.unpaid || 0) : null
+      unpaid: sale ? (sale.unpaid || 0) : null,
+      /** Net sales in money, at the prices paid (29 Nov). */
+      sales: sale && typeof sale.sales === 'number' ? sale.sales : null
     };
   });
 
@@ -3875,7 +3881,8 @@ function listingState_(listingId) {
       // other.
       sold: extSale ? extSale.units : null,
       cancelled: extSale ? extSale.unsold : null,
-      unpaid: extSale ? (extSale.unpaid || 0) : null
+      unpaid: extSale ? (extSale.unpaid || 0) : null,
+      sales: extSale && typeof extSale.sales === 'number' ? extSale.sales : null
     });
   });
 
@@ -3917,6 +3924,10 @@ function listingState_(listingId) {
      * opened, which is the only time anybody wants them.
      */
     variants: variants.filter(function (v) { return !v.removed; }),
+    // What the removed ones sold, so the listing's totals on the phone still
+    // count them (29 Nov review): taking a variation off must not take its
+    // sales out of the listing's total.
+    removed_totals: removedTotals_(variants),
     removed_count: variants.filter(function (v) { return v.removed; }).length,
     checked_at: new Date().toISOString()
   };
@@ -5834,6 +5845,23 @@ function restoreVariation_(listingId, identifier, stock, user) {
 }
 
 
+/** Sold, cancelled, unpaid and net sales across a listing's removed variations. */
+function removedTotals_(variants) {
+  var t = { sold: 0, cancelled: 0, unpaid: 0, sales: 0, sales_known: true };
+  variants.forEach(function (v) {
+    if (!v.removed) return;
+    t.sold += Number(v.sold) || 0;
+    t.cancelled += Number(v.cancelled) || 0;
+    t.unpaid += Number(v.unpaid) || 0;
+    if ((Number(v.sold) || 0) > 0) {
+      if (typeof v.sales === 'number') t.sales += v.sales; else t.sales_known = false;
+    }
+  });
+  t.sales = Math.round(t.sales * 100) / 100;
+  return t;
+}
+
+
 // =============================================================== Orders.gs
 
 /**
@@ -6666,7 +6694,10 @@ function salesIndex_(byVariation) {
       held: g.held_units,
       unknown: g.unknown_units,
       refunded: g.refunded_units,
-      at_risk: g.at_risk_units
+      at_risk: g.at_risk_units,
+      // Net sales in money, at the prices buyers actually paid, so the
+      // listing's total is what was sold, not today's price times units.
+      sales: typeof g.sold_value === 'number' ? round2_(g.sold_value) : null
     };
     if (g.sku_id) compact['id:' + g.sku_id] = entry;
     /**
@@ -6682,7 +6713,7 @@ function salesIndex_(byVariation) {
     if (g.seller_sku) {
       var key = 'sku:' + g.seller_sku;
       if (compact[key] && compact[key].__owner !== g.sku_id) {
-        compact[key] = { units: null, unsold: null, unpaid: null, held: null, unknown: null, ambiguous: true };
+        compact[key] = { units: null, unsold: null, unpaid: null, held: null, unknown: null, sales: null, ambiguous: true };
       } else if (!compact[key]) {
         compact[key] = entry;
         compact[key].__owner = g.sku_id;
@@ -6745,9 +6776,16 @@ function variationSalesCached_(listingId, known_) {
 /** Sold and cancelled for one variation, by TikTok id then by identifier. */
 function salesFor_(sales, tiktokSkuId, identifier) {
   if (!sales) return null;
-  var hit = sales['id:' + String(tiktokSkuId || '')] ||
-            sales['sku:' + String(identifier || '')] ||
-            null;
+  var id = String(tiktokSkuId || '');
+  var hit = sales['id:' + id] || null;
+  if (!hit) {
+    var bySku = sales['sku:' + String(identifier || '')] || null;
+    // The identifier is a fallback for a row whose TikTok id has no orders
+    // under it. If that identifier's orders belong to a DIFFERENT TikTok id,
+    // they are that variation's, which gets them by its own id; handing them
+    // to this row too would count them twice in the listing's totals.
+    if (bySku && !(id && bySku.__owner && String(bySku.__owner) !== id)) hit = bySku;
+  }
   // An identifier two variations both answer to tells us nothing about either.
   // Null reads on screen as "no sold figure", which is true; a number would
   // not be.
@@ -9790,4 +9828,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '7c2318c 2026-11-29';
+var BACKEND_BUILD = 'd3723c9 2026-11-29';

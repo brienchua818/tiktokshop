@@ -1,0 +1,87 @@
+// @vitest-environment happy-dom
+/**
+ * The cost box in Bulk Add (29 Nov).
+ *
+ * Shown only when the backend says it stores costs: the app deploys on push,
+ * the backend waits for a hand paste, and an older backend would drop a cost
+ * without a word. And a cost belongs to one batch, not the next.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const { enqueue } = vi.hoisted(() => ({ enqueue: vi.fn(async () => {}) }))
+vi.mock('../offline/queue', async (orig) => ({ ...(await orig<typeof import('../offline/queue')>()), enqueue }))
+vi.mock('../capture/camera', async (orig) => ({
+  ...(await orig<typeof import('../capture/camera')>()),
+  toSquareJpeg: vi.fn(async () => new Blob([new Uint8Array([1])], { type: 'image/jpeg' })),
+}))
+
+import BulkAdd from './BulkAdd'
+
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+const shop = { shop_id: 'HZ', brand: 'HOUZE' } as never
+const listing = { listing_id: 'L1', shop_id: 'HZ', product_name: 'Stools', supplier: null, default_weight_kg: null, created_at: '' }
+
+async function render(costSupported: boolean) {
+  const el = document.createElement('div')
+  document.body.appendChild(el)
+  await act(async () => {
+    createRoot(el).render(<BulkAdd shop={shop} listing={listing} startIdentifier="A1" costSupported={costSupported} onSaved={async () => {}} />)
+  })
+  await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
+  return el
+}
+
+function type(input: HTMLInputElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  set.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+const byPlaceholder = (el: HTMLElement, p: string) => el.querySelector<HTMLInputElement>(`input[placeholder="${p}"]`)
+
+describe('Bulk Add cost', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    enqueue.mockClear()
+    URL.createObjectURL = vi.fn(() => 'blob:x')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('has no cost box while the backend cannot store costs', async () => {
+    const el = await render(false)
+    expect(byPlaceholder(el, 'Cost each')).toBeNull()
+    expect(el.textContent).not.toMatch(/Cost each/)
+  })
+
+  it('has one once it can', async () => {
+    const el = await render(true)
+    expect(byPlaceholder(el, 'Cost each')).not.toBeNull()
+  })
+
+  it('saves the cost on every variation, then clears it for the next batch', async () => {
+    const el = await render(true)
+    const files = el.querySelector<HTMLInputElement>('input[type=file][multiple]')!
+    const file = new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(files, 'files', { value: [file, file], configurable: true })
+    await act(async () => { files.dispatchEvent(new Event('change', { bubbles: true })) })
+    await flush()
+    await act(async () => {
+      type(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!, 'Bowl')
+      type(byPlaceholder(el, '18.90')!, '9.90')
+      type(byPlaceholder(el, '50')!, '3')
+      type(byPlaceholder(el, 'Cost each')!, '4.50')
+    })
+    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ SKUs/.test(b.textContent?.trim() || ''))!
+    await act(async () => save.click())
+    await flush()
+    expect(enqueue).toHaveBeenCalledTimes(2)
+    const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
+    expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['4.50', 'SGD'], ['4.50', 'SGD']])
+    // Open again for the next product: the cost box is empty.
+    await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
+    expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
+  })
+})

@@ -29,13 +29,16 @@ export default function LiveListing({
   const [hiding, setHiding] = useState<Listing | null>(null)
   const [busyId, setBusyId] = useState('')
   const [showRemoved, setShowRemoved] = useState(false)
+  // A failed remove or put back, shown where it was tapped: the page's own
+  // error line is at the top, off screen on a phone with a long list.
+  const [actionError, setActionError] = useState<{ id: string; text: string } | null>(null)
 
   const shown = listings.filter((l) => !l.hidden_at)
   const removed = listings.filter((l) => l.hidden_at)
 
   async function setHidden(listing: Listing, hidden: boolean) {
     setBusyId(listing.listing_id)
-    setError('')
+    setActionError(null)
     try {
       const row = await api.hideListing(listing.listing_id, hidden)
       setListings((was) =>
@@ -48,9 +51,12 @@ export default function LiveListing({
       setHiding(null)
     } catch (e) {
       const text = e instanceof ApiError ? e.display : String(e)
-      // An older backend answers "unknown action": say what fixes it.
-      setError(/unknown action/i.test(text) ? 'Removing listings needs the updated backend. Ask Brien to paste it.' : text)
-      setHiding(null)
+      // An older backend answers "unknown action": say what fixes it. The
+      // sheet stays open on a failed remove, with the reason in it.
+      setActionError({
+        id: listing.listing_id,
+        text: /unknown action/i.test(text) ? 'Removing listings needs the updated backend. Ask Brien to paste it.' : text,
+      })
     } finally {
       setBusyId('')
     }
@@ -206,7 +212,10 @@ export default function LiveListing({
                     )}
                   </button>
                   <button
-                    onClick={() => setHiding(listing)}
+                    onClick={() => {
+                      setActionError(null)
+                      setHiding(listing)
+                    }}
                     disabled={busyId === listing.listing_id}
                     aria-label={`Remove ${listing.product_name || listing.listing_id} from this list`}
                     className="shrink-0 w-12 min-h-11 flex items-center justify-center text-faint hover:text-fg border-l border-line2 disabled:opacity-50"
@@ -232,7 +241,7 @@ export default function LiveListing({
                   {removed.map((listing) => (
                     <li
                       key={listing.listing_id}
-                      className="flex items-center gap-3 border border-dashed border-line2 rounded-xl px-4 py-2"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 border border-dashed border-line2 rounded-xl px-4 py-2"
                     >
                       <div className="flex-1 min-w-0">
                         <p className="text-sm text-muted truncate">
@@ -249,6 +258,9 @@ export default function LiveListing({
                       >
                         {busyId === listing.listing_id ? 'Putting back…' : 'Put back'}
                       </button>
+                      {!hiding && actionError?.id === listing.listing_id && (
+                        <p role="alert" className="basis-full text-xs text-bad">{actionError.text}</p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -262,7 +274,11 @@ export default function LiveListing({
         <HideDialog
           listing={hiding}
           busy={busyId === hiding.listing_id}
-          onCancel={() => setHiding(null)}
+          error={actionError?.id === hiding.listing_id ? actionError.text : ''}
+          onCancel={() => {
+            setActionError(null)
+            setHiding(null)
+          }}
           onConfirm={() => void setHidden(hiding, true)}
         />
       )}
@@ -290,11 +306,13 @@ export default function LiveListing({
 function HideDialog({
   listing,
   busy,
+  error,
   onCancel,
   onConfirm,
 }: {
   listing: Listing
   busy: boolean
+  error: string
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -317,6 +335,7 @@ function HideDialog({
           <li>Its orders and exports are not affected.</li>
           <li>Removed for everyone using the app. Put it back any time from Removed.</li>
         </ul>
+        {error && <p role="alert" className="text-xs text-bad">{error}</p>}
         <div className="flex gap-2 pt-1">
           <button
             onClick={onCancel}

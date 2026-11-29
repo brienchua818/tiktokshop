@@ -101,7 +101,20 @@ describe('removing listings from the list', () => {
     await act(async () => button(el, /Remove Bar stools from this list/).click())
     await act(async () => button(document.body, 'Remove').click())
     await flush()
-    expect(el.textContent).toContain('needs the updated backend')
+    // In the sheet, where the tap was, not at the top of the page.
+    const sheet = document.body.querySelector('[role=dialog]')
+    expect(sheet?.textContent).toContain('needs the updated backend')
     expect(el.textContent).toContain('Bar stools')
+  })
+
+  it('a failed put back says so under that listing', async () => {
+    hideListing.mockRejectedValue(new Error('No connection'))
+    const el = await render()
+    await act(async () => button(el, 'Removed (1)').click())
+    await act(async () => button(el, 'Put back').click())
+    await flush()
+    const row = [...el.querySelectorAll('li')].find((li) => li.textContent?.includes('Old stream'))
+    expect(row?.querySelector('[role=alert]')?.textContent).toContain('No connection')
+    expect(row?.textContent).toContain('Put back') // still removed
   })
 })

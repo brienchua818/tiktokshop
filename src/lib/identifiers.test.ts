@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { activePrefixFrom, parseIdentifier, formatIdentifier, nextIdentifier, buildTitle } from './identifiers'
+import { activePrefixFrom, parseIdentifier, formatIdentifier, nextIdentifier, buildTitle, pickNext } from './identifiers'
 
 describe('parseIdentifier', () => {
   it('parses the A1 scheme', () => {
@@ -188,5 +188,20 @@ describe('activePrefixFrom', () => {
     const drafts = ['B1']
     const prefix = activePrefixFrom(listed, drafts)
     expect(nextIdentifier(listed, drafts, prefix)).toEqual({ prefix: 'B', seq: 2 })
+  })
+})
+
+describe('pickNext (two phones, 29 Nov)', () => {
+  const at = (prefix: string, seq: number) => ({ prefix, seq })
+  it("uses the backend's claim when it is at or above this phone's own", () => {
+    expect(pickNext(at('A', 7), at('A', 5))).toEqual(at('A', 7))
+    expect(pickNext(at('A', 5), at('A', 5))).toEqual(at('A', 5))
+  })
+  it('never goes below a number this phone has already used on its own', () => {
+    expect(pickNext(at('A', 5), at('A', 9))).toEqual(at('A', 9))
+  })
+  it('ignores a claim for another prefix, and no claim at all', () => {
+    expect(pickNext(at('B', 40), at('A', 3))).toEqual(at('A', 3))
+    expect(pickNext(null, at('A', 3))).toEqual(at('A', 3))
   })
 })

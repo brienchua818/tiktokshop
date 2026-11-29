@@ -129,3 +129,18 @@ export function buildTitle(opts: {
   // introduced.
   return `${base} ${length}x${width}x${height}cm`
 }
+
+/**
+ * The number to show next: the backend's claim, unless this phone has already
+ * gone past it on its own.
+ *
+ * A claim made before this phone numbered a SKU offline can be lower than a
+ * number it has already used, and using the claim then hands that number out
+ * twice (audit, 29 Nov). A claim for another prefix is ignored.
+ */
+export function pickNext(
+  claimed: ParsedIdentifier | null,
+  local: ParsedIdentifier,
+): ParsedIdentifier {
+  return claimed && claimed.prefix === local.prefix && claimed.seq >= local.seq ? claimed : local
+}

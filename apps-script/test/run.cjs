@@ -167,6 +167,8 @@ ${src}
     summaryHeader_, summaryRow_, summaryTotalRow_, summaryOrderCount_,
     itemHeader_, itemRow_, itemTotalRow_, unitPriceOf_, summaryHeadRows_,
     costIndex_, costTotal_, costFields_, validateCost_, setListingHidden_, addListing_,
+    ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
+    reserveIdentifier_,
     listingTopRows_, safeName_,
     lineStatusMeaning_, LINE_STATUS_MEANING,
     returnStatusMeaning_, RETURN_STATUS_MEANING, returnRows_, refundIndex_,
@@ -3977,12 +3979,12 @@ check('the unpaid breakdown survives being totalled and rounded', () => {
 // setValues throws when the array is not exactly the width of the range, and
 // exportOrders_ has no per-sheet failsafe: one mismatch kills the whole
 // workbook after the photos have already been fetched. The column count is now
-// data-dependent — it varies with the cost divisor AND with which buckets are
+// data-dependent — it varies with whether any cost was typed AND with which buckets are
 // non-zero — so the combinations are asserted rather than reasoned about.
 // ---------------------------------------------------------------------------
 console.log('\nevery row is exactly as wide as its header')
 
-function widthsMatch(tallies, divisor, where) {
+function widthsMatch(tallies, withCost, where) {
   const cols = gs.tallyColumns_(tallies)
   const totals = tallies.reduce((a, t) => gs.addTally_(a, t), gs.emptyTally_())
 
@@ -3991,15 +3993,15 @@ function widthsMatch(tallies, divisor, where) {
   const sheets = [
     {
       name: 'Summary',
-      header: gs.summaryHeader_(cols, divisor),
-      rows: tallies.map((t) => gs.summaryRow_(cols, divisor, t))
-        .concat([gs.summaryTotalRow_(cols, divisor, totals, 7)]),
+      header: gs.summaryHeader_(cols),
+      rows: tallies.map((t) => gs.summaryRow_(cols, t))
+        .concat([gs.summaryTotalRow_(cols, totals, 7)]),
     },
     {
       name: 'a factory sheet',
-      header: gs.itemHeader_(cols, divisor),
-      rows: tallies.map((t) => gs.itemRow_(cols, divisor, t))
-        .concat([gs.itemTotalRow_(cols, divisor, totals)]),
+      header: gs.itemHeader_(cols, withCost),
+      rows: tallies.map((t) => gs.itemRow_(cols, withCost ? Object.assign({}, t, { cost_each: 1.25, cost_currency: 'USD' }) : t, withCost))
+        .concat([gs.itemTotalRow_(cols, totals, tallies, withCost)]),
     },
   ]
 
@@ -4035,13 +4037,13 @@ const MESSY = Object.assign(gs.emptyTally_(), {
   at_risk_value: 10, held_value: 10, unknown_value: 10,
 })
 
-check('six columns, no cost', () => widthsMatch([CLEAN], null, 'clean/no-divisor'))
-check('six columns, with cost', () => widthsMatch([CLEAN], 2.5, 'clean/divisor'))
-check('every bucket showing, no cost', () => widthsMatch([MESSY], null, 'messy/no-divisor'))
-check('every bucket showing, with cost', () => widthsMatch([MESSY], 2.5, 'messy/divisor'))
+check('six columns, no cost', () => widthsMatch([CLEAN], false, 'clean/no-cost'))
+check('six columns, with cost', () => widthsMatch([CLEAN], true, 'clean/cost'))
+check('every bucket showing, no cost', () => widthsMatch([MESSY], false, 'messy/no-cost'))
+check('every bucket showing, with cost', () => widthsMatch([MESSY], true, 'messy/cost'))
 check('a clean row beside a messy one still lines up', () =>
-  widthsMatch([CLEAN, MESSY], 2.5, 'mixed'))
-check('an export with no listings at all', () => widthsMatch([], 2.5, 'empty'))
+  widthsMatch([CLEAN, MESSY], true, 'mixed'))
+check('an export with no listings at all', () => widthsMatch([], true, 'empty'))
 
 /**
  * A listing with nothing to call it by still writes a cell.
@@ -4054,7 +4056,7 @@ check('an export with no listings at all', () => widthsMatch([], 2.5, 'empty'))
 check('a row with no name and no id is still writable', () => {
   const bare = gs.emptyTally_()
   const cols = gs.tallyColumns_([bare])
-  gs.summaryRow_(cols, null, bare).concat(gs.itemRow_(cols, null, bare)).forEach((v) => {
+  gs.summaryRow_(cols, bare).concat(gs.itemRow_(cols, bare), gs.itemRow_(cols, bare, true)).forEach((v) => {
     eq(v === undefined || v === null, false, 'setValues would throw on this cell')
   })
   eq(gs.unitPriceOf_(bare), 0, 'no units ordered is a zero price, not a division by zero')
@@ -4089,9 +4091,15 @@ console.log('\nthe purchase order header block')
 const SHOP = { brand: 'HOUZE' }
 const SIX_COLS = gs.tallyColumns_([])
 
-function headOf(recon, divisor) {
-  return gs.summaryHeadRows_(SHOP, '6 Sep to 6 Sep', divisor || null, 'brien', SIX_COLS, recon)
+function headOf(recon) {
+  return gs.summaryHeadRows_(SHOP, '6 Sep to 6 Sep', 'brien', SIX_COLS, recon)
 }
+
+check('the head says where cost comes from, and nothing about a divisor', () => {
+  const text = headOf({ checked: 0, missing: [] }).rows.map((r) => r[0]).join(' | ')
+  eq(/Purchase cost: as typed/.test(text), true, text)
+  eq(/divisor|selling price \//i.test(text), false, text)
+})
 
 check('the bolded row is the warning, not a row number someone remembered', () => {
   const b = headOf({ checked: 0, missing: ['o1', 'o2'], units: 3 })
@@ -4118,7 +4126,7 @@ check('no reconciliation at all is not a crash and not a false all-clear', () =>
 })
 
 check('every row of the block is one writable cell', () => {
-  ;[headOf({ checked: 0, missing: ['o1'], units: 1 }, 2.5),
+  ;[headOf({ checked: 0, missing: ['o1'], units: 1 }),
     headOf({ error: 'boom', missing: [] }),
     headOf({ checked: 3, missing: [] }),
     headOf({ checked: 0, missing: [] })].forEach((b, i) => {
@@ -4134,7 +4142,7 @@ check('the subtraction it explains is the one the table performs', () => {
   // describe a sheet somebody is not looking at.
   const messy = Object.assign(gs.emptyTally_(), { ordered_units: 2, refunded_units: 1, sold_units: 1 })
   const cols = gs.tallyColumns_([messy])
-  const b = gs.summaryHeadRows_(SHOP, 'w', null, 'brien', cols, { checked: 0, missing: [] })
+  const b = gs.summaryHeadRows_(SHOP, 'w', 'brien', cols, { checked: 0, missing: [] })
   const line = b.rows.map((r) => r[0]).find((t) => /^Net sold =/.test(t))
   eq(/refunded/.test(line), true, 'the refund column is on the table, so it must be in the sentence')
   eq(gs.tallyHeader_(cols).indexOf('Refunded') >= 0, true)
@@ -4247,7 +4255,7 @@ check('a line with no listing id is named, not renamed', () => {
   eq(r.listings[0].sold_units, 2, 'while still carrying its units')
 
   const cols = gs.tallyColumns_(r.listings)
-  const row = gs.summaryRow_(cols, null, r.listings[0])
+  const row = gs.summaryRow_(cols, r.listings[0])
   eq(row[0], 'Not attributed to a listing')
   eq(row[1], '', 'no link, because there is nothing to open')
   eq(row[2], '')
@@ -4272,29 +4280,25 @@ check('two unattributed products stay two rows, each under its own name', () => 
   eq(byName['Hoi An'], 3)
 
   const cols = gs.tallyColumns_(r.listings)
-  const names = r.listings.map((l) => gs.summaryRow_(cols, null, l)[0]).sort()
+  const names = r.listings.map((l) => gs.summaryRow_(cols, l)[0]).sort()
   eq(names, ['Hoi An \u2014 not attributed to a listing', 'Katrin Run \u2014 not attributed to a listing'])
 })
 
-check('the Net cost TOTAL equals the sum of the cost column above it', () => {
-  // It was re-derived by dividing the grand total, so it disagreed with the
-  // rounded per-row figures by a cent or two — exactly what somebody signing
-  // a purchase order stops for.
-  const rows = [
-    Object.assign(gs.emptyTally_(), { listing_id: 'L1', order_count: 1, sold_value: 10.01, ordered_value: 10.01, ordered_units: 1, sold_units: 1 }),
-    Object.assign(gs.emptyTally_(), { listing_id: 'L2', order_count: 1, sold_value: 10.01, ordered_value: 10.01, ordered_units: 1, sold_units: 1 }),
-    Object.assign(gs.emptyTally_(), { listing_id: 'L3', order_count: 1, sold_value: 10.01, ordered_value: 10.01, ordered_units: 1, sold_units: 1 }),
-  ]
-  const divisor = 3
+check('the purchase cost TOTAL equals the sum of the column above it', () => {
+  // Each row is rounded to cents before it is written, so the TOTAL is the
+  // sum of those figures, never a re-derived one a cent or two away.
+  const rows = [1, 2, 3].map((n) => Object.assign(gs.emptyTally_(), {
+    seller_sku: 'A' + n, sold_units: 3, ordered_units: 3, sold_value: 30, ordered_value: 30,
+    cost_each: 3.335, cost_currency: 'SGD',
+  }))
   const cols = gs.tallyColumns_(rows)
-  const header = gs.summaryHeader_(cols, divisor)
-  const costCol = header.indexOf('Net cost (SGD)')
-  const colSum = rows.reduce((n, l) => n + gs.summaryRow_(cols, divisor, l)[costCol], 0)
-
-  const totals = rows.reduce((t, l) => gs.addTally_(t, l), gs.emptyTally_())
-  const totalRow = gs.summaryTotalRow_(cols, divisor, totals, 3, rows)
-  eq(totalRow.length, header.length)
-  eq(totalRow[costCol], Math.round(colSum * 100) / 100, 'the TOTAL must be the column summed')
+  const header = gs.itemHeader_(cols, true)
+  const at = header.indexOf('Purchase cost × net sold')
+  const colSum = rows.reduce((n, v) => n + gs.itemRow_(cols, v, true)[at], 0)
+  const totals = rows.reduce((a, v) => gs.addTally_(a, v), gs.emptyTally_())
+  const total = gs.itemTotalRow_(cols, totals, rows, true)
+  eq(total.length, header.length)
+  eq(total[at], Math.round(colSum * 100) / 100, 'the TOTAL must be the column summed')
 })
 
 
@@ -6500,6 +6504,8 @@ const PRICE_CASES = [
     eq(by('9001').price, '9.90', 'ours, live: TikTok’s live price over the Sheet’s 12.90')
     eq(by('9003').price, '6.00', 'Seller Center, live: the live price over the 7.50 under review')
     eq(by('9004').price, '30.00', 'Seller Center, in review: the only price there is')
+    // The phone shows the cost box only when it sees this (29 Nov).
+    eq(st.cost_supported, true)
   })
 }
 
@@ -6609,6 +6615,10 @@ check('the cost index: a listed row wins over a removed one with the same identi
     ['L9', 'B2', 'pushed', '', '', '2026-11-10T00:00:00Z'],
     ['L9', 'C3', 'pushed', '2.5', '', '2026-11-10T00:00:00Z'],
     ['L8', 'D4', 'pushed', '7', 'SGD', '2026-11-10T00:00:00Z'],
+    // Undone and re-listed: the new row has no cost, so the old one's 6 must
+    // not show through.
+    ['L9', 'E5', 'removed', '6', 'SGD', '2026-11-10T00:00:00Z'],
+    ['L9', 'E5', 'pushed', '', '', '2026-11-12T00:00:00Z'],
   ]
   const real = gs.__headers('SKUs'), realSheet = gs.__getSheetImpl()
   try {
@@ -6623,6 +6633,7 @@ check('the cost index: a listed row wins over a removed one with the same identi
     eq(idx.B2, undefined, 'no cost typed')
     eq(idx.C3, { cost: 2.5, currency: 'SGD' }, 'a blank currency is SGD')
     eq(idx.D4, undefined, 'another listing')
+    eq(idx.E5, undefined, 'the listed row decides, and it has no cost')
   } finally {
     gs.__setHeaders('SKUs', real); gs.__setSheetImpl(realSheet); gs.invalidateRead_(); CACHE.store = {}
   }
@@ -6631,11 +6642,11 @@ check('the cost index: a listed row wins over a removed one with the same identi
 check('the export cost columns: each, times net sold, totalled in one currency', () => {
   const cols = gs.tallyColumns_([CLEAN])
   const v = Object.assign({}, CLEAN, { cost_each: 4, cost_currency: 'USD' })
-  const head = gs.itemHeader_(cols, null, true)
-  const row = gs.itemRow_(cols, null, v, true)
+  const head = gs.itemHeader_(cols, true)
+  const row = gs.itemRow_(cols, v, true)
   eq(head.slice(-3), ['Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold'])
   eq(row.slice(-3), ['USD', 4, 8])
-  const tot = gs.itemTotalRow_(cols, null, gs.addTally_(gs.emptyTally_(), CLEAN), [v], true)
+  const tot = gs.itemTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), [v], true)
   eq(tot.slice(-3), ['USD', '', 8])
   eq(row.length, head.length)
   eq(tot.length, head.length)
@@ -6643,9 +6654,9 @@ check('the export cost columns: each, times net sold, totalled in one currency',
 
 check('a variation with no cost leaves the three cells blank, still the header width', () => {
   const cols = gs.tallyColumns_([CLEAN])
-  const row = gs.itemRow_(cols, 2.5, Object.assign({}, CLEAN), true)
+  const row = gs.itemRow_(cols, Object.assign({}, CLEAN), true)
   eq(row.slice(-3), ['', '', ''])
-  eq(row.length, gs.itemHeader_(cols, 2.5, true).length)
+  eq(row.length, gs.itemHeader_(cols, true).length)
 })
 
 check('USD and SGD are never added together', () => {
@@ -6659,9 +6670,190 @@ check('USD and SGD are never added together', () => {
 
 check('without cost the factory sheet is exactly as before', () => {
   const cols = gs.tallyColumns_([CLEAN])
-  eq(gs.itemHeader_(cols, 2.5, false), gs.itemHeader_(cols, 2.5))
-  eq(gs.itemRow_(cols, 2.5, CLEAN, false), gs.itemRow_(cols, 2.5, CLEAN))
+  eq(gs.itemHeader_(cols, false), ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(gs.tallyHeader_(cols)))
+  eq(gs.itemRow_(cols, CLEAN, false), gs.itemRow_(cols, CLEAN))
+  eq(gs.itemHeader_(cols, false).some((h) => /cost/i.test(h)), false, 'no cost column of any kind')
 })
+
+
+// ---------------------------------------------------------------------------
+// Adding columns to a tab that is already full-width (29 Nov).
+//
+// Every tab was made 26 columns wide. SKUs had 25 and cost adds 2: reading the
+// 27-wide header threw "outside the dimensions of the sheet" on every request
+// to the tab. And the new columns are only appended, so no row is rewritten.
+// ---------------------------------------------------------------------------
+console.log('\nadding columns to a full-width tab')
+describe_widen()
+function describe_widen() {
+  function fakeTab(header, rows, maxCols) {
+    const grid = [header.slice()].concat(rows.map((r) => r.slice()))
+    const tab = { maxCols, rowWrites: 0, headerWrites: [], inserted: [] }
+    const inGrid = (c, nc) => {
+      if (c + nc - 1 > tab.maxCols) throw new Error('The coordinates of the range are outside the dimensions of the sheet.')
+    }
+    tab.sheet = {
+      getMaxColumns: () => tab.maxCols,
+      insertColumnsAfter: (after, n) => { tab.inserted.push([after, n]); tab.maxCols += n },
+      getLastColumn: () => Math.max(...grid.map((r) => r.length)),
+      getLastRow: () => grid.length,
+      getRange: (r, c, nr, nc) => {
+        inGrid(c, nc || 1)
+        return {
+          getValues: () => grid.slice(r - 1, r - 1 + nr).map((row) =>
+            Array.from({ length: nc }, (_, i) => (row[c - 1 + i] === undefined ? '' : row[c - 1 + i]))),
+          setValues: (vs) => {
+            if (r === 1) tab.headerWrites.push(vs[0].slice()); else tab.rowWrites += vs.length
+            vs.forEach((v, i) => v.forEach((x, j) => { (grid[r - 1 + i] = grid[r - 1 + i] || [])[c - 1 + j] = x }))
+            return { setFontWeight() { return this } }
+          },
+          clearContent: () => { if (r > 1) tab.rowWrites += nr },
+          setFontWeight() { return this },
+        }
+      },
+    }
+    tab.grid = grid
+    return tab
+  }
+  const REAL = gs.__realHeaders['SKUs']
+  const OLD = REAL.slice(0, REAL.indexOf('cost'))
+
+  check('the live SKUs shape: 25 headers in a 26-column grid gains cost without error', () => {
+    eq(OLD.length, 25, 'the header before this change')
+    const rows = [OLD.map((h, i) => h + '-1'), OLD.map((h, i) => h + '-2')]
+    const tab = fakeTab(OLD, rows, 26)
+    gs.__resetHeadersChecked()
+    gs.__setHeaders('SKUs', REAL)
+    gs.ensureHeaders_('SKUs', tab.sheet)
+    eq(tab.maxCols >= REAL.length, true, 'the grid was widened')
+    eq(tab.grid[0].slice(0, REAL.length), REAL, 'the header now reads in full')
+    eq(tab.rowWrites, 0, 'appending columns rewrites no row')
+    eq(tab.grid[1].slice(0, OLD.length), rows[0], 'existing rows untouched')
+    eq(tab.grid[2].slice(0, OLD.length), rows[1])
+  })
+
+  check('a second request finds it current and changes nothing', () => {
+    const tab = fakeTab(REAL, [REAL.map((h) => h + '-1')], 27)
+    gs.__resetHeadersChecked()
+    gs.ensureHeaders_('SKUs', tab.sheet)
+    eq([tab.inserted.length, tab.headerWrites.length, tab.rowWrites], [0, 0, 0])
+  })
+
+  check('a re-ordered header still takes the full re-layout', () => {
+    gs.__setHeaders('T2', ['b', 'a', 'c'])
+    const tab = fakeTab(['a', 'b'], [['1', '2']], 26)
+    gs.__resetHeadersChecked()
+    gs.ensureHeaders_('T2', tab.sheet)
+    eq(tab.grid[1].slice(0, 3), ['2', '1', ''])
+  })
+
+  check('Listings gains its two columns the same way', () => {
+    const REALL = gs.__realHeaders['Listings']
+    const OLDL = REALL.slice(0, REALL.indexOf('hidden_at'))
+    const tab = fakeTab(OLDL, [OLDL.map((h) => h + '-1')], 26)
+    gs.__resetHeadersChecked()
+    gs.__setHeaders('Listings', REALL)
+    gs.ensureHeaders_('Listings', tab.sheet)
+    eq(tab.grid[0].slice(0, REALL.length), REALL)
+    eq(tab.rowWrites, 0)
+  })
+
+  gs.__setHeaders('SKUs', REAL)
+  gs.__setHeaders('Listings', gs.__realHeaders['Listings'])
+  gs.__resetHeadersChecked()
+}
+
+
+// ---------------------------------------------------------------------------
+// Two phones, one number (audit A2-01, 29 Nov).
+//
+// A phone that could not reach the backend numbered a SKU itself. The
+// counter never saw it and gave the same number to the other phone, and the
+// second push was answered as a repeat of the first: never listed, shown as
+// live. Three layers now: the counter reads the Sheet every time, takes the
+// phone's own next number into account, and a different product under a
+// number already listed is refused before anything is uploaded.
+// ---------------------------------------------------------------------------
+console.log('\ntwo phones, one number')
+describe_collision()
+function describe_collision() {
+  const H = ['sku_id', 'listing_id', 'identifier', 'variant', 'status', 'idempotency_key', 'created_by', 'created_at']
+  let rows = []
+  let photoTouched = 0
+  const realProps = authState.props
+  const realSheet = gs.__getSheetImpl()
+  const realSkus = gs.__headers('SKUs')
+  const install = (seed) => {
+    rows = seed.map((r) => H.map((h) => (r[h] === undefined ? '' : r[h])))
+    gs.__setHeaders('SKUs', H)
+    gs.__setSheetImpl(() => ({
+      getLastRow: () => rows.length + 1,
+      getLastColumn: () => H.length,
+      getMaxColumns: () => 26,
+      getRange: () => ({ getValues: () => rows.map((r) => r.slice()), setFontWeight() { return this } }),
+    }))
+    gs.invalidateRead_(); CACHE.store = {}
+    authState.props = {}
+    photoTouched = 0
+  }
+  const A = (id, key, extra) => Object.assign({ sku_id: 'r' + id, listing_id: 'L1', identifier: id, variant: id + ' Blue mug', status: 'pushed', idempotency_key: key, created_by: 'Ela', created_at: '2026-11-29T01:00:00Z' }, extra || {})
+  const push = (over) => Object.assign({
+    shop_id: 'HZ', listing_id: 'L1', identifier: 'A5', variant_name: 'Red bowl', price: '9.90', stock: 1,
+    get photo_base64() { photoTouched++; return 'AAAA' }, idempotency_key: 'k-new',
+  }, over || {})
+
+  try {
+    check('the counter reads the Sheet every time, not only the first', () => {
+      install([A('A1', 'k1'), A('A2', 'k2')])
+      eq(gs.reserveIdentifier_('L1', 'A').identifier, 'A3')
+      // A4 and A5 reach the Sheet some other way (the other phone, offline,
+      // then back): the counter at 3 must not hand out A4.
+      rows.push(H.map((h) => A('A5', 'k5')[h] || ''))
+      gs.invalidateRead_(); CACHE.store = {}
+      eq(gs.reserveIdentifier_('L1', 'A').identifier, 'A6')
+    })
+
+    check("the phone's own next number is never handed out again", () => {
+      install([A('A1', 'k1')])
+      eq(gs.reserveIdentifier_('L1', 'A', 9).identifier, 'A9', 'the phone already used up to A8')
+      eq(gs.reserveIdentifier_('L1', 'A').identifier, 'A10', 'and the counter stays above it')
+      eq(gs.reserveIdentifier_('L1', 'A', 'junk').identifier, 'A11')
+    })
+
+    check('a different product under a number already listed is refused, with no photo sent', () => {
+      install([A('A5', 'k-other')])
+      let calls = 0
+      const realFetch = gs.__getUrlFetch()
+      gs.__setUrlFetch({ fetch: () => { calls++; throw new Error('no network in this test') }, fetchAll: () => { calls++; throw new Error('no network in this test') } })
+      let err = null
+      try { gs.pushSku_(push(), { name: 'Brien', email: 'b@x' }) } catch (e) { err = e } finally { gs.__setUrlFetch(realFetch) }
+      eq(gs.codeOf_(err), 'TS-PRD-41')
+      eq(/A5 is already on this listing as "A5 Blue mug", added by Ela/.test(err.message), true, err && err.message)
+      eq(/NOT listed/.test(err.message), true)
+      eq(calls, 0, 'refused before anything is sent to TikTok')
+      eq(photoTouched <= 1, true, 'the photo is only checked for, never uploaded')
+    })
+
+    check('the same push retried is still a quiet repeat, not a refusal', () => {
+      install([A('A5', 'k-new', { tiktok_product_id: 'L1' })])
+      // findByIdempotencyKey_ reads every row of the tab; this one has the key.
+      let err = null, out = null
+      try { out = gs.pushSku_(push(), { name: 'Brien', email: 'b@x' }) } catch (e) { err = e }
+      eq(err === null || gs.codeOf_(err) !== 'TS-PRD-41', true, err && err.message)
+      if (out) eq(out.deduplicated, true)
+    })
+
+    check('a removed variation with that number does not block it', () => {
+      install([A('A5', 'k-old', { status: 'removed' })])
+      let err = null
+      try { gs.pushSku_(push(), { name: 'Brien', email: 'b@x' }) } catch (e) { err = e }
+      eq(gs.codeOf_(err) === 'TS-PRD-41', false)
+    })
+  } finally {
+    authState.props = realProps
+    gs.__setHeaders('SKUs', realSkus); gs.__setSheetImpl(realSheet); gs.invalidateRead_(); CACHE.store = {}
+  }
+}
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')
 process.exit(fail ? 1 : 0)

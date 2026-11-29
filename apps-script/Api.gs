@@ -422,7 +422,7 @@ function route_(action, params, body, user) {
         body.listing_ids || (params.listing_ids ? String(params.listing_ids).split(',') : []),
         params.from_date || body.from_date, params.from_time || body.from_time,
         params.to_date || body.to_date, params.to_time || body.to_time,
-        params.cost_divisor || body.cost_divisor, requester_(user)
+        requester_(user)
       ));
 
     case 'exportListing':
@@ -469,7 +469,8 @@ function route_(action, params, body, user) {
     case 'reserveIdentifier':
       return json_(reserveIdentifier_(
         params.listing_id || body.listing_id,
-        params.prefix || body.prefix
+        params.prefix || body.prefix,
+        params.at_least || body.at_least
       ));
 
     // Asked for only when the Removed tab is opened. See removedVariations_.

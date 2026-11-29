@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type ListingState } from '../lib/api'
-import { activePrefixFrom, formatIdentifier, nextIdentifier } from '../lib/identifiers'
+import { activePrefixFrom, formatIdentifier, nextIdentifier, pickNext } from '../lib/identifiers'
 import {
   validateVariantName,
   validateCost,
@@ -162,12 +162,20 @@ export default function ListingDetail({
     [takenIdentifiers, prefix],
   )
   const [claimed, setClaimed] = useState<{ prefix: string; seq: number } | null>(null)
-  const next = claimed && claimed.prefix === local.prefix ? claimed : local
+  // The higher of the two, never just the claim. A claim made before this
+  // phone numbered a SKU on its own (no signal) can be lower than a number
+  // this phone has already used, and using it would hand out that number
+  // twice (audit, 29 Nov).
+  const next = pickNext(claimed, local)
+
+  // Read at claim time without making every new draft re-claim.
+  const localSeq = useRef(local.seq)
+  localSeq.current = local.seq
 
   const claim = useCallback(async () => {
     if (!listing.listing_id) return
     try {
-      const r = await api.reserveIdentifier(listing.listing_id, prefix)
+      const r = await api.reserveIdentifier(listing.listing_id, prefix, localSeq.current || undefined)
       setClaimed({ prefix: r.prefix, seq: r.seq })
     } catch {
       // Fall back to the local number. See above.
@@ -248,6 +256,7 @@ export default function ListingDetail({
             prefix={next.prefix}
             onEditPrefix={() => setEditingPrefix(true)}
             onBulkAdd={() => setBulkOpen(true)}
+            costSupported={live?.cost_supported === true}
             onSaved={async () => {
               await refreshDrafts()
               await claim()
@@ -284,6 +293,7 @@ export default function ListingDetail({
             shop={shop}
             listing={current}
             startIdentifier={formatIdentifier(next.prefix, next.seq)}
+            costSupported={live?.cost_supported === true}
             onSaved={async () => {
               await refreshDrafts()
               await claim()
@@ -443,11 +453,14 @@ function SkuForm({
   onEditPrefix,
   onBulkAdd,
   onSaved,
+  costSupported,
 }: {
   shop: Shop
   listing: Listing
   identifier: string
   prefix: string
+  /** The backend says it stores costs. Without it, no cost box. */
+  costSupported: boolean
   /** Opens the prefix editor. The identifier in the header is the trigger. */
   onEditPrefix: () => void
   /** Opens bulk add. A link in the header, not a card of its own. */
@@ -563,7 +576,7 @@ function SkuForm({
     // buyer even though TikTok would accept it.
     ...(variant.trim() ? [] : [{ field: 'variant_name', message: 'Variant name is required.' }]),
     ...validatePrice(price),
-    ...validateCost(unitCost.cost),
+    ...(costSupported ? validateCost(unitCost.cost) : []),
     ...validateStock(Number.parseInt(stock, 10)),
     ...validateWeight(DEFAULT_WEIGHT_KG),
     ...(photo ? [] : [{ field: 'photo', message: 'A photo is required.' }]),
@@ -592,7 +605,7 @@ function SkuForm({
         title: productTitle,
         variant_name: variant.trim(),
         price,
-        ...(unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
+        ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
         stock: Number.parseInt(stock, 10),
         weight_kg: DEFAULT_WEIGHT_KG,
         dimensions: { ...DEFAULT_DIMENSIONS },
@@ -729,12 +742,14 @@ function SkuForm({
         />
       </div>
 
-      <CostField
-        cost={unitCost.cost}
-        onCost={unitCost.setCost}
-        currency={unitCost.currency}
-        onCurrency={unitCost.setCurrency}
-      />
+      {costSupported && (
+        <CostField
+          cost={unitCost.cost}
+          onCost={unitCost.setCost}
+          currency={unitCost.currency}
+          onCurrency={unitCost.setCurrency}
+        />
+      )}
 
       {error && <p className="text-xs text-bad">{error}</p>}
 

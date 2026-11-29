@@ -450,7 +450,6 @@ export default function Orders({ shop }: { shop: Shop }) {
                 <p className="text-ok/70">
                   {exported.listings} listing{exported.listings === 1 ? '' : 's'} ·{' '}
                   {exported.units} units · ${exported.revenue.toFixed(2)}
-                  {exported.cost_divisor ? ` · cost ÷ ${exported.cost_divisor}` : ''}
                   {exported.folder ? ` · in ${exported.folder}` : ''}
                 </p>
                 {/* Said here so nobody has to open the file to learn a photo

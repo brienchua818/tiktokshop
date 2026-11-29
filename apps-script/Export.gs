@@ -716,13 +716,10 @@ function exportListing_(listingId, actor) {
  * listing outlives the stream that filled it — the whole reason the Orders
  * screen has a clock on it.
  *
- * > [!important] Cost is derived, not recorded
- * > The factory price is the selling price divided by a margin figure, which is
- * > how this business has always priced. That makes it an ARITHMETIC RESULT and
- * > not a fact about the goods: change the divisor and every cost on the sheet
- * > changes. The divisor is printed on the summary sheet for exactly that
- * > reason — a purchase order that cannot be reproduced from its own contents
- * > is not one anyone should sign.
+ * > [!important] Cost is recorded, not derived
+ * > The cost on a factory sheet is the one typed when each variation was
+ * > added, in SGD or USD (Brien, 29 Nov). The old "selling price / divisor"
+ * > estimate is gone: Brien does not use it.
  */
 /**
  * The columns a purchase order shows for one tally, and the values under them.
@@ -803,7 +800,7 @@ function netExplainer_(cols) {
  * exportOrders_ has no per-sheet failsafe: one mismatch kills the whole
  * workbook AFTER every photo has been fetched, which on a stream night is the
  * export failing at the last step. The column count is now data-dependent —
- * it varies with the cost divisor and with which buckets are non-zero — so
+ * it varies with whether any variation has a cost and with which buckets are non-zero — so
  * "the header and the row obviously match" stopped being something a reader
  * can check by eye.
  *
@@ -824,11 +821,11 @@ function netExplainer_(cols) {
  * silently wrong, and a warning that says CHECK BEFORE PAYING in the same
  * weight as the surrounding text is a warning nobody reads.
  */
-function summaryHeadRows_(shop, window, divisor, actor, cols, reconciliation) {
+function summaryHeadRows_(shop, window, actor, cols, reconciliation) {
   var rows = [
     ['Purchase order \u2014 ' + shop.brand],
     [window],
-    [divisor ? 'Cost = selling price / ' + divisor : 'Selling prices only, no cost column'],
+    ['Purchase cost: as typed for each variation, on its factory sheet (SGD or USD, never converted)'],
     ['Requested by ' + actor + ' on ' + sgtStamp_()],
     [netExplainer_(cols)],
     ['']
@@ -918,20 +915,16 @@ function summaryOrderCount_(chosen, summary) {
   return Object.keys(seen).length;
 }
 
-function summaryHeader_(cols, divisor) {
+function summaryHeader_(cols) {
   // The id is a link (HYPERLINK survives the xlsx conversion; a rich-text link
   // may not) and the URL is also written out in plain text, so it can be
   // copied from a phone or a printout where a link cannot be tapped.
   var head = ['Listing', 'TikTok listing ID', 'Listing URL', 'Orders']
     .concat(tallyHeader_(cols));
-  // Cost follows NET sales, not total: the factory is paid for what was kept.
-  // Naming it "Net cost" says so, now that three sales columns sit beside it
-  // and an unqualified "Cost" would not say which one it came from.
-  if (divisor) head.push('Net cost (SGD)');
   return head;
 }
 
-function summaryRow_(cols, divisor, l) {
+function summaryRow_(cols, l) {
   /**
    * Every identity cell is coerced to a string it is not.
    *
@@ -947,31 +940,15 @@ function summaryRow_(cols, divisor, l) {
     id ? listingLinkFormula_(id) : '', id ? listingUrl_(id) : '',
     Number(l.order_count || 0)
   ].concat(tallyValues_(cols, l));
-  if (divisor) row.push(round2_(Number(l.sold_value || 0) / divisor));
   return row;
 }
 
-function summaryTotalRow_(cols, divisor, totals, orderCount, rows) {
-  var row = ['TOTAL', '', '', Number(orderCount || 0)].concat(tallyValues_(cols, totals));
-  if (divisor) {
-    /**
-     * The sum of the cost column, not the total divided again.
-     *
-     * Each row's cost is rounded to cents before it is written, so dividing
-     * the grand total instead re-derives a figure the column above does not
-     * add up to — off by a cent or two on a long sheet, which is exactly the
-     * kind of thing somebody signing a purchase order notices and stops for.
-     */
-    row.push(round2_((rows || []).reduce(function (n, l) {
-      return n + round2_(Number(l.sold_value || 0) / divisor);
-    }, 0)));
-  }
-  return row;
+function summaryTotalRow_(cols, totals, orderCount) {
+  return ['TOTAL', '', '', Number(orderCount || 0)].concat(tallyValues_(cols, totals));
 }
 
-function itemHeader_(cols, divisor, withCost) {
+function itemHeader_(cols, withCost) {
   var head = ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(tallyHeader_(cols));
-  if (divisor) head.push('Unit cost (SGD)', 'Net cost (SGD)');
   if (withCost) head.push('Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold');
   return head;
 }
@@ -982,15 +959,24 @@ function itemHeader_(cols, divisor, withCost) {
  * same identifier, and the newest listed row over an older one.
  */
 function costIndex_(listingId) {
-  var out = {};
+  // Pick each identifier's row first, THEN read its cost: a newer listed row
+  // with no cost must leave the cells blank, not let an older or removed
+  // row's cost show through.
+  var best = {};
   var rank = {};
   listSkus_(listingId).forEach(function (r) {
     var id = String(r.identifier || '');
-    var cost = String(r.cost === undefined || r.cost === null ? '' : r.cost).trim();
-    if (!id || !cost || isNaN(Number(cost))) return;
+    if (!id) return;
     var score = (String(r.status) === 'pushed' ? 2e13 : 0) + (Date.parse(isoOf_(r.created_at)) || 0);
     if (rank[id] !== undefined && rank[id] >= score) return;
     rank[id] = score;
+    best[id] = r;
+  });
+  var out = {};
+  Object.keys(best).forEach(function (id) {
+    var r = best[id];
+    var cost = String(r.cost === undefined || r.cost === null ? '' : r.cost).trim();
+    if (!cost || isNaN(Number(cost))) return;
     out[id] = { cost: Number(cost), currency: String(r.cost_currency || 'SGD').toUpperCase() };
   });
   return out;
@@ -1027,11 +1013,10 @@ function unitPriceOf_(v) {
   return isFinite(listed) ? listed : 0;
 }
 
-function itemRow_(cols, divisor, v, withCost) {
+function itemRow_(cols, v, withCost) {
   var unitPrice = unitPriceOf_(v);
   var row = ['', String(v.seller_sku || ''), String(v.variation || ''), round2_(unitPrice)]
     .concat(tallyValues_(cols, v));
-  if (divisor) row.push(round2_(unitPrice / divisor), round2_(Number(v.sold_value || 0) / divisor));
   if (withCost) {
     var has = v.cost_each || v.cost_each === 0;
     row.push(has ? String(v.cost_currency || 'SGD') : '',
@@ -1041,33 +1026,20 @@ function itemRow_(cols, divisor, v, withCost) {
   return row;
 }
 
-function itemTotalRow_(cols, divisor, totals, rows, withCost) {
+function itemTotalRow_(cols, totals, rows, withCost) {
   // Every figure here is the sum of the column above it, taken from the same
   // spec that wrote the column. Adding a column can no longer leave a TOTAL
   // that does not match it — and nor can the cost column, which is summed from
   // the rounded per-row figures rather than re-derived from the grand total.
   var row = ['', 'TOTAL', '', ''].concat(tallyValues_(cols, totals));
-  if (divisor) {
-    row.push('', round2_((rows || []).reduce(function (n, v) {
-      return n + round2_(Number(v.sold_value || 0) / divisor);
-    }, 0)));
-  }
   if (withCost) row = row.concat(costTotal_(rows));
   return row;
 }
 
-function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
-                       costDivisor, actor) {
+function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, actor) {
   var budget = { deadline: Date.now() + EXPORT_PHOTO_BUDGET_MS, skipped: 0 };
   var shop = shopById_(shopId);
   if (!shop) throw fail_('TS-EXP-02', 'Unknown shop: ' + shopId);
-
-  var divisor = Number(costDivisor || 0);
-  // A divisor of zero or less is a division by zero or a negative price. Caught
-  // here rather than producing Infinity in a column someone pays against.
-  if (divisor && divisor <= 0) {
-    throw fail_('TS-EXP-03', 'The cost divisor must be greater than zero.');
-  }
 
   /**
    * Check the window against TikTok before building anything from it.
@@ -1117,7 +1089,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
     sh.setName('Summary');
 
     var window = summary.from + '  to  ' + summary.to + '  (Singapore time)';
-    var block = summaryHeadRows_(shop, window, divisor, actor, sumCols, reconciliation);
+    var block = summaryHeadRows_(shop, window, actor, sumCols, reconciliation);
     var head = block.rows;
 
     sh.getRange(1, 1, head.length, 1).setValues(head);
@@ -1129,8 +1101,8 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
     // The id is a link (HYPERLINK survives the xlsx conversion; a rich-text
     // link may not) and the URL is also written out in plain text, so it can
     // be copied from a phone or a printout where a link cannot be tapped.
-    var sumHeader = summaryHeader_(sumCols, divisor);
-    var sumRows = chosen.map(function (l) { return summaryRow_(sumCols, divisor, l); });
+    var sumHeader = summaryHeader_(sumCols);
+    var sumRows = chosen.map(function (l) { return summaryRow_(sumCols, l); });
 
     var r0 = head.length + 1;
     sh.getRange(r0, 1, 1, sumHeader.length).setValues([sumHeader]).setFontWeight('bold');
@@ -1139,8 +1111,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
     // Totals from the source figures, not from row positions, so adding a
     // column here cannot silently sum the wrong one.
     var sumTotals = chosen.reduce(function (t, l) { return addTally_(t, l); }, emptyTally_());
-    var totalRow = summaryTotalRow_(sumCols, divisor, sumTotals,
-      summaryOrderCount_(chosen, summary), chosen);
+    var totalRow = summaryTotalRow_(sumCols, sumTotals, summaryOrderCount_(chosen, summary));
     sh.getRange(r0 + 1 + sumRows.length, 1, 1, totalRow.length)
       .setValues([totalRow]).setFontWeight('bold');
 
@@ -1184,9 +1155,9 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
         var c = costs[String(v.seller_sku || '')];
         if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; withCost = true; }
       });
-      var itemHeader = itemHeader_(itemCols, divisor, withCost);
+      var itemHeader = itemHeader_(itemCols, withCost);
       var itemRows = detail.variations.map(function (v) {
-        return itemRow_(itemCols, divisor, v, withCost);
+        return itemRow_(itemCols, v, withCost);
       });
 
       var top = listingTopRows_(l, window, itemCols);
@@ -1199,7 +1170,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
         s2.getRange(h0 + 1, 1, itemRows.length, itemHeader.length).setValues(itemRows);
       }
 
-      var tot = itemTotalRow_(itemCols, divisor, detail.totals, detail.variations, withCost);
+      var tot = itemTotalRow_(itemCols, detail.totals, detail.variations, withCost);
       s2.getRange(h0 + 1 + itemRows.length, 1, 1, tot.length)
         .setValues([tot]).setFontWeight('bold');
 
@@ -1256,8 +1227,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime,
       photos_skipped: budget.skipped,
       listings: chosen.length,
       units: summary.total_units,
-      revenue: summary.total_revenue,
-      cost_divisor: divisor || null
+      revenue: summary.total_revenue
     };
   } finally {
     try { DriveApp.getFileById(temp.getId()).setTrashed(true); } catch (e) { /* already gone */ }

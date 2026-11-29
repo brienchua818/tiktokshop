@@ -1162,6 +1162,10 @@ function listingState_(listingId) {
     audit_reasons: live.auditReasons,
     variations_on_tiktok: live.skus.length,
     max_skus: MAX_SKUS_PER_PRODUCT,
+    // This backend stores a cost per variation. The phone shows the cost box
+    // only when it sees this, so a cost is never typed into a backend that
+    // would drop it (the app deploys on push; the backend waits for a paste).
+    cost_supported: true,
     /**
      * What is ON the listing. Removed variations are counted, not carried.
      *
@@ -1811,6 +1815,29 @@ function pushSku_(body, user) {
           product_id: prior.tiktok_product_id,
           deduplicated: true
         };
+      }
+    }
+
+    // A number this listing already gave to ANOTHER product. The same push
+    // retried carries the same key and was answered just above, so a pushed
+    // row with this number and a different key is a different product: two
+    // phones handed one number. It was answered as a harmless repeat and the
+    // second product was never listed, while showing as live (audit, 29 Nov).
+    // Refused before the photo goes up, so it costs nothing, and it says so.
+    if (body.listing_id && body.idempotency_key) {
+      var wanted = String(body.identifier || '').trim().toUpperCase();
+      var holder = listSkus_(String(body.listing_id)).filter(function (r) {
+        return String(r.identifier || '').trim().toUpperCase() === wanted &&
+          String(r.status) === 'pushed' &&
+          String(r.idempotency_key || '') &&
+          String(r.idempotency_key) !== String(body.idempotency_key);
+      })[0];
+      if (holder) {
+        throw fail_('TS-PRD-41', wanted + ' is already on this listing as "' +
+          String(holder.variant || holder.identifier) + '"' +
+          (holder.created_by ? ', added by ' + holder.created_by : '') +
+          '. This one was NOT listed. Delete it here and add it again: it will get a new number. ' +
+          'Relabel the box.');
       }
     }
 
@@ -2920,7 +2947,7 @@ function setVariationPrice_(listingId, identifier, tiktokSkuId, price, expectedB
  * Abandoned reservations leave a gap in the numbering. That is the deliberate
  * trade: a gap is confusing for a second, a duplicate is wrong forever.
  */
-function reserveIdentifier_(listingId, prefix) {
+function reserveIdentifier_(listingId, prefix, atLeast) {
   var want = String(prefix || 'A').trim().toUpperCase() || 'A';
   if (!listingId) throw fail_('TS-SEQ-01', 'An identifier has to be reserved against a listing.');
 
@@ -2929,15 +2956,19 @@ function reserveIdentifier_(listingId, prefix) {
   return withScriptLock_(20000, function () {
     var current = Number(prop_(key) || 0);
 
-    if (!current) {
-      // First use of this prefix on this listing: start from whatever is
-      // already there, so a stream that has done B1 to B74 by hand continues
-      // at B75 rather than colliding all the way back up.
-      listSkus_(listingId).forEach(function (r) {
-        var seq = seqOf_(String(r.identifier || ''), want);
-        if (seq > current) current = seq;
-      });
-    }
+    // The highest of three: this counter, every number already in the Sheet,
+    // and the next number the phone itself would have used. The Sheet was read
+    // only on first use, so a number a phone gave out ON ITS OWN while it
+    // could not reach this (no signal, a timeout) was never seen, and the
+    // counter then handed the same number to the other phone: the second
+    // product was swallowed as a "repeat" (audit, 29 Nov). The Sheet read is
+    // cached, so doing it every time costs little.
+    listSkus_(listingId).forEach(function (r) {
+      var seq = seqOf_(String(r.identifier || ''), want);
+      if (seq > current) current = seq;
+    });
+    var phone = Math.floor(Number(atLeast || 0));
+    if (phone > 0 && phone <= 100000 && phone - 1 > current) current = phone - 1;
 
     var next = current + 1;
     PropertiesService.getScriptProperties().setProperty(key, String(next));

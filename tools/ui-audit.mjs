@@ -83,12 +83,14 @@ const REPLIES = {
   listings: [
     { listing_id: '1734903629786286062', shop_id: 'HZ', brand: 'HOUZE', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', supplier: 'Katrin BJ', created_at: '2026-09-06T06:43:29Z' },
     { listing_id: '1734901671510509550', shop_id: 'HZ', brand: 'HOUZE', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', supplier: null, created_at: '2026-09-04T02:00:00Z' },
+    // Taken off the list (29 Nov), so the Removed section and Put back are audited too.
+    { listing_id: '1734900000000000001', shop_id: 'HZ', brand: 'HOUZE', product_name: 'HOUZE @ HomeTeamNS Khatib Live Stream', supplier: null, created_at: '2026-09-01T02:00:00Z', hidden_at: '2026-11-29T02:00:00Z', hidden_by: 'Judy' },
   ],
   skus: [{ seller_sku: 'A1', title: 'Ceramic Serving Bowl White Glaze' }],
   allowance: { used: 88, cap: 1000, remaining: 912, tracked: true },
   listingState: {
     listing_id: '1734903629786286062', title: 'HOUZE x Table Matters - I12 Clearance Sale',
-    product_status: 'ACTIVATE', audit_reasons: [], variations_on_tiktok: 3, max_skus: 100, removed_count: 1,
+    product_status: 'ACTIVATE', audit_reasons: [], variations_on_tiktok: 3, max_skus: 100, removed_count: 1, cost_supported: true,
     checked_at: new Date().toISOString(),
     variants: [
       variant(),
@@ -130,6 +132,7 @@ const REPLIES = {
   ],
   setRole: { email: 'judy@sheldonglobal.com', role: 'lister' },
   setStock: { identifier: 'A1', before: 48, after: 58, requested: 58 },
+  hideListing: { listing_id: '1734901671510509550', hidden_at: '2026-11-29T03:00:00Z', hidden_by: 'Brien' },
   setPrice: { identifier: 'A1', tiktok_sku_id: '9001', before: '18.90', after: '17.90', requested: '17.90', pending_price: false, currency: 'SGD' },
   reserveIdentifier: { identifier: 'A2', prefix: 'A', seq: 2 },
   removedVariations: {
@@ -140,7 +143,7 @@ const REPLIES = {
     checked_at: new Date().toISOString(),
   },
   tiktokProducts: { products: [{ id: '1734903629786286062', title: 'HOUZE x Table Matters - I12 Clearance Sale', status: 'ACTIVATE', sku_count: 3 }], next_page_token: '' },
-  exportOrders: { url: 'https://docs.google.com/x', name: 'HOUZE - Purchase order.xlsx', folder: 'Exports/2026/2026-09/2026-09-07', folder_url: LINKS.exports, listings: 2, units: 59, revenue: 2394.05, cost_divisor: 1.6, photos_placed: 25, photos_missing: 0 },
+  exportOrders: { url: 'https://docs.google.com/x', name: 'HOUZE - Purchase order.xlsx', folder: 'Exports/2026/2026-09/2026-09-07', folder_url: LINKS.exports, listings: 2, units: 59, revenue: 2394.05, photos_placed: 25, photos_missing: 0 },
 }
 
 /**

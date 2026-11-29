@@ -12,7 +12,7 @@ import { createRoot } from 'react-dom/client'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { exportOrders, listing } = vi.hoisted(() => ({
-  exportOrders: vi.fn(async (_body: unknown) => ({ url: 'u', name: 'n', listings: 1, units: 3, revenue: 30, cost_divisor: null })),
+  exportOrders: vi.fn(async (_body: unknown) => ({ url: 'u', name: 'n', listings: 1, units: 3, revenue: 30 })),
   listing: (id: string, name: string) => ({
     listing_id: id, product_name: name, units: 3, order_count: 2, unsold_units: 0, revenue: 30,
   }),

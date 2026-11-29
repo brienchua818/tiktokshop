@@ -206,6 +206,13 @@ function ensureHeaders_(name, sh) {
   var want = HEADERS[name];
   if (!want || !want.length) return;
 
+  // The grid first. A new tab is 26 columns wide, and SKUs reached 27 with
+  // cost (29 Nov): every read below asks for want.length columns, and asking
+  // past the grid throws ("outside the dimensions of the sheet") on EVERY
+  // request to the tab, not just this one. Adding blank columns on the right
+  // moves nothing.
+  widenGrid_(sh, want.length);
+
   var readHeader = function () {
     var width = Math.max(sh.getLastColumn(), want.length);
     var have = sh.getRange(1, 1, 1, width).getValues()[0]
@@ -230,6 +237,22 @@ function ensureHeaders_(name, sh) {
     var width = h.width;
     var lastRow = sh.getLastRow();
     var oldWidth = have.length;
+
+    // New columns only at the end, everything else where it was: name the
+    // new header cells and stop. Every existing row is already laid out
+    // right, and its new cells are blank, which is what "no value yet" is.
+    // Rewriting 1,000+ rows to change nothing in them is the slow, risky path,
+    // kept for a real re-ordering.
+    if (have.length && have.length < want.length &&
+        have.join('\u0001') === want.slice(0, have.length).join('\u0001')) {
+      sh.getRange(1, have.length + 1, 1, want.length - have.length)
+        .setValues([want.slice(have.length)]).setFontWeight('bold');
+      SpreadsheetApp.flush();
+      tabChanged_(name);
+      logEvent_('system', 'migrate_headers', '',
+        name + ': ' + oldWidth + ' -> ' + want.length + ' columns, appended, no rows rewritten', 'ok');
+      return;
+    }
     var rows = lastRow > 1 ? sh.getRange(2, 1, lastRow - 1, width).getValues() : [];
 
     var out = relayoutRows_(have, want, rows);
@@ -249,6 +272,16 @@ function ensureHeaders_(name, sh) {
     logEvent_('system', 'migrate_headers', '',
       name + ': ' + oldWidth + ' -> ' + want.length + ' columns, ' + out.length + ' rows', 'ok');
   });
+}
+
+/**
+ * Make sure the tab's grid has at least `cols` columns, adding blank ones on
+ * the right if not. Never removes any.
+ */
+function widenGrid_(sh, cols) {
+  if (typeof sh.getMaxColumns !== 'function') return;
+  var max = sh.getMaxColumns();
+  if (max < cols) sh.insertColumnsAfter(max, cols - max);
 }
 
 /** Run once to lay the spreadsheet out. Safe to re-run. */

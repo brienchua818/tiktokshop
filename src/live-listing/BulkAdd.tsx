@@ -37,11 +37,14 @@ export default function BulkAdd({
   listing,
   startIdentifier,
   onSaved,
+  costSupported = false,
 }: {
   shop: Shop
   listing: Listing
   /** The next free identifier, e.g. "A5". Subsequent SKUs continue from it. */
   startIdentifier: string
+  /** The backend says it stores costs. Without it, no cost box. */
+  costSupported?: boolean
   onSaved: () => Promise<void>
 }) {
   const [open, setOpen] = useState(false)
@@ -102,7 +105,7 @@ export default function BulkAdd({
     ...variantProblems,
     ...(name.trim() ? [] : [{ field: 'variant_name', message: 'Variant name is required.' }]),
     ...validatePrice(price),
-    ...validateCost(unitCost.cost),
+    ...(costSupported ? validateCost(unitCost.cost) : []),
     ...validateStock(Number.parseInt(stock, 10)),
     ...(photos.length === 0 ? [{ field: 'photos', message: 'Add at least one photo.' }] : []),
   ]
@@ -139,7 +142,7 @@ export default function BulkAdd({
         title: listing.product_name ?? shop.brand,
         variant_name: name.trim(),
         price,
-        ...(unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
+        ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
         stock: Number.parseInt(stock, 10),
         weight_kg: DEFAULT_WEIGHT_KG,
         dimensions: { ...DEFAULT_DIMENSIONS },
@@ -165,6 +168,9 @@ export default function BulkAdd({
       setName('')
       setPrice('')
       setStock('')
+      // The next batch is another product: its cost is not this one's.
+      // The currency is kept, as on the single form.
+      unitCost.setCost('')
       setOpen(false)
     }
   }
@@ -290,16 +296,18 @@ export default function BulkAdd({
         </div>
       </div>
 
-      <div className="flex flex-col gap-1">
-        <label className="text-xs text-muted">Cost each, optional (not sent to TikTok)</label>
-        <CostField
-          cost={unitCost.cost}
-          onCost={unitCost.setCost}
-          currency={unitCost.currency}
-          onCurrency={unitCost.setCurrency}
-          label="Cost each"
-        />
-      </div>
+      {costSupported && (
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-muted">Cost each, optional (not sent to TikTok)</label>
+          <CostField
+            cost={unitCost.cost}
+            onCost={unitCost.setCost}
+            currency={unitCost.currency}
+            onCurrency={unitCost.setCurrency}
+            label="Cost each"
+          />
+        </div>
+      )}
 
       <div className="bg-sunken rounded-lg px-3 py-2">
         <p className="text-xs text-faint mb-0.5">

@@ -248,6 +248,11 @@ export interface ListingState {
   variations_on_tiktok: number
   /** How many have been removed, without carrying them. */
   removed_count?: number
+  /**
+   * The backend stores a cost per variation (29 Nov). Absent from an older
+   * backend, which would drop a cost without a word, so no cost box then.
+   */
+  cost_supported?: boolean
   max_skus: number
   variants: LiveVariant[]
   checked_at: string
@@ -374,7 +379,6 @@ export interface ExportRequest extends DateWindow {
   shop_id: string
   /** Empty or omitted means every listing with orders in the window. */
   listing_ids?: string[]
-  cost_divisor?: number
 }
 
 export interface ExportResult {
@@ -391,7 +395,6 @@ export interface ExportResult {
   listings: number
   units: number
   revenue: number
-  cost_divisor: number | null
 }
 
 /** Identity plus what the allowlist says this person may do. */
@@ -846,10 +849,8 @@ export const api = {
   /**
    * Build the purchase order for a window and file it in Drive.
    *
-   * `costDivisor` derives the factory price from the selling price. Omit it for
-   * a sheet with selling prices only — the figure is printed in the workbook
-   * either way, since a purchase order nobody can reproduce is not one anyone
-   * should sign.
+   * Each factory sheet carries the cost typed for each variation, where one
+   * was; there is no derived cost.
    */
   exportOrders: (body: ExportRequest) =>
     // Spread rather than passed straight through: an interface is not
@@ -982,9 +983,11 @@ export const api = {
    * called it out and written it on the box is worse than a collision, because
    * nobody finds out.
    */
-  reserveIdentifier: (listingId: string, prefix: string) =>
+  reserveIdentifier: (listingId: string, prefix: string, atLeast?: number) =>
     call<{ identifier: string; prefix: string; seq: number }>('reserveIdentifier', {
-      body: { listing_id: listingId, prefix },
+      // The number this phone would use on its own, so the backend's counter
+      // can never hand out one this phone has already used offline.
+      body: { listing_id: listingId, prefix, ...(atLeast ? { at_least: atLeast } : {}) },
       timeoutMs: 30_000,
     }),
 

@@ -94,7 +94,15 @@ HEADERS[TAB_ORDER_ITEMS] = [
    * would be wiped by the next shipping update. Returns have their own tab,
    * which the order sync never touches.
    */
-  'line_item_id'
+  'line_item_id',
+  /**
+   * The LIVE room the item was bought in; blank when not bought in a LIVE
+   * (TikTok, SEA, since 22 Oct 2026). Stored from 29 Nov so live sales can be
+   * told apart by room (liveSales_ in Orders.gs). At the END, so the tab is
+   * migrated by naming one header cell — ensureHeaders_ appends, rewrites no
+   * row — and every older row simply reads blank.
+   */
+  'room_id'
 ];
 HEADERS[TAB_LOG] = ['timestamp_sgt', 'actor', 'action', 'shop', 'detail', 'result'];
 HEADERS[TAB_USERS] = ['email', 'name', 'role', 'first_seen', 'last_seen', 'approved_by', 'note'];

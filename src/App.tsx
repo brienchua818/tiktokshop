@@ -11,6 +11,7 @@ import type { Shop, SignedInUser } from './types'
 import SignIn from './auth/SignIn'
 import LiveListing from './live-listing/LiveListing'
 import Orders from './orders/Orders'
+import LivePill from './live-sales/LivePill'
 import More from './more/More'
 import Users from './more/Users'
 import About from './more/About'
@@ -415,6 +416,10 @@ export default function App() {
               className="absolute right-2 top-1/2 -translate-y-1/2 text-muted pointer-events-none"
             />
           </div>
+
+          {/* What this phone's LIVE has sold (Brien, 29 Nov), beside the
+              brand it is for. Renders nothing until there is a sale. */}
+          {shop && <LivePill key={shop.shop_id} shopId={shop.shop_id} />}
 
           {/* Desktop and iPad have room for the tabs up here, and no reach
               problem to solve — so the bottom bar is hidden there instead. */}

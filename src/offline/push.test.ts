@@ -20,7 +20,8 @@ vi.hoisted(() => {
 const ctl = vi.hoisted(() => ({
   push: null as null | (() => Promise<unknown>),
   state: null as null | (() => Promise<unknown>),
-  thumb: null as null | (() => void),
+  prep: null as null | (() => void),
+  squares: 0,
 }))
 
 vi.mock('../lib/api', async (orig) => {
@@ -36,11 +37,24 @@ vi.mock('../lib/api', async (orig) => {
 })
 vi.mock('../capture/camera', async (orig) => ({
   ...(await orig<typeof import('../capture/camera')>()),
+  // Counted, so "the push makes no small copy" (29 Nov) is an assertion.
   toSquareJpeg: async () => {
-    ctl.thumb?.()
+    ctl.squares++
     throw new Error('no canvas in test')
   },
 }))
+// A slow step on the phone, simulated where the photo is encoded — the one
+// long local step left now there is no thumbnail to make (29 Nov).
+vi.mock('../lib/bytes', async (orig) => {
+  const real = await orig<typeof import('../lib/bytes')>()
+  return {
+    ...real,
+    toBase64: async (b: Blob) => {
+      ctl.prep?.()
+      return real.toBase64(b)
+    },
+  }
+})
 
 import { api, ApiError } from '../lib/api'
 import { getIdToken, getSessionToken, hasCredential, setIdToken, setSessionToken } from '../lib/script-api'
@@ -71,7 +85,8 @@ beforeEach(async () => {
   await resetDevice()
   ctl.push = null
   ctl.state = null
-  ctl.thumb = null
+  ctl.prep = null
+  ctl.squares = 0
   vi.mocked(api.pushDraft).mockClear()
   setSessionToken(null)
   setIdToken('google-id-token')                     // signed in
@@ -225,7 +240,7 @@ describe('a long push', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => clock)
     const q = await enqueue(draft(), photo())
     const seen: number[] = []
-    ctl.thumb = () => { clock = t0 + 100_000 }            // a slow photo on the phone
+    ctl.prep = () => { clock = t0 + 100_000 }             // a slow photo on the phone
     ctl.push = async () => {
       seen.push(revivable(await allDrafts(), t0 + 200_000).length)
       clock = t0 + 240_000                                 // then the 120 s deadline
@@ -407,5 +422,19 @@ describe('a Bulk Add burst (India, 2-8 Dec)', () => {
     expect(bodies.slice(1).every((b) => b.listing_id === 'L9')).toBe(true)
     for (const q of qs) expect((await row(q.draft_id)).status).toBe('pushed')
     vi.mocked(api.pushDraft).mockImplementation((() => ctl.push!()) as never)
+  })
+})
+
+describe('one photo per product (29 Nov)', () => {
+  it('sends the full photo and no thumbnail, and never makes one', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1' })
+    await pushOne(await row(q.draft_id))
+    const body = vi.mocked(api.pushDraft).mock.calls[0]?.[0] as Record<string, unknown>
+    expect('thumb_base64' in body).toBe(false)
+    expect(typeof body.photo_base64).toBe('string')
+    expect((body.photo_base64 as string).length).toBeGreaterThan(0)
+    expect(body.photo_mime).toBe('image/jpeg')
+    expect(ctl.squares).toBe(0)
   })
 })

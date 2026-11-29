@@ -5,6 +5,7 @@ import {
   ApiError,
   type ExportResult,
   type ListingOrders,
+  type ListingTotals,
   type OrderSummary,
   type DateWindow,
 } from '../lib/api'
@@ -14,6 +15,7 @@ import BarSpacer from '../ui/BarSpacer'
 import { useDismiss } from '../ui/useDismiss'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { useSkin } from '../lib/skin'
+import { compactMoney, money } from '../live-sales/liveSales'
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -44,7 +46,9 @@ function offsetFromSgt(): string {
     const h = Math.floor(Math.abs(mins) / 60)
     const m = Math.abs(mins) % 60
     const span = `${h ? `${h}h` : ''}${m ? `${h ? ' ' : ''}${m}m` : ''}`
-    return `your phone is ${span} ${mins < 0 ? 'behind' : 'ahead'}`
+    // India is the trip this line was written for (2-8 Dec); naming it saves
+    // working out whose clock is whose.
+    return `your phone is ${span} ${mins < 0 ? 'behind' : 'ahead'}${mins === -150 ? ' (India)' : ''}`
   } catch {
     return ''
   }
@@ -61,6 +65,19 @@ function clockSgt(): string {
   return new Date().toLocaleTimeString('en-SG', {
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: 'Asia/Singapore',
+  })
+}
+
+/**
+ * A Singapore clock in 24 hours, "22:15", for Studio's lines (design canvas).
+ * Classic keeps `clockSgt` as it was.
+ */
+function clock24(at: number = Date.now()): string {
+  return new Date(at).toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
     timeZone: 'Asia/Singapore',
   })
 }
@@ -146,6 +163,8 @@ export default function Orders({ shop }: { shop: Shop }) {
   const [readError, setReadError] = useState('')
   /** When the figures on screen were read, in Singapore time. */
   const [readAt, setReadAt] = useState('')
+  /** The same moment as an instant, so Studio can draw it in 24 hours. */
+  const [readAtMs, setReadAtMs] = useState(0)
 
   /**
    * Which read is on screen, by the order the reads were asked for.
@@ -183,6 +202,7 @@ export default function Orders({ shop }: { shop: Shop }) {
         lastGood.current = Date.now()
         setSummary(s)
         setReadAt(clockSgt())
+        setReadAtMs(Date.now())
         setReadError('')
       } catch (e: unknown) {
         if (alive.current && n >= shown.current) setReadError(e instanceof ApiError ? e.display : String(e))
@@ -331,10 +351,23 @@ export default function Orders({ shop }: { shop: Shop }) {
   }
 
   const [rangeOpen, setRangeOpen] = useState(false)
+  /**
+   * The preset last tapped, for Studio's title ("Tonight"). Kept by name
+   * because the six-hour window is worked out from the clock, so by the next
+   * minute it no longer equals any preset. A field typed by hand clears it.
+   */
+  const [chosen, setChosen] = useState<string | null>(null)
 
   function set(patch: Partial<DateWindow>) {
     setWin((w) => ({ ...w, ...patch }))
+    setChosen(null)
   }
+
+  /** Studio: the saved-file card is under the list, so bring it into view once it lands. */
+  const savedCard = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (studio && exported) savedCard.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  }, [studio, exported])
 
   /** A day, in Singapore, `back` days ago. */
   function sgtDay(back = 0) {
@@ -389,6 +422,306 @@ export default function Orders({ shop }: { shop: Shop }) {
 
   /** The window as one line, for the chip. */
   const rangeLabel = `${shortDate(win.from_date)} ${win.from_time} → ${shortDate(win.to_date)} ${win.to_time}${studio ? ' SGT' : ''}`
+
+  if (studio) {
+    /*
+      Studio: the design canvas (Orders.dc.html, 29 Nov). The same state,
+      handlers and sheet as Classic below; only the drawing differs. Big
+      numbers first, because mid-stream this screen is read from arm's length;
+      the listing cards say what each one cost us, which is the purchase-order
+      question.
+    */
+    const picked =
+      (chosen ? presets.find((p) => p.label === chosen) : undefined) ??
+      presets.find(
+        (p) =>
+          p.win.from_date === win.from_date &&
+          p.win.from_time === win.from_time &&
+          p.win.to_date === win.to_date &&
+          p.win.to_time === win.to_time,
+      )
+    const title = picked
+      ? (STUDIO_TITLES[picked.label] ?? picked.label)
+      : win.from_date === win.to_date
+        ? shortDate(win.from_date)
+        : `${shortDate(win.from_date)} – ${shortDate(win.to_date)}`
+    const chip = picked ? (STUDIO_CHIPS[picked.label] ?? picked.label) : rangeLabel
+    // A window that runs to the end of today has really only run to now.
+    const end = win.to_date === today && win.to_time === '23:59' && includesNow(win) ? clock24() : win.to_time
+    const times =
+      win.from_date === win.to_date
+        ? `${win.from_time}–${end}`
+        : `${shortDate(win.from_date)} ${win.from_time} – ${shortDate(win.to_date)} ${end}`
+    const tile = (label: string, shown: string, exact?: string) => (
+      <div className="bg-raised border border-line2 rounded-[20px] p-3 min-[400px]:p-3.5 min-w-0" title={exact}>
+        <p className="text-xs text-muted truncate">{label}</p>
+        <p className="studio-pixel mt-1.5 text-[26px] min-[400px]:text-[32px] font-bold tracking-tight tabular-nums leading-none text-fg truncate">
+          {exact ? (
+            <>
+              <span aria-hidden="true">{shown}</span>
+              <span className="sr-only">{exact}</span>
+            </>
+          ) : (
+            shown
+          )}
+        </p>
+      </div>
+    )
+
+    return (
+      <div className="space-y-3">
+        <div className="px-1 pt-1">
+          <p className="font-mono text-xs tracking-[0.12em] text-muted uppercase truncate">
+            Orders · {shop.brand}
+          </p>
+          <h1 className="mt-1.5 text-[34px] leading-[1.05] font-bold tracking-tight text-fg truncate">{title}</h1>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setRangeOpen(true)}
+              className="flex-1 min-w-0 min-h-12 px-3.5 inline-flex items-center gap-2 rounded-2xl bg-raised border border-line text-left"
+            >
+              <Icon name="calendar" size={16} className="text-muted" />
+              <span className="text-sm text-fg truncate flex-1">{chip}</span>
+              <Icon name="chevron-down" size={14} className="text-faint" />
+            </button>
+            <button
+              onClick={() => void sync()}
+              disabled={syncing}
+              className="min-h-12 px-4 inline-flex items-center gap-2 rounded-2xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-sm font-bold text-white shrink-0"
+            >
+              <Icon name="sync" size={16} className={syncing ? 'animate-spin' : ''} />
+              {syncing ? 'Syncing…' : 'Sync'}
+            </button>
+          </div>
+          <p className="text-xs text-muted px-1">
+            {times} SGT{offsetNote ? ` · ${offsetNote}` : ''}
+          </p>
+        </div>
+
+        {summary && (
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              {tile('Orders', String(summary.total_orders))}
+              {tile('Units', String(summary.total_units))}
+              {tile('Sales', compactMoney(summary.total_revenue), money(summary.total_revenue))}
+            </div>
+            <p className="text-xs text-muted px-1">
+              {error || readError ? (
+                // As in Classic: the figures above are from an earlier read.
+                <span className="text-warn">From the last good read{readAtMs ? ` at ${clock24(readAtMs)} SGT` : ''}</span>
+              ) : (
+                readAtMs > 0 && (
+                  <>
+                    Synced from TikTok {clock24(readAtMs)} SGT ·{' '}
+                    {busy || syncing ? <span>checking…</span> : <span className="text-ok">up to date</span>}
+                  </>
+                )
+              )}
+            </p>
+          </>
+        )}
+
+        {(error || readError) && (
+          <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-4 py-2">
+            {error || readError}
+          </p>
+        )}
+
+        {busy && !summary ? (
+          <p className="text-sm text-faint py-10 text-center">Loading…</p>
+        ) : !summary || summary.listings.length === 0 ? (
+          <div className="bg-raised border border-line2 border-dashed rounded-xl px-4 py-8 text-center">
+            <p className="text-sm text-faint">No orders in this window</p>
+            <p className="text-xs text-ghost mt-1">
+              If you expected some, press <span className="text-muted">Sync</span> — nothing appears here
+              until it has been fetched.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* iPad: no fixed bottom bar, so export sits in the flow, as in Classic. */}
+            <div className="hidden md:flex items-center gap-2 bg-raised border border-line2 rounded-xl p-3">
+              <button
+                onClick={() => void exportPo()}
+                disabled={exporting}
+                className="min-h-11 px-4 rounded-lg bg-ok-solid disabled:opacity-50 text-on-ok text-sm font-semibold flex items-center gap-2"
+              >
+                <Icon name="download" size={18} />
+                {exportLabel}
+              </button>
+              <p className="text-xs text-faint flex-1">
+                Tick the listings you need for a smaller, faster file. Nothing ticked exports every listing in
+                this window.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 px-0.5">
+              <button
+                onClick={toggleAll}
+                className="min-h-11 px-3 -ml-1 inline-flex items-center gap-2 rounded-lg text-[13px] text-fg2"
+              >
+                <Tick on={allTicked} />
+                {allTicked ? 'Clear all' : 'Select all'}
+              </button>
+              <span className="text-xs text-faint">
+                {selected.size ? `${selected.size} of ${selectable.length} selected` : 'None selected: export takes all'}
+              </span>
+            </div>
+
+            <ul className="space-y-2">
+              {summary.listings.map((l) => {
+                const name = l.product_name || l.listing_id
+                const extra = [
+                  `${l.order_count} order${l.order_count === 1 ? '' : 's'}`,
+                  l.unsold_units > 0 ? unsoldText(l.unsold_units, l) : '',
+                  bucketText(tallyOf(l)) || '',
+                  l.latest_order_sgt ? `last ${l.latest_order_sgt}` : '',
+                ].filter(Boolean)
+                return (
+                  <li key={l.listing_id || l.product_name} className="bg-raised border border-line2 rounded-[18px]">
+                    <div className="flex items-center">
+                      <button
+                        onClick={() => void openDetail(l.listing_id)}
+                        aria-expanded={openListing === l.listing_id}
+                        className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-3"
+                      >
+                        <p className="text-[15px] font-semibold text-fg truncate">{name}</p>
+                        <p className="mt-1 text-xs text-muted">
+                          {l.units} {l.units === 1 ? 'unit' : 'units'} · <span className="tabular-nums">{money(l.revenue)}</span>
+                          <CostNote l={l} />
+                        </p>
+                        <p className="mt-0.5 text-xs text-faint">
+                          {extra.join(' · ')}
+                          {l.listing_id && <span className="font-mono text-faint"> · {l.listing_id}</span>}
+                        </p>
+                      </button>
+                      {l.listing_id ? (
+                        <button
+                          onClick={() => toggle(l.listing_id)}
+                          role="checkbox"
+                          aria-checked={selected.has(l.listing_id)}
+                          aria-label={`Export ${name}`}
+                          className="min-h-11 min-w-11 mr-1.5 inline-flex items-center justify-center shrink-0"
+                        >
+                          <Tick on={selected.has(l.listing_id)} />
+                        </button>
+                      ) : (
+                        // No listing id: no sheet of its own to export, so nothing to tick.
+                        <span className="min-w-11 mr-1.5 shrink-0" />
+                      )}
+                    </div>
+                    {openListing === l.listing_id && (
+                      <div className="border-t border-line2 px-3.5 py-3">
+                        {!detail ? (
+                          <p className="text-xs text-faint">Loading variations…</p>
+                        ) : (
+                          <VariationTable detail={detail} />
+                        )}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+
+            {exported && (
+              <div
+                ref={savedCard}
+                className="rounded-[22px] p-4 bg-raised border border-accent/30 space-y-1.5"
+              >
+                <p className="text-[15px] font-semibold text-accent flex items-center gap-1.5">
+                  <Icon name="check" size={16} />
+                  Purchase order saved to the shared drive
+                </p>
+                <p className="text-[13px] text-fg2">
+                  {exported.listings} listing{exported.listings === 1 ? '' : 's'} · {exported.units} units ·{' '}
+                  {money(exported.revenue)}
+                  {typeof exported.photos_placed === 'number'
+                    ? ` · ${exported.photos_placed} photo${exported.photos_placed === 1 ? '' : 's'}`
+                    : ''}
+                </p>
+                <p className="text-xs text-muted break-words">
+                  {exported.name}
+                  {exported.folder ? ` · in ${exported.folder}` : ''}
+                </p>
+                {exported.photos_missing ? (
+                  <p className="text-[13px] text-warn">
+                    {exported.photos_missing} photo{exported.photos_missing === 1 ? '' : 's'} shown as a link
+                    instead (reason in the Log tab and on the cell)
+                  </p>
+                ) : null}
+                {exported.photos_skipped ? (
+                  <p className="text-[13px] text-warn">
+                    {exported.photos_skipped} photo{exported.photos_skipped === 1 ? ' was' : 's were'} skipped so the
+                    file could be saved inside Google&rsquo;s six-minute limit. Every figure is complete. For every
+                    photo, export fewer days or one listing at a time.
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap gap-2 pt-1.5">
+                  <a
+                    href={exported.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="min-h-11 inline-flex items-center px-4 rounded-lg bg-accent text-white text-sm font-semibold"
+                  >
+                    Open the Excel file
+                  </a>
+                  {exported.folder_url && (
+                    <a
+                      href={exported.folder_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-h-11 inline-flex items-center px-4 rounded-lg border border-line text-fg2 text-sm"
+                    >
+                      Open the folder
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {rangeOpen && (
+          <RangeSheet
+            win={win}
+            presets={presets}
+            onSet={set}
+            onPreset={setChosen}
+            onApply={() => {
+              setRangeOpen(false)
+              void sync()
+            }}
+            onClose={() => setRangeOpen(false)}
+            syncing={syncing}
+          />
+        )}
+
+        {/* Export, fixed above the tab bar on a phone: the same bar as Classic. */}
+        {summary && summary.listings.length > 0 && (
+          <div
+            className="md:hidden fixed left-0 right-0 z-10 px-3 py-1.5 bg-surface border-t border-line2"
+            style={{ bottom: 'calc(3.5rem + env(safe-area-inset-bottom))' }}
+          >
+            <div className="max-w-5xl mx-auto flex items-center gap-2">
+              <button
+                onClick={() => void exportPo()}
+                disabled={exporting}
+                className="flex-1 min-h-11 rounded-xl bg-ok-solid disabled:opacity-50 text-on-ok text-[15px] font-semibold flex items-center justify-center gap-2"
+              >
+                <Icon name="download" size={18} />
+                {exportLabel}
+              </button>
+            </div>
+          </div>
+        )}
+        {summary && summary.listings.length > 0 && <BarSpacer />}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-2.5">
@@ -684,6 +1017,7 @@ function RangeSheet({
   win,
   presets,
   onSet,
+  onPreset,
   onApply,
   onClose,
   syncing,
@@ -691,6 +1025,8 @@ function RangeSheet({
   win: DateWindow
   presets: { label: string; win: DateWindow }[]
   onSet: (patch: Partial<DateWindow>) => void
+  /** Which preset was tapped, after `onSet` has applied its window. */
+  onPreset?: (label: string) => void
   onApply: () => void
   onClose: () => void
   syncing: boolean
@@ -721,7 +1057,10 @@ function RangeSheet({
             return (
               <button
                 key={preset.label}
-                onClick={() => onSet(preset.win)}
+                onClick={() => {
+                  onSet(preset.win)
+                  onPreset?.(preset.label)
+                }}
                 aria-pressed={on}
                 className={`min-h-10 px-3 rounded-lg text-[13px] border ${
                   on ? 'bg-accent border-accent text-white' : 'bg-sunken border-line text-fg2'
@@ -792,6 +1131,54 @@ function Tick({ on }: { on: boolean }) {
     >
       {on && <Icon name="check" size={14} />}
     </span>
+  )
+}
+
+/** Studio's big title for a preset: "Tonight" for a stream still going. */
+const STUDIO_TITLES: Record<string, string> = {
+  'Last 6 hours (to now)': 'Tonight',
+  'Last night 6pm–12am': 'Last night',
+}
+/** And the words on its range button, as in the design canvas. */
+const STUDIO_CHIPS: Record<string, string> = {
+  'Last 6 hours (to now)': 'Last 6 hours · to now',
+}
+
+/**
+ * What a listing's sold units cost us (Studio, 29 Nov), from the cost typed
+ * on each variation. SGD and USD are never added together: 'mixed' shows the
+ * SGD part and says some were in USD. Units with no cost typed are counted
+ * aloud in amber, because a purchase order short of a cost is short of money.
+ */
+export function costNote(l: ListingTotals): { text: string; cls: string }[] {
+  if (!l.units) return []
+  const c = l.cost_total
+  if (!c || (c.amount === 0 && c.costed_units === 0)) return [{ text: 'no costs typed', cls: 'text-warn' }]
+  const out = [
+    {
+      text: `cost ${c.currency === 'USD' ? 'US$' : 'S$'}${c.amount.toLocaleString('en-SG', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`,
+      cls: 'text-fg',
+    },
+  ]
+  if (c.currency === 'mixed') out.push({ text: 'some USD', cls: 'text-muted' })
+  const missing = (c.units || l.units) - c.costed_units
+  if (missing > 0) out.push({ text: `${missing} without cost`, cls: 'text-warn' })
+  return out
+}
+
+function CostNote({ l }: { l: ListingTotals }) {
+  return (
+    <>
+      {costNote(l).map((p) => (
+        <span key={p.text}>
+          {' · '}
+          <span className={p.cls}>{p.text}</span>
+        </span>
+      ))}
+    </>
   )
 }
 

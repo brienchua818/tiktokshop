@@ -234,6 +234,11 @@ ${src}
     // The SKUs tab's real columns, copied before any test swaps them, so a
     // fake tab is laid out exactly as the code writes it.
     __SKU_HEADERS: HEADERS[TAB_SKUS].slice(),
+    // One photo per product (29 Nov): the export's parallel Drive resize.
+    photoIndex_, driveSizedLink_, fetchAllBatched_, DRIVE_THUMB_ATTEMPTS,
+    // Live sales by LIVE room, and cost per listing on the Orders screen (29 Nov).
+    liveSales_, liveSalesOf_, liveSalesHours_, LIVE_SALES_MAX_HOURS, LIVE_SALES_CACHE_TTL_S,
+    attachCostTotals_, orderSummary_,
     datedPhotoFolder_, savePhoto_, PHOTO_FOLDER_TTL_S, prefetchPhotos_, placePhoto_, EXPORT_PHOTO_BUDGET_MS, PHOTO_BATCH, logEvent_, warn_, pushedToday_, listListings_
   };
 `
@@ -1368,13 +1373,44 @@ check('an unrecognised format is refused rather than guessed', () => {
   eq(gs.sheetsImageFit_([]).code, 'TS-EXP-10')
 })
 
-check('photo sources are tried cheapest-first: phone thumbnail, our photo, TikTok', () => {
+check('photo sources are tried best-first: our photo, then TikTok — never the old thumb (29 Nov)', () => {
+  // The "<id> - thumb" copies are being deleted from Drive; a thumb link left
+  // on an old row must not be tried, or every row pays a dead read first.
   const ours = { thumb: 'https://drive.google.com/file/d/T1/view', photo: 'https://drive.google.com/file/d/P1/view' }
   const c = gs.photoCandidates_(ours, { sku_image: 'https://p16.example/x.jpeg' })
-  eq(c.map((x) => x.source).join(','), 'thumb,photo,tiktok')
-  eq(c[0].fileId, 'T1'); eq(c[0].direct, true)
-  eq(c[1].fileId, 'P1'); eq(Boolean(c[1].direct), false)
-  eq(c[2].url, 'https://p16.example/x.jpeg')
+  eq(c.map((x) => x.source).join(','), 'photo,tiktok')
+  eq(c[0].fileId, 'P1'); eq(Boolean(c[0].direct), false)
+  eq(c[1].url, 'https://p16.example/x.jpeg')
+  eq(c.some((x) => x.fileId === 'T1'), false)
+  // A row that had only a thumb has nothing of ours left.
+  eq(gs.photoCandidates_({ thumb: 'https://drive.google.com/file/d/T2/view' }, {}).length, 0)
+})
+
+check("Drive's thumbnail link is asked for at the export size, uncropped", () => {
+  eq(gs.driveSizedLink_('https://lh3.googleusercontent.com/abc=s220', 400), 'https://lh3.googleusercontent.com/abc=s400')
+  eq(gs.driveSizedLink_('https://lh3.googleusercontent.com/abc=s220-c', 400), 'https://lh3.googleusercontent.com/abc=s400')
+  eq(gs.driveSizedLink_('https://lh3.googleusercontent.com/abc', 400), 'https://lh3.googleusercontent.com/abc=s400')
+})
+
+check('the photo index reads photo_url only; photo_thumb_url is never consulted (29 Nov)', () => {
+  const H = ['listing_id', 'identifier', 'photo_url', 'photo_thumb_url']
+  const rows = [
+    ['L7', 'A1', 'https://drive.google.com/file/d/P1/view', 'https://drive.google.com/file/d/T1/view'],
+    ['L7', 'B2', '', 'https://drive.google.com/file/d/T2/view'],
+  ]
+  const real = gs.__headers('SKUs'), realSheet = gs.__getSheetImpl()
+  try {
+    gs.__setHeaders('SKUs', H)
+    gs.__setSheetImpl(() => ({
+      getLastRow: () => rows.length + 1,
+      getRange: () => ({ getValues: () => rows.map((r) => r.slice()), setFontWeight() { return this } }),
+    }))
+    gs.invalidateRead_(); CACHE.store = {}
+    const idx = gs.photoIndex_('L7')
+    eq(idx, { A1: { photo: 'https://drive.google.com/file/d/P1/view' } })
+  } finally {
+    gs.__setHeaders('SKUs', real); gs.__setSheetImpl(realSheet); gs.invalidateRead_(); CACHE.store = {}
+  }
 })
 
 check('a variation this app never listed still has TikTok\'s image to resize', () => {
@@ -1383,7 +1419,7 @@ check('a variation this app never listed still has TikTok\'s image to resize', (
   eq(gs.photoCandidates_(undefined, {}).length, 0)
 })
 
-check('the phone thumbnail and Drive resize both sit well under the pixel cap', () => {
+check('the Drive resize sits well under the pixel cap', () => {
   if (gs.PHOTO_FETCH_PX * gs.PHOTO_FETCH_PX * 4 > gs.SHEETS_IMAGE_MAX_PIXELS) throw new Error('too close to the cap')
 })
 
@@ -3332,8 +3368,186 @@ function describe_backgroundSync() {
     // takes an unpaid unit out of stock is not confirmed either way.
     eq(v.stock_total, 6)
   })
+
+  // ── live sales by LIVE room (29 Nov) ──
+
+  test("a line item's room_id is stored, in a new column at the END of Order Items", () => {
+    install()
+    const head = gs.__headers('Order Items')
+    eq(head[head.length - 1], 'room_id')
+    eq(head.slice(0, -1).indexOf('line_item_id'), head.length - 2, 'every earlier column where it was')
+    st.orders = [
+      order('o1', T - 30, { line_items: [lineOf('o1', { room_id: '7300000000000000001' })] }),
+      order('o2', T - 40),                                   // not bought in a LIVE
+    ]
+    run(T)
+    const rows = rowsOf('Order Items')
+    eq(rows.find((r) => r.order_id === 'o1').room_id, '7300000000000000001')
+    eq(rows.find((r) => r.order_id === 'o2').room_id, '')
+  })
+
+  const liveSetup = () => {
+    install()
+    putRows('SKUs', [
+      { sku_id: 's1', listing_id: 'P1', shop_id: 'HZ', identifier: 'A1', status: 'pushed', tiktok_sku_id: 'S1', created_by: 'Ela' },
+      { sku_id: 's2', listing_id: 'P1', shop_id: 'HZ', identifier: 'A2', status: 'pushed', tiktok_sku_id: 'S2', created_by: 'Brien Chua' },
+      { sku_id: 's3', listing_id: 'P2', shop_id: 'HZ', identifier: 'B1', status: 'pushed', tiktok_sku_id: 'S9', created_by: 'Wen Xuan' },
+    ])
+    const R1 = '7300000000000000001', R2 = '7300000000000000002'
+    const li = (id, over) => lineOf(id, over)
+    st.orders = [
+      // Room 1 (Ashleah's stream, listing P1): two sold, one cancelled, one unpaid.
+      order('o1', T - 3000, { line_items: [li('o1', { room_id: R1 }), li('o1b', { room_id: R1, sku_id: 'S2', seller_sku: 'A2', sale_price: '5' })] }),
+      order('o2', T - 2900, { status: 'CANCELLED', line_items: [li('o2', { room_id: R1, display_status: 'CANCELLED' })] }),
+      order('o3', T - 2800, { status: 'UNPAID', line_items: [li('o3', { room_id: R1, display_status: 'UNPAID' })] }),
+      // Room 2 (our stream, listing P2), later.
+      order('o4', T - 100, { line_items: [li('o4', { room_id: R2, product_id: 'P2', sku_id: 'S9', seller_sku: 'B1', sale_price: '7' })] }),
+      // Not in a LIVE: a buyer off the shop page, listing P1.
+      order('o5', T - 1000, { line_items: [li('o5')] }),
+      // Bought in room 1, but 13 hours ago: outside a 12-hour window.
+      order('o6', T - 60, { create_time: T - 13 * 3600, line_items: [li('o6', { room_id: R1 })] }),
+    ]
+    run(T)
+    return { R1, R2 }
+  }
+
+  test('live sales are grouped by room, newest first, by the one sold rule', () => {
+    const { R1, R2 } = liveSetup()
+    const out = withClock(() => gs.liveSales_('HZ', 'P1', 12))
+    eq(out.rooms.map((r) => r.room_id), [R2, '', R1], 'by last_at, newest first; blank is "not in a LIVE"')
+    const r1 = out.rooms.find((r) => r.room_id === R1)
+    eq([r1.sales, r1.units, r1.orders, r1.cancelled], [15, 2, 1, 2], 'cancelled includes unpaid; o6 is outside the window')
+    eq(r1.listings, [{ listing_id: 'P1', units: 2 }])
+    eq(r1.listers, ['Brien Chua', 'Ela'])
+    eq(r1.first_at <= r1.last_at, true)
+    eq(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(r1.first_at), true, r1.first_at)
+    const r2 = out.rooms.find((r) => r.room_id === R2)
+    eq([r2.sales, r2.units, r2.orders, r2.listers], [7, 1, 1, ['Wen Xuan']])
+    eq(r2.listings, [{ listing_id: 'P2', units: 1 }])
+    const none = out.rooms.find((r) => r.room_id === '')
+    eq([none.units, none.sales], [1, 10])
+    eq(out.room_ids_seen, true)
+    // The listing over the window whatever the room: o1 (2 lines), o5 sold;
+    // o2 and o3 cancelled.
+    eq(out.listing, { listing_id: 'P1', sales: 25, units: 3, orders: 2, cancelled: 2, first_at: r1.first_at })
+    eq(typeof out.checked_at, 'string')
+  })
+
+  test('hours widens the window, to 24 at most', () => {
+    const { R1 } = liveSetup()
+    const out = withClock(() => gs.liveSales_('HZ', '', 24))
+    eq(out.rooms.find((r) => r.room_id === R1).units, 3, 'o6, 13 hours ago, is inside 24')
+    eq(out.listing, undefined, 'no listing asked for, no fallback figure')
+    eq(gs.liveSalesHours_(undefined), 12)
+    eq(gs.liveSalesHours_(''), 12)
+    eq(gs.liveSalesHours_('abc'), 12)
+    eq(gs.liveSalesHours_(-3), 12)
+    eq(gs.liveSalesHours_(48), gs.LIVE_SALES_MAX_HOURS)
+    eq(gs.liveSalesHours_('6'), 6)
+  })
+
+  test('live sales are cached briefly, and a sync that writes an order is seen at once', () => {
+    liveSetup()
+    const first = withClock(() => gs.liveSales_('HZ', 'P1', 12))
+    const keys = Object.keys(cacheState.store).filter((k) => k.indexOf('live:') === 0)
+    eq(keys.length, 1)
+    eq(cacheState.ttl[keys[0]], gs.LIVE_SALES_CACHE_TTL_S)
+    eq(gs.LIVE_SALES_CACHE_TTL_S <= 60, true, 'briefly')
+    // A second ask inside the TTL is answered from the cache, not the tab.
+    tabs['Order Items'] = []
+    eq(withClock(() => gs.liveSales_('HZ', 'P1', 12)), first)
+    // A sync that writes bumps the orders version, so the next ask reads again.
+    st.orders = [order('o9', T + 30, { line_items: [lineOf('o9', { room_id: 'R9' })] })]
+    run(T + 60)
+    const after = withClock(() => gs.liveSales_('HZ', 'P1', 12))
+    eq(after.rooms.map((r) => r.room_id), ['R9'])
+  })
+
+  test('before TikTok sends room_id, every sale is "not in a LIVE" and the listing figure stands in', () => {
+    install()
+    st.orders = [order('o1', T - 30), order('o2', T - 40, { line_items: [lineOf('o2', { product_id: 'P2' })] })]
+    run(T)
+    const out = withClock(() => gs.liveSales_('HZ', 'P1', 12))
+    eq(out.room_ids_seen, false)
+    eq(out.rooms.length, 1)
+    eq(out.rooms[0].room_id, '')
+    eq(out.rooms[0].listers, [], 'no SKU rows: a Seller Center variation has no lister')
+    eq([out.listing.units, out.listing.sales, out.listing.orders], [1, 10, 1])
+  })
+
+  test('live sales for an unknown shop are refused with a code', () => {
+    install()
+    let err = null
+    try { withClock(() => gs.liveSales_('NOPE', '', 12)) } catch (e) { err = e }
+    eq(err && gs.codeOf_(err), 'TS-ORD-39')
+  })
+
+  test('liveSales is routed for a signed-in user, from the query string alone', () => {
+    liveSetup()
+    const res = withClock(() => gs.route_('liveSales', { shop_id: 'HZ', listing_id: 'P1', hours: '12' }, {}, { name: 'Ela', email: 'ela@example.com', role: 'lister' }))
+    const out = JSON.parse(res.text)
+    eq(out.listing.listing_id, 'P1')
+    eq(Array.isArray(out.rooms), true)
+  })
+
+  // ── cost per listing on the Orders screen (29 Nov) ──
+
+  test("the Orders screen's per-listing cost: typed cost x sold units in the window", () => {
+    install()
+    putRows('SKUs', [
+      { sku_id: 's1', listing_id: 'P1', shop_id: 'HZ', identifier: 'A1', status: 'pushed', tiktok_sku_id: 'S1', cost: '3.5', cost_currency: 'SGD', created_at: '2026-11-20T00:00:00Z' },
+      { sku_id: 's2', listing_id: 'P1', shop_id: 'HZ', identifier: 'A2', status: 'pushed', tiktok_sku_id: 'S2', cost: '', cost_currency: '', created_at: '2026-11-20T00:00:00Z' },
+    ])
+    st.orders = [
+      order('o1', T - 30, { line_items: [lineOf('o1'), lineOf('o1b')] }),                                   // 2 x A1
+      order('o2', T - 40, { line_items: [lineOf('o2', { sku_id: 'S2', seller_sku: 'A2' })] }),              // A2, no cost
+      order('o3', T - 50, { status: 'CANCELLED', line_items: [lineOf('o3', { display_status: 'CANCELLED' })] }), // not sold
+      // Synced with a blank seller_sku: found again by TikTok's sku id.
+      order('o4', T - 60, { line_items: [lineOf('o4', { seller_sku: '', sku_name: 'Default' })] }),
+    ]
+    run(T)
+    const day = new Date((T + 8 * 3600) * 1000).toISOString().slice(0, 10)
+    const out = withClock(() => gs.orderSummary_('HZ', day, '00:00', day, '23:59'))
+    const p1 = out.listings.find((l) => l.listing_id === 'P1')
+    eq(p1.cost_total, { amount: 10.5, currency: 'SGD', costed_units: 3, units: 4 })
+    eq(p1.sold_units, 4, 'the cost uses the same sold units the screen shows')
+  })
 }
 describe_backgroundSync()
+
+check('cost per listing: USD and SGD are never added; "mixed" carries the SGD part only', () => {
+  const line = (o, sku, status) => ({ order_id: o, listing_id: 'L1', seller_sku: sku, sale_price: '10', status: status || 'DELIVERED', quantity: 1 })
+  const listings = [{ listing_id: 'L1' }, { listing_id: 'L2' }, { listing_id: '', unattributed: true }]
+  const items = [line('o1', 'A1'), line('o2', 'A1'), line('o3', 'B1'), line('o4', 'C1'), line('o5', 'A1', 'CANCELLED'),
+    { order_id: 'o6', listing_id: 'L2', seller_sku: 'Z1', sale_price: '1', status: 'DELIVERED' }]
+  const asked = []
+  gs.attachCostTotals_(listings, items, {}, (id) => {
+    asked.push(id)
+    return id === 'L1'
+      ? { costs: { A1: { cost: 2, currency: 'SGD' }, B1: { cost: 1.25, currency: 'USD' } }, rows: [] }
+      : { costs: {}, rows: [] }
+  })
+  eq(listings[0].cost_total, { amount: 4, currency: 'mixed', costed_units: 3, units: 4 })
+  eq(listings[1].cost_total, undefined, 'no cost typed on the listing: no cost_total')
+  eq(listings[2].cost_total, undefined, 'an unattributed row has no listing to cost')
+  eq(asked, ['L1', 'L2'], 'one cost read per listing')
+})
+
+check('cost per listing: costs on record but none sold yet is an honest zero', () => {
+  const listings = [{ listing_id: 'L1' }]
+  gs.attachCostTotals_(listings, [{ order_id: 'o1', listing_id: 'L1', seller_sku: 'X9', sale_price: '3', status: 'DELIVERED' }], {},
+    () => ({ costs: { A1: { cost: 2, currency: 'USD' } }, rows: [] }))
+  eq(listings[0].cost_total, { amount: 0, currency: 'USD', costed_units: 0, units: 1 })
+})
+
+check('a refunded unit is not costed as sold', () => {
+  const listings = [{ listing_id: 'L1' }]
+  gs.attachCostTotals_(listings, [
+    { order_id: 'o1', listing_id: 'L1', seller_sku: 'A1', sale_price: '3', status: 'DELIVERED', line_item_id: 'li1' },
+    { order_id: 'o2', listing_id: 'L1', seller_sku: 'A1', sale_price: '3', status: 'DELIVERED', line_item_id: 'li2' },
+  ], { li2: 'refunded' }, () => ({ costs: { A1: { cost: 2, currency: 'SGD' } }, rows: [] }))
+  eq(listings[0].cost_total, { amount: 2, currency: 'SGD', costed_units: 1, units: 1 })
+})
 
 console.log('\nwhat a status means for the money')
 
@@ -5218,12 +5432,100 @@ console.log('\na big export always saves its file')
     eq(Object.keys(quick).length, 45)
   })
 
-  check("the phone's thumbnail is preferred over TikTok's image, read straight from Drive", () => {
+  // Drive, as the parallel path sees it: metadata (thumbnailLink) for a file
+  // id, then the resized image at that link. `lag` = metadata reads before a
+  // file has a thumbnail; `dead` = file ids Drive answers 404 for.
+  const driveFetcher = (opts) => {
+    const o = Object.assign({ lag: {}, dead: {}, imgStatus: 200 }, opts || {})
+    const metaReads = {}
+    return {
+      fetch: fetcher.fetch,
+      fetchAll: (reqs) => {
+        batches.push(reqs.map((r) => r.url))
+        return reqs.map((r) => {
+          const m = r.url.match(/\/drive\/v3\/files\/([^?]+)\?fields=thumbnailLink/)
+          if (m) {
+            const id = decodeURIComponent(m[1])
+            if (o.dead[id]) return { getResponseCode: () => 404, getContentText: () => '{}' }
+            metaReads[id] = (metaReads[id] || 0) + 1
+            const link = metaReads[id] > (o.lag[id] || 0) ? 'https://lh3.example/' + id + '=s220' : undefined
+            return { getResponseCode: () => 200, getContentText: () => JSON.stringify(link ? { thumbnailLink: link } : {}) }
+          }
+          if (r.url.indexOf('https://lh3.example/') === 0) {
+            if (!r.headers || !r.headers.Authorization) throw new Error('Drive image read without auth')
+            return { getResponseCode: () => o.imgStatus, getBlob: () => blobOf(png) }
+          }
+          return { getResponseCode: () => 200, getBlob: () => blobOf(png) }
+        })
+      },
+    }
+  }
+  const ownVar = (n) => ({ seller_sku: 'P' + n, sku_image: 'https://img.tiktok.example/p' + n + '.jpeg' })
+  const ownPhotos = (n, extra) => {
+    const p = {}
+    for (let i = 0; i < n; i++) p['P' + i] = Object.assign({ photo: 'https://drive.google.com/file/d/FILE' + i + '/view' }, extra ? extra(i) : {})
+    return p
+  }
+
+  check('60 variations: the full photo is resized by Drive, all in parallel — metadata, then images', () => {
     install()
+    gs.__setUrlFetch(driveFetcher())
+    const vars = Array.from({ length: 60 }, (_, i) => ownVar(i))
+    const quick = gs.prefetchPhotos_(vars, ownPhotos(60))
+    // Six batches of 20, exactly as many as the old thumb + TikTok reads took.
+    eq(batches.map((b) => b.length), [20, 20, 20, 20, 20, 20])
+    eq(batches.slice(0, 3).every((b) => b.every((u) => u.indexOf('?fields=thumbnailLink') > 0)), true, 'metadata first')
+    eq(batches.slice(3).every((b) => b.every((u) => /^https:\/\/lh3\.example\/FILE\d+=s400$/.test(u))), true, 'then the =s400 images')
+    eq(batches.flat().some((u) => u.indexOf('tiktok') >= 0), false, "TikTok's image is not fetched when ours came back")
+    eq(serial, 0, 'no request sent on its own')
+    eq(driveTouched, 0, 'no DriveApp call: the slow path is not needed')
+    eq(Object.keys(quick).length, 60)
+    eq(Object.values(quick).every((q) => q.source === 'photo' && q.first === true), true)
+  })
+
+  check('a dead thumb link left on a row is never requested (29 Nov)', () => {
+    install()
+    gs.__setUrlFetch(driveFetcher({ dead: { THUMB123: true } }))
     const v = { seller_sku: 'A1', sku_image: 'https://img.tiktok.example/a1.jpeg' }
-    const quick = gs.prefetchPhotos_([v], { A1: { thumb: 'https://drive.google.com/file/d/THUMB123/view' } })
-    eq(quick.A1.source, 'thumb')
-    eq(batches[0].some((u) => u.indexOf('/drive/v3/files/THUMB123?alt=media') > 0), true)
+    const quick = gs.prefetchPhotos_([v], { A1: { thumb: 'https://drive.google.com/file/d/THUMB123/view', photo: 'https://drive.google.com/file/d/FULL1/view' } })
+    eq(batches.flat().some((u) => u.indexOf('THUMB123') >= 0), false, JSON.stringify(batches))
+    eq(quick.A1.source, 'photo')
+    eq(quick.A1.first, true)
+  })
+
+  check("Drive's thumbnail lag is waited out for the whole listing at once, not per variation", () => {
+    install()
+    gs.__setUrlFetch(driveFetcher({ lag: { FILE1: 2 } }))     // pushed seconds ago
+    const vars = [ownVar(0), ownVar(1), ownVar(2)]
+    const quick = gs.prefetchPhotos_(vars, ownPhotos(3))
+    eq(Object.keys(quick).sort(), ['P0', 'P1', 'P2'])
+    eq(quick.P1.source, 'photo')
+    // Round 1: 3 metadata + 2 images; rounds 2 and 3 re-ask for FILE1 alone.
+    const metas = batches.flat().filter((u) => u.indexOf('fields=thumbnailLink') > 0)
+    eq(metas.length, 3 + 1 + 1)
+    eq(driveTouched, 0)
+  })
+
+  check("a photo Drive cannot resize falls back to TikTok's image, as a lesser picture", () => {
+    install()
+    gs.__setUrlFetch(driveFetcher({ dead: { FILE0: true }, lag: { FILE1: 99 } }))
+    const quick = gs.prefetchPhotos_([ownVar(0), ownVar(1)], ownPhotos(2))
+    eq(quick.P0.source, 'tiktok'); eq(quick.P0.first, false, 'the slow path still gets to try our photo')
+    eq(quick.P1.source, 'tiktok'); eq(quick.P1.first, false)
+    const metas = batches.flat().filter((u) => u.indexOf('FILE1?fields=thumbnailLink') > 0)
+    eq(metas.length, gs.DRIVE_THUMB_ATTEMPTS, 'the lagging file is retried as often as the slow path would')
+  })
+
+  check('past the photo budget the lag is not waited out', () => {
+    install()
+    gs.__setUrlFetch(driveFetcher({ lag: { FILE0: 99 } }))
+    gs.prefetchPhotos_([ownVar(0)], ownPhotos(1), { deadline: Date.now() - 1, skipped: 0 })
+    eq(batches.flat().filter((u) => u.indexOf('fields=thumbnailLink') > 0).length, 1)
+  })
+
+  check('a failed batch answers null for each request, in order', () => {
+    gs.__setUrlFetch({ fetch: fetcher.fetch, fetchAll: () => { throw new Error('Address unavailable') } })
+    eq(gs.fetchAllBatched_([{ url: 'a' }, { url: 'b' }]), [null, null])
   })
 
   check('an image Sheets would refuse is left to the slow path, not placed', () => {
@@ -6678,10 +6980,27 @@ const PRICE_CASES = [
     setup({ onEdit: () => { tt.events.push('edit'); return { code: 0, data: { skus: [] } } } })
     drive()
     gs.pushSku_(withPhoto('B1', 'push-d1'), user)
-    eq(tt.events, ['edit', 'drive', 'drive'], 'photo and thumbnail, both after TikTok said yes')
+    // One file per product (29 Nov): the thumb_base64 an older phone still
+    // sends is ignored, and photo_thumb_url is written blank.
+    eq(tt.events, ['edit', 'drive'], 'the photo only, after TikTok said yes')
     const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'B1')
     eq([row[HEAD.indexOf('photo_url')], row[HEAD.indexOf('photo_thumb_url')]],
-      ['https://drive.example/1', 'https://drive.example/2'])
+      ['https://drive.example/1', ''])
+  })
+
+  check('no "<id> - thumb" copy is saved, even when a phone sends one (29 Nov)', () => {
+    setup({ onEdit: () => { tt.events.push('edit'); return { code: 0, data: { skus: [] } } } })
+    const names = []
+    const folder = {
+      getFoldersByName: () => ({ hasNext: () => true, next: () => folder }),
+      createFolder: () => folder, getId: () => 'f1',
+      createFile: (blob) => { names.push(blob && blob.getName ? blob.getName() : String(blob)); return { getUrl: () => 'https://drive.example/x' } },
+    }
+    gs.__resetPhotoFolderMemoAll()
+    gs.__setDriveApp({ getFolderById: () => folder })
+    gs.pushSku_(withPhoto('B1t', 'push-d1t'), user)
+    eq(names.length, 1, JSON.stringify(names))
+    eq(names.some((n) => / - thumb/.test(n)), false, JSON.stringify(names))
   })
 
   check('a refused edit makes no Drive save at all', () => {

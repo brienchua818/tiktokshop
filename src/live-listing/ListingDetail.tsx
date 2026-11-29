@@ -14,6 +14,7 @@ import {
   VALUE_NAME_MAX,
   PREFIX_MAX,
   MAX_SKUS_PER_PRODUCT,
+  COST_CURRENCIES,
 } from '../lib/tiktok-rules'
 import { toBase64 } from '../lib/bytes'
 import { allDrafts, enqueue, isStuck, removeDraft } from '../offline/queue'
@@ -23,6 +24,7 @@ import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
 import CostField, { useCost, useCostSupported } from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
+import { rememberLiveListing } from '../live-sales/liveListing'
 import { useSkin } from '../lib/skin'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
@@ -175,6 +177,11 @@ export default function ListingDetail({
   // phone numbered a SKU on its own (no signal) can be lower than a number
   // this phone has already used, and using it would hand out that number
   // twice (audit, 29 Nov).
+  // The header's LIVE pill counts the room this listing sells in, so it is
+  // told which listing this phone has open (29 Nov).
+  useEffect(() => {
+    if (listing.listing_id) rememberLiveListing(shop.shop_id, listing.listing_id)
+  }, [shop.shop_id, listing.listing_id])
   const { claimed, claim } = useIdentifierClaim(listing.listing_id, prefix, local.seq)
   const next = pickNext(claimed, local)
   // A read says so; until one comes back, what the last one said.
@@ -700,6 +707,205 @@ function SkuForm({
     }
   }
 
+  /**
+   * Studio's add form, per the design canvas (Brien, 29 Nov).
+   *
+   * The photo is a big square with its four actions laid over it (see
+   * PhotoBlock), the next SKU rides on the photo as a pill, and price, stock
+   * and cost share one labelled row where a phone is wide enough — three
+   * fields that are filled together, read together. Same fields, handlers and
+   * List button as Classic; only the arrangement differs.
+   *
+   * On a phone there is no card around it: the card's padding came straight
+   * off the photo's width. On an iPad it is a panel beside the list.
+   */
+  if (studio) {
+    // Said under the row, like CostField says it under its box: a bad cost
+    // stops the List button, and a disabled button with no reason is a dead
+    // end mid-stream (review, 29 Nov). The same rules and wording as there.
+    const costProblem = !costSupported
+      ? ''
+      : unitCost.cost.includes(',')
+        ? 'Use a point for decimals, and no commas: 1500, not 1,500.'
+        : (validateCost(unitCost.cost)[0]?.message ?? '')
+    const field =
+      'w-full min-w-0 h-13 bg-sunken border border-line rounded-[16px] px-3.5 text-base text-fg outline-none focus:border-accent'
+    const label = 'flex flex-col gap-1.5 min-w-0 text-xs text-muted'
+    return (
+      <div className="space-y-3 md:bg-raised md:border md:border-line2 md:rounded-[28px] md:p-5">
+        {/* The next SKU is on the photo; this row keeps the prefix editor and
+            Bulk add one tap away, each a full-size target. */}
+        <div className="flex items-center gap-2 -my-1">
+          <button
+            onClick={onEditPrefix}
+            className="min-h-11 inline-flex items-center gap-1.5 text-xs text-muted"
+            aria-label={`Next SKU ${identifier}. Change the prefix.`}
+          >
+            Prefix <span className="font-mono text-fg2">{prefix}</span>
+            <span className="text-faint underline underline-offset-3">change</span>
+          </button>
+          <span className="flex-1" />
+          <button
+            onClick={onBulkAdd}
+            className="min-h-11 px-3 rounded-full bg-chip text-xs font-medium text-fg2 shrink-0"
+          >
+            Bulk add
+          </button>
+        </div>
+
+        <PhotoBlock
+          preview={photoUrl}
+          busy={busy === 'uploading'}
+          onCapture={acceptPhoto}
+          identifier={identifier}
+          voice={<VoiceCapture onFields={applyVoice} onStatus={setVoiceStatus} />}
+          aiName={
+            <ActionButton
+              onClick={() => void fillFromPhoto()}
+              disabled={!photoBase64 || busy !== ''}
+              tone="plain"
+              icon="sparkle"
+            >
+              {busy === 'naming' ? 'Reading…' : 'AI name'}
+            </ActionButton>
+          }
+        />
+
+        {voiceStatus.heard && <p className="text-xs text-faint italic">Heard: {voiceStatus.heard}</p>}
+        {voiceStatus.notice && <p className="text-xs text-info">{voiceStatus.notice}</p>}
+        {voiceStatus.error && <p className="text-xs text-warn">{voiceStatus.error}</p>}
+
+        <label className={label}>
+          Variant name
+          <input
+            value={variant}
+            onChange={(e) => setVariant(e.target.value)}
+            placeholder="Say it, or type it"
+            aria-label="Variant name"
+            className={field}
+          />
+        </label>
+        {/* TikTok's own 50-character ceiling, shown as it is approached rather
+            than discovered on rejection. */}
+        {variantProblems.map((p) => (
+          <p key={p.message} className="text-xs text-warn -mt-1.5">
+            {p.message}
+          </p>
+        ))}
+
+        {/* One row of three from 360 px; below that, price and stock share a
+            row and the cost takes the next, as before. */}
+        <div className={`grid grid-cols-2 gap-2${costSupported ? ' min-[360px]:grid-cols-3' : ''}`}>
+          <label className={label}>
+            Price (SGD)
+            <input
+              inputMode="decimal"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="18.90"
+              aria-label="Price in Singapore dollars"
+              className={field}
+            />
+          </label>
+          <label className={label}>
+            Stock
+            <input
+              inputMode="numeric"
+              value={stock}
+              onChange={(e) => setStock(e.target.value)}
+              placeholder="e.g. 4"
+              aria-label="Stock"
+              className={field}
+            />
+          </label>
+          {costSupported && (
+            <label className={`${label} col-span-2 min-[360px]:col-span-1`}>
+              Cost · {unitCost.currency}
+              <input
+                inputMode="decimal"
+                value={unitCost.cost}
+                // A decimal comma ("4,50") is a decimal point; any other comma
+                // ("1,500") is left as typed and refused, as in CostField.
+                onChange={(e) => {
+                  const v = e.target.value
+                  unitCost.setCost(/^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v)
+                }}
+                aria-invalid={costProblem ? true : undefined}
+                placeholder="optional"
+                aria-label={`Cost (optional), in ${unitCost.currency}`}
+                className={field}
+              />
+            </label>
+          )}
+        </div>
+
+        {/* What the buyer sees, and the cost's currency: a figure never loses
+            its currency, so the choice sits right under the box it applies to. */}
+        <div className="flex items-start gap-2">
+          <p className="flex-1 min-w-0 text-xs text-faint break-words no-inflate pt-1">
+            Buyers see “<span className="text-fg2">{variant.trim() ? valueName : `${identifier} …`}</span>”
+            {variant.trim() && (
+              <span className="text-ghost">
+                {' '}
+                · {valueName.length}/{VALUE_NAME_MAX}
+              </span>
+            )}
+            .{costSupported && ' Cost stays with us, never on TikTok.'}
+          </p>
+          {costSupported && (
+            <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-[12px] bg-sunken border border-line p-0.5">
+              {COST_CURRENCIES.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => unitCost.setCurrency(c)}
+                  aria-pressed={unitCost.currency === c}
+                  className={`min-h-11 min-w-12 px-2.5 rounded-[10px] text-xs font-medium transition-colors ${
+                    unitCost.currency === c ? 'bg-chip2 text-fg' : 'text-muted hover:text-fg'
+                  }`}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {costProblem && (
+          <p role="alert" className="text-xs text-bad -mt-1.5">
+            {costProblem}
+          </p>
+        )}
+
+        {error && <p className="text-xs text-bad">{error}</p>}
+
+        {/* The List button as in Classic: in the panel on an iPad, and on a
+            phone the bar fixed above the tab bar, always in reach. */}
+        <button
+          onClick={save}
+          disabled={busy !== '' || problems.length > 0}
+          className={`hidden md:flex w-full min-h-11 items-center justify-center rounded-lg bg-accent hover:bg-accent-hover ${listDisabledStyle} text-sm font-semibold text-white transition-colors`}
+        >
+          {listLabel}
+        </button>
+
+        <div
+          className="md:hidden fixed left-0 right-0 z-10 px-3 py-1.5 bg-surface border-t border-line2"
+          style={{ bottom: 'calc(3.5rem + env(safe-area-inset-bottom))' }}
+        >
+          <div className="max-w-5xl mx-auto">
+            <button
+              onClick={save}
+              disabled={busy !== '' || problems.length > 0}
+              className={`w-full min-h-11 flex items-center justify-center rounded-xl bg-accent hover:bg-accent-hover ${listDisabledStyle} text-[15px] font-semibold text-white transition-colors`}
+            >
+              {listLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="bg-raised border border-line2 rounded-xl p-3 space-y-2.5">
       {/*
@@ -779,12 +985,6 @@ function SkuForm({
         ))}
       </div>
 
-      {studio && (
-        <div className="grid grid-cols-2 gap-2 text-xs leading-normal text-muted">
-          <span>Price (SGD) · buyers pay</span>
-          <span>Stock</span>
-        </div>
-      )}
       <div className="grid grid-cols-2 gap-2">
         <div className="relative">
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-faint pointer-events-none">
@@ -794,7 +994,7 @@ function SkuForm({
             inputMode="decimal"
             value={price}
             onChange={(e) => setPrice(e.target.value)}
-            placeholder={studio ? '18.90' : 'Price'}
+            placeholder="Price"
             aria-label="Price in Singapore dollars"
             className="w-full bg-sunken border border-line rounded-lg pl-7 pr-3 h-11 text-sm text-fg outline-none focus:border-accent"
           />
@@ -803,15 +1003,12 @@ function SkuForm({
           inputMode="numeric"
           value={stock}
           onChange={(e) => setStock(e.target.value)}
-          placeholder={studio ? 'e.g. 4' : 'Stock'}
+          placeholder="Stock"
           aria-label="Stock"
           className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
         />
       </div>
 
-      {studio && costSupported && (
-        <p className="text-xs leading-normal text-muted">Cost each · optional, never sent to TikTok</p>
-      )}
       {costSupported && (
         <CostField
           cost={unitCost.cost}

@@ -118,6 +118,18 @@ const REPLIES = {
     variations: [{ sku_id: '1', seller_sku: 'F20', variation: 'F20-Segretto cast iron RED', sku_image: '', units: 8, unsold_units: 1, revenue: 696, price: '87' }],
   },
   syncOrders: { orders: 50, items: 59, from: '2026-09-04', to: '2026-09-07' },
+  // The live sales pill in the header (29 Nov): this phone's LIVE, another
+  // phone's LIVE and the sales outside any LIVE, so the pill and its sheet
+  // render on every screen and get audited.
+  liveSales: {
+    room_ids_seen: true,
+    checked_at: new Date().toISOString(),
+    rooms: [
+      { room_id: '7441', sales: 1388.72, units: 47, orders: 40, cancelled: 2, first_at: '2026-09-07 19:02', last_at: '2026-09-07 21:58', listings: [{ listing_id: '1734903629786286062', units: 47 }], listers: ['Brien Chua'] },
+      { room_id: '7442', sales: 812.5, units: 20, orders: 18, cancelled: 0, first_at: '2026-09-07 19:30', last_at: '2026-09-07 21:40', listings: [{ listing_id: '1734901671510509550', units: 20 }], listers: ['Ela'] },
+      { room_id: '', sales: 45, units: 2, orders: 2, cancelled: 0, first_at: '2026-09-07 12:00', last_at: '2026-09-07 15:00', listings: [{ listing_id: '1734903629786286062', units: 2 }], listers: [] },
+    ],
+  },
   users: [
     { email: 'brienchua@sheldonglobal.com', name: 'Brien Chua', role: 'admin', first_seen: '2026-09-05T03:57:15Z', last_seen: '2026-09-07T04:56:09Z', approved_by: 'system', note: 'Seeded owner' },
     { email: 'judy@sheldonglobal.com', name: 'Judy', role: 'pending', first_seen: '2026-09-07T05:00:00Z', last_seen: '2026-09-07T05:00:00Z', approved_by: '', note: 'Awaiting approval' },
@@ -398,12 +410,31 @@ const TRAPPED = () => {
     return false
   }
 
+  /**
+   * Inside a sheet drawn OVER the bar: a full-height fixed overlay stacked
+   * above it. Its text is on top of the bar, not under it. This was only
+   * passing by accident before: the sheet happened to sit inside a list card
+   * with `overflow: hidden`, which the scroller check above mistook for a
+   * clip. Studio's phone list has no card (29 Nov), and the stock sheet's
+   * Price row was reported as hidden behind the List bar it covers.
+   */
+  const zOf = (n) => Number.parseInt(getComputedStyle(n).zIndex, 10) || 0
+  const barZ = Math.max(...bars.map((b) => zOf(b.node)))
+  const inSheetAboveBar = (node) => {
+    for (let n = node.parentElement; n && n !== document.body; n = n.parentElement) {
+      if (getComputedStyle(n).position !== 'fixed') continue
+      if (n.getBoundingClientRect().height > window.innerHeight * 0.5 && zOf(n) > barZ) return true
+    }
+    return false
+  }
+
   const trapped = []
   for (const node of document.querySelectorAll('p, span, h1, h2, h3, td, th, li, label, button, a, div')) {
     if (node.children.length > 0) continue
     const text = (node.textContent || '').trim()
     if (!text) continue
     if (inBar(node)) continue
+    if (inSheetAboveBar(node)) continue
     if (getComputedStyle(node).visibility === 'hidden') continue
     const r = node.getBoundingClientRect()
     if (r.height === 0 || r.width === 0) continue
@@ -487,6 +518,9 @@ for (const { theme, skin } of PASSES) {
         ([tok, mode, look]) => {
           localStorage.setItem('tikshop.session', tok)
           localStorage.setItem('tikshop.shop', 'HZ')
+          // The listing this phone streams on, so the live sales pill shows
+          // its LIVE rather than only the other rooms.
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
           localStorage.setItem('tikshop.theme', mode)
           localStorage.setItem('tikshop.skin', look)
         },
@@ -514,7 +548,7 @@ for (const { theme, skin } of PASSES) {
       // day-mode run screenshotted in dark because the sweep pressed the
       // theme buttons. A shot of the screen as it loads is the reviewable one.
       const look = skin === 'studio' ? 'studio-' : ''
-      if (SHOTS) await page.screenshot({ path: `${OUT}/${look}${theme}-${device.name.replace(/\s+/g, '-')}-${screen.id}.png` })
+      if (SHOTS) await page.screenshot({ path: `${OUT}/${look}${theme}-${device.name.replace(/\s+/g, '-')}-${screen.id}.png`, fullPage: process.env.SHOTS_FULL === '1' })
 
       const label = `${look}${theme}/${device.name}/${screen.id}`
       const report = await page.evaluate(INSPECT)
@@ -676,7 +710,10 @@ for (const { theme, skin } of PASSES) {
  * number of variation rows. Studio may only restyle, never drop.
  */
 const REQUIRED = [
-  ['button', /^camera$/i, 'Camera'],
+  // Studio's Camera reads Retake once a photo is taken (29 Nov): the same
+  // button, named for what it does then. Accepted in Studio only, so Classic
+  // is still held to its own label.
+  ['button', /^camera$/i, 'Camera', /^retake$/i],
   ['button', /^voice$/i, 'Voice'],
   ['button', /^photos$/i, 'Photos'],
   ['button', /ai name/i, 'AI name'],
@@ -718,9 +755,14 @@ for (const look of ['classic', 'studio']) {
   await context.close()
 }
 let missingFields = 0
-for (const [kind, re, what] of REQUIRED) {
+for (const [kind, re, what, studioAlt] of REQUIRED) {
   for (const look of ['classic', 'studio']) {
-    const found = fieldsBy[look][kind].some((n) => re.test(n) || (what === 'List button' && /to list [a-z]+\d+$/i.test(n)))
+    const found = fieldsBy[look][kind].some(
+      (n) =>
+        re.test(n) ||
+        (what === 'List button' && /to list [a-z]+\d+$/i.test(n)) ||
+        (look === 'studio' && studioAlt !== undefined && studioAlt.test(n)),
+    )
     if (!found) {
       failures++
       missingFields++

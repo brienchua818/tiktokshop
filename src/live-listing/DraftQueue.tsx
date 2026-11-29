@@ -80,7 +80,8 @@ export default function DraftQueue({
 }) {
   // Studio: on an iPad the list runs the full height beside the form instead
   // of a 320 px box with the bottom of the screen empty (review, 29 Nov).
-  const studioTall = useSkin() === 'studio' ? ' md:max-h-[calc(100dvh-12rem)]' : ''
+  const studio = useSkin() === 'studio'
+  const studioTall = studio ? ' md:max-h-[calc(100dvh-12rem)]' : ''
   const online = useOnlineStatus()
   // Shown from the data, not from a flag a re-render can strand: a row is
   // uploading exactly when the sender has marked it so.
@@ -368,7 +369,8 @@ export default function DraftQueue({
    * somebody made, and the record of it is worth being able to find.
    */
   const { active, removed } = useMemo(() => splitRows(rows, live), [rows, live])
-  const [tab, setTab] = useState<'active' | 'removed'>('active')
+  // 'soldout' is Studio's third tab; Classic never sets it.
+  const [tab, setTab] = useState<'active' | 'soldout' | 'removed'>('active')
 
   /**
    * The removed list, fetched when its tab is opened and not before.
@@ -448,7 +450,22 @@ export default function DraftQueue({
     if (removedCount === 0 && tab === 'removed') setTab('active')
   }, [removedCount, tab])
 
-  const shown = tab === 'removed' ? [] : active
+  /**
+   * Studio's Sold out tab: a filter of the variations still on the listing,
+   * not a separate place (design canvas, 29 Nov). A sold-out variation stays
+   * under On listing too, marked Sold out, because restocking it is the thing
+   * most often wanted next and it should not vanish from the main list.
+   */
+  const soldOutRows = useMemo(
+    () =>
+      active.filter((row) => {
+        const v = row.kind === 'draft' ? liveFor(live, row.draft.identifier, row.draft.idempotency_key) : row.live
+        return v ? soldOut(v) : false
+      }),
+    [active, live],
+  )
+
+  const shown = tab === 'removed' ? [] : tab === 'soldout' ? soldOutRows : active
 
   /** When TikTok was last asked, in Singapore time. Empty until it has been. */
   const checkedAt = live
@@ -551,6 +568,16 @@ export default function DraftQueue({
         meta={v ? variantMeta(v) : ''}
         chips={v ? <MetaChips v={v} /> : null}
         badge={<StatusBadge draft={draft} live={v} />}
+        // Studio's second line: what state it is in, then its cost. The
+        // backend's word once it has one; until then, this phone's.
+        status={
+          <StatusLine
+            state={draft.status === 'pushed' && v ? <StateWord v={v} /> : <StatusBadge draft={draft} live={v} />}
+            cost={v ? costText(v) : draft.cost ? costLabel(draft.cost, draft.cost_currency) : null}
+            who={v?.created_by ?? ''}
+          />
+        }
+        stockChip={v ? <StockChip v={v} /> : null}
         {...(canAdjust && v ? { onOpen: () => setAdjusting(v) } : {})}
         {...(remove ? { onDelete: remove.fn, deleteLabel: remove.label } : {})}
       >
@@ -562,7 +589,7 @@ export default function DraftQueue({
         {stuckHere && (
           <button
             onClick={() => void retryDraft(draft.draft_id).then(onChanged)}
-            className="mt-1 text-[11px] px-2.5 min-h-8 inline-flex items-center gap-1 rounded-lg bg-accent hover:bg-accent-hover text-white"
+            className={`mt-1 ${studio ? 'text-xs px-3 min-h-11' : 'text-[11px] px-2.5 min-h-8'} inline-flex items-center gap-1 rounded-lg bg-accent hover:bg-accent-hover text-white`}
           >
             <Icon name="refresh" size={14} />
             Retry {draft.identifier}
@@ -573,7 +600,13 @@ export default function DraftQueue({
   }
 
   return (
-    <div className="bg-raised border border-line2 rounded-xl overflow-hidden">
+    <div
+      className={
+        studio
+          ? 'md:bg-raised md:border md:border-line2 md:rounded-[28px] md:overflow-hidden'
+          : 'bg-raised border border-line2 rounded-xl overflow-hidden'
+      }
+    >
       {/*
         A 44 px header, not a card lid.
 
@@ -584,85 +617,159 @@ export default function DraftQueue({
         thumb reaches, and it says when it last looked rather than only whether
         it is looking now.
       */}
-      <div className="flex items-center gap-2 h-11 pl-3 pr-1 border-b border-line2">
-        {removedCount === 0 ? (
-          <>
-            <span className="text-xs font-semibold tracking-wide text-muted uppercase whitespace-nowrap">
-              On this listing
-            </span>
-            <span className="text-xs text-faint">{active.length}</span>
-          </>
-        ) : (
-          /* Two tabs, and only once there is a second one to show. During a
-             clean stream the header reads exactly as before.
-
-             `min-w-0` on the group and `shrink` on the buttons is not
-             decoration: without it the two tabs, the freshness note and the
-             refresh button together exceed 375px, and flex lets the text boxes
-             collapse below their content so the words draw on top of each
-             other. Truncating is the honest failure. */
-          <div className="flex items-center gap-0.5 min-w-0">
-            <QueueTab
-              label="On listing"
-              count={active.length}
-              on={tab === 'active'}
-              onClick={() => setTab('active')}
-            />
-            <QueueTab
-              label="Removed"
-              count={removedCount}
-              on={tab === 'removed'}
-              onClick={() => setTab('removed')}
-            />
-          </div>
-        )}
-        <span className="flex-1 min-w-1" />
-        {working ? (
-          <span className="text-xs text-info whitespace-nowrap">Uploading…</span>
-        ) : !online ? (
-          <span className="text-xs text-warn whitespace-nowrap">Waiting for signal</span>
-        ) : stale ? (
-          // A check that gave up. The last good time stays on screen, because
-          // stale figures with a timestamp beat no figures at all.
-          <span className="text-xs text-warn whitespace-nowrap">
-            no reply · showing {checkedAt}
+      {studio ? (
+        /* Studio: the label alone on the left, as in the design canvas; the
+           tabs move below the totals as a segmented control, where three of
+           them fit at full size. */
+        <div className="flex items-center gap-2 h-11 pl-1 md:pl-4 md:pr-1">
+          <span className="font-mono text-xs tracking-[0.12em] text-muted uppercase whitespace-nowrap">
+            On this listing
           </span>
-        ) : (
-          readAt > 0 && (
-            <CheckedAge
-              at={readAt}
-              warnAfterMs={2 * pollMs}
-              short={removedCount !== 0}
-              title={`TikTok last checked at ${checkedAt}`}
-            />
-          )
-        )}
-        {listingId && (
-          <button
-            // Off only while this tap's own read is out. It was off for any
-            // read, so a tap during a slow background read did nothing for
-            // up to forty seconds; the newest answer wins either way.
-            onClick={() => {
-              setTapped(true)
-              void refresh().finally(() => {
-                if (alive.current) setTapped(false)
-              })
-            }}
-            disabled={tapped}
-            className={`min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg disabled:opacity-50 ${
-              stale ? 'text-warn' : 'text-fg2'
-            }`}
-            aria-label="Check TikTok for this listing"
-            title="Check TikTok for this listing"
-          >
-            <Icon name="refresh" size={20} className={checking ? 'animate-spin' : ''} />
-          </button>
-        )}
-      </div>
+          <span className="flex-1 min-w-1" />
+          {working ? (
+            <span className="text-xs text-info whitespace-nowrap">Uploading…</span>
+          ) : !online ? (
+            <span className="text-xs text-warn whitespace-nowrap">Waiting for signal</span>
+          ) : stale ? (
+            // A check that gave up. The last good time stays on screen, because
+            // stale figures with a timestamp beat no figures at all.
+            <span className="text-xs text-warn whitespace-nowrap">
+              no reply · showing {checkedAt}
+            </span>
+          ) : (
+            readAt > 0 && (
+              <CheckedAge
+                at={readAt}
+                warnAfterMs={2 * pollMs}
+                short={false}
+                word="updated"
+                title={`TikTok last checked at ${checkedAt}`}
+              />
+            )
+          )}
+          {listingId && (
+            <button
+              // Off only while this tap's own read is out. It was off for any
+              // read, so a tap during a slow background read did nothing for
+              // up to forty seconds; the newest answer wins either way.
+              onClick={() => {
+                setTapped(true)
+                void refresh().finally(() => {
+                  if (alive.current) setTapped(false)
+                })
+              }}
+              disabled={tapped}
+              className={`min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg disabled:opacity-50 ${
+                stale ? 'text-warn' : 'text-fg2'
+              }`}
+              aria-label="Check TikTok for this listing"
+              title="Check TikTok for this listing"
+            >
+              <Icon name="refresh" size={20} className={checking ? 'animate-spin' : ''} />
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 h-11 pl-3 pr-1 border-b border-line2">
+          {removedCount === 0 ? (
+            <>
+              <span className="text-xs font-semibold tracking-wide text-muted uppercase whitespace-nowrap">
+                On this listing
+              </span>
+              <span className="text-xs text-faint">{active.length}</span>
+            </>
+          ) : (
+            /* Two tabs, and only once there is a second one to show. During a
+               clean stream the header reads exactly as before.
 
-      {tab === 'active' && live && <ListingTotals variants={live.variants} removed={live.removed_totals} />}
+               `min-w-0` on the group and `shrink` on the buttons is not
+               decoration: without it the two tabs, the freshness note and the
+               refresh button together exceed 375px, and flex lets the text boxes
+               collapse below their content so the words draw on top of each
+               other. Truncating is the honest failure. */
+            <div className="flex items-center gap-0.5 min-w-0">
+              <QueueTab
+                label="On listing"
+                count={active.length}
+                on={tab === 'active'}
+                onClick={() => setTab('active')}
+              />
+              <QueueTab
+                label="Removed"
+                count={removedCount}
+                on={tab === 'removed'}
+                onClick={() => setTab('removed')}
+              />
+            </div>
+          )}
+          <span className="flex-1 min-w-1" />
+          {working ? (
+            <span className="text-xs text-info whitespace-nowrap">Uploading…</span>
+          ) : !online ? (
+            <span className="text-xs text-warn whitespace-nowrap">Waiting for signal</span>
+          ) : stale ? (
+            // A check that gave up. The last good time stays on screen, because
+            // stale figures with a timestamp beat no figures at all.
+            <span className="text-xs text-warn whitespace-nowrap">
+              no reply · showing {checkedAt}
+            </span>
+          ) : (
+            readAt > 0 && (
+              <CheckedAge
+                at={readAt}
+                warnAfterMs={2 * pollMs}
+                short={removedCount !== 0}
+                title={`TikTok last checked at ${checkedAt}`}
+              />
+            )
+          )}
+          {listingId && (
+            <button
+              // Off only while this tap's own read is out. It was off for any
+              // read, so a tap during a slow background read did nothing for
+              // up to forty seconds; the newest answer wins either way.
+              onClick={() => {
+                setTapped(true)
+                void refresh().finally(() => {
+                  if (alive.current) setTapped(false)
+                })
+              }}
+              disabled={tapped}
+              className={`min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg disabled:opacity-50 ${
+                stale ? 'text-warn' : 'text-fg2'
+              }`}
+              aria-label="Check TikTok for this listing"
+              title="Check TikTok for this listing"
+            >
+              <Icon name="refresh" size={20} className={checking ? 'animate-spin' : ''} />
+            </button>
+          )}
+        </div>
+      )}
 
-      <div className="p-3 space-y-2.5">
+      {(studio ? tab !== 'removed' : tab === 'active') && live && (
+        <ListingTotals variants={live.variants} removed={live.removed_totals} />
+      )}
+
+      {studio && (
+        <div className="pt-1 md:px-3 space-y-2">
+          {/* On listing / Sold out / Removed. Pressed state rather than ARIA
+              tabs, as the Classic tabs: each is a filter of one list. Removed
+              only appears once something has been, as in Classic. */}
+          <div role="group" aria-label="Variations" className="flex gap-1.5 p-1 rounded-[16px] bg-raised md:bg-sunken border border-line2">
+            <SegmentTab label="On listing" count={active.length} on={tab === 'active'} onClick={() => setTab('active')} />
+            <SegmentTab label="Sold out" count={soldOutRows.length} on={tab === 'soldout'} onClick={() => setTab('soldout')} />
+            {removedCount > 0 && (
+              <SegmentTab label="Removed" count={removedCount} on={tab === 'removed'} onClick={() => setTab('removed')} />
+            )}
+          </div>
+          <p className="text-xs text-faint px-1">
+            Sold-out variations stay here too, marked Sold out. The Sold out tab is a shortcut to just those.
+          </p>
+        </div>
+      )}
+
+      <div className={studio ? 'pt-3 space-y-2.5 md:p-3' : 'p-3 space-y-2.5'}>
 
       <BurstProgress drafts={drafts} />
 
@@ -730,7 +837,7 @@ export default function DraftQueue({
       )}
 
       {tab === 'removed' && (
-        <ul className={`space-y-1 max-h-80 overflow-y-auto${studioTall}`}>
+        <ul className={studio ? 'space-y-2 md:max-h-[calc(100dvh-26rem)] md:overflow-y-auto' : `space-y-1 max-h-80 overflow-y-auto${studioTall}`}>
           {removedBusy && <li className="text-xs text-faint py-4 text-center">Loading…</li>}
           {removedError && <li className="text-xs text-bad py-4 text-center">{removedError}</li>}
           {(removedRows ?? []).map((v) => (
@@ -757,7 +864,14 @@ export default function DraftQueue({
         </ul>
       )}
 
-      <ul className={`space-y-1 max-h-80 overflow-y-auto${studioTall}${tab === 'removed' ? ' hidden' : ''}`}>
+      {/* Studio: no inner scroller on a phone, where the page already
+          scrolls and a box inside it made two scrolls fight; on an iPad the
+          list scrolls beside the form. */}
+      <ul
+        className={`${
+          studio ? 'space-y-2 md:max-h-[calc(100dvh-26rem)] md:overflow-y-auto' : `space-y-1 max-h-80 overflow-y-auto${studioTall}`
+        }${tab === 'removed' ? ' hidden' : ''}`}
+      >
         {shown.map((row) =>
           row.kind === 'draft' ? (
             renderDraft(row.draft)
@@ -774,6 +888,14 @@ export default function DraftQueue({
       {tab === 'active' && active.length === 0 && removed.length > 0 && (
         <p className="text-xs text-faint py-4 text-center">
           Every variation on this listing has been removed.
+        </p>
+      )}
+      {tab === 'soldout' && soldOutRows.length === 0 && (
+        <p className="text-xs text-faint py-4 text-center">Nothing on this listing is sold out.</p>
+      )}
+      {studio && tab !== 'removed' && shown.length > 0 && (
+        <p className="text-xs text-faint text-center pt-1 pb-1">
+          Tap a variation for stock, price and cost · newest first
         </p>
       )}
       </div>
@@ -924,6 +1046,7 @@ function QueueTab({
 
 function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }) {
   const [url, setUrl] = useState<string | null>(null)
+  const studio = useSkin() === 'studio'
 
   useEffect(() => {
     let revoke: string | null = null
@@ -949,7 +1072,7 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
   // row survives in the queue but its photo does not: without it a SKU this
   // phone listed itself would show an empty square.
   const src = url || fallback
-  if (!src) return <div className="w-12 h-12 rounded-lg bg-chip shrink-0" />
+  if (!src) return <div className={studio ? STUDIO_PHOTO + ' bg-chip' : 'w-12 h-12 rounded-lg bg-chip shrink-0'} />
   // Decoded off the main thread and only once scrolled near: a Bulk Add puts
   // sixty full photos in this list at once, and decoding them all up front
   // stalls the screen the operator is typing into.
@@ -959,7 +1082,7 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
       alt=""
       decoding="async"
       loading="lazy"
-      className="w-12 h-12 rounded-lg object-cover shrink-0"
+      className={studio ? `${STUDIO_PHOTO} object-cover` : 'w-12 h-12 rounded-lg object-cover shrink-0'}
     />
   )
 }
@@ -1095,12 +1218,15 @@ function CheckedAge({
   warnAfterMs,
   short,
   title,
+  word = 'checked',
 }: {
   at: number
   warnAfterMs: number
   /** Without "checked", for when the two tabs share the strip. */
   short: boolean
   title: string
+  /** The word before the age: Studio says "updated 20 s ago", as in its design. */
+  word?: string
 }) {
   const visible = usePageVisible()
   const [now, setNow] = useState(() => Date.now())
@@ -1118,7 +1244,7 @@ function CheckedAge({
       className={`text-xs whitespace-nowrap shrink-0 ${age > warnAfterMs ? 'text-warn' : 'text-faint'}`}
       title={title}
     >
-      {short ? ageText(age) : `checked ${ageText(age)}`}
+      {short ? ageText(age) : `${word} ${ageText(age)}`}
     </span>
   )
 }
@@ -1171,6 +1297,7 @@ function RemoteRow({
    */
   const canAdjust = v.on_tiktok && !v.removed && v.stock_available !== null && Boolean(v.tiktok_sku_id)
   const canRemove = v.on_tiktok && Boolean(v.tiktok_sku_id) && !v.removed
+  const studio = useSkin() === 'studio'
 
   return (
     <VariantRow
@@ -1178,9 +1305,17 @@ function RemoteRow({
       name={v.variant}
       photo={
         v.image_url ? (
-          <img src={v.image_url} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
+          <img
+            src={v.image_url}
+            alt=""
+            className={studio ? `${STUDIO_PHOTO} object-cover` : 'w-12 h-12 rounded-lg object-cover shrink-0'}
+          />
         ) : (
-          <div className="w-12 h-12 rounded-lg bg-chip shrink-0 flex items-center justify-center text-ghost text-[10px]">
+          <div
+            className={`${
+              studio ? STUDIO_PHOTO : 'w-12 h-12 rounded-lg shrink-0'
+            } bg-chip flex items-center justify-center text-ghost text-[10px]`}
+          >
             {v.external ? 'SC' : '—'}
           </div>
         )
@@ -1203,6 +1338,8 @@ function RemoteRow({
       meta={variantMeta(v)}
       chips={<MetaChips v={v} />}
       badge={<span className={`text-[12px] ${badge.cls}`}>{badge.text}</span>}
+      status={<StatusLine state={<StateWord v={v} />} cost={costText(v)} who={v.created_by} external={v.external} />}
+      stockChip={<StockChip v={v} />}
       {...(canAdjust ? { onOpen: () => onAdjust(v) } : {})}
       {...(canRemove
         ? { onDelete: () => onRemove(v), deleteLabel: `Remove ${v.identifier || v.variant} from TikTok` }
@@ -1211,7 +1348,7 @@ function RemoteRow({
       {onRestore && (
         <button
           onClick={onRestore}
-          className="mt-1 text-[11px] px-2.5 min-h-8 inline-flex items-center gap-1 rounded-lg bg-chip hover:bg-raised text-fg2"
+          className={`mt-1 ${studio ? 'text-xs px-3 min-h-11' : 'text-[11px] px-2.5 min-h-8'} inline-flex items-center gap-1 rounded-lg bg-chip hover:bg-raised text-fg2`}
         >
           <Icon name="refresh" size={14} />
           Put {v.identifier} back
@@ -1741,6 +1878,8 @@ function VariantRow({
   meta,
   chips,
   badge,
+  status,
+  stockChip,
   onOpen,
   onDelete,
   deleteLabel,
@@ -1757,6 +1896,10 @@ function VariantRow({
   /** The same, as coloured chips with the cost, shown instead in Studio. */
   chips?: ReactNode
   badge: ReactNode
+  /** Studio's second line: state, cost, who listed it. */
+  status?: ReactNode
+  /** Studio's first chip: what is left, coloured by how much. */
+  stockChip?: ReactNode
   /** Opens the stock sheet. Absent while there is no stock to change. */
   onOpen?: () => void
   onDelete?: () => void
@@ -1765,6 +1908,23 @@ function VariantRow({
   children?: ReactNode
 }) {
   const studio = useSkin() === 'studio'
+  if (studio) {
+    return (
+      <StudioRow
+        identifier={identifier}
+        name={name}
+        photo={photo}
+        price={price}
+        status={status}
+        stockChip={stockChip}
+        chips={chips}
+        {...(onOpen ? { onOpen } : {})}
+        {...(onDelete ? { onDelete, deleteLabel } : {})}
+      >
+        {children}
+      </StudioRow>
+    )
+  }
   /**
    * Read at arm's length, in a factory, holding a phone in one hand.
    *
@@ -1795,17 +1955,10 @@ function VariantRow({
             {nameWithoutIdentifier(name, identifier)}
           </span>
         </span>
-        {studio && chips ? (
-          <span className="flex flex-wrap items-center gap-1 text-[12px] mt-1">
-            <span className="text-[13px] mr-0.5">{stock}</span>
-            {chips}
-          </span>
-        ) : (
-          <span className="flex items-baseline gap-1.5 text-[13px] mt-0.5">
-            {stock}
-            {meta && <span className="text-[12px] text-ghost truncate">{meta}</span>}
-          </span>
-        )}
+        <span className="flex items-baseline gap-1.5 text-[13px] mt-0.5">
+          {stock}
+          {meta && <span className="text-[12px] text-ghost truncate">{meta}</span>}
+        </span>
       </span>
       <span className="shrink-0 flex flex-col items-end gap-0.5 pl-1.5">
         {price && <span className="text-[15px] text-fg2 tabular-nums">${price}</span>}
@@ -1841,6 +1994,189 @@ function VariantRow({
       {children && <div className="pb-2 -mt-1 pl-[3.375rem]">{children}</div>}
     </li>
   )
+}
+
+/** Studio's row photo: a square that fills the card's height (29 Nov). */
+const STUDIO_PHOTO = 'w-[72px] h-[72px] rounded-[14px] shrink-0'
+
+/**
+ * A variation as a card, Studio's row (design canvas, 29 Nov).
+ *
+ * Brien: "i like the bottom row part [the coloured chips]… the top row prefix
+ * and item name is too big… make the font smaller… the on listing photos seem
+ * a bit small, given that the top and bottom of the photo is empty space". So
+ * the photo grows to the card's full height, the name drops to 14 px and
+ * truncates, and three short lines carry the rest: what it is and costs, then
+ * its state and cost, then the chips.
+ *
+ * The same targets as Classic: the card opens the stock and price sheet, and
+ * the bin is its own button beside it, never nested.
+ */
+function StudioRow({
+  identifier,
+  name,
+  photo,
+  price,
+  status,
+  stockChip,
+  chips,
+  onOpen,
+  onDelete,
+  deleteLabel,
+  children,
+}: {
+  identifier: string
+  name: string
+  photo: ReactNode
+  price: string
+  status: ReactNode
+  stockChip: ReactNode
+  chips: ReactNode
+  onOpen?: () => void
+  onDelete?: () => void
+  deleteLabel?: string | undefined
+  children?: ReactNode
+}) {
+  const inner = (
+    <>
+      {photo}
+      <span className="min-w-0 flex-1 flex flex-col justify-center gap-1">
+        <span className="flex items-baseline gap-2 min-w-0">
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">
+            <span className="font-bold text-identifier">{identifier || '—'}</span>{' '}
+            {nameWithoutIdentifier(name, identifier)}
+          </span>
+          {price && <span className="shrink-0 text-sm font-semibold text-fg tabular-nums">${price}</span>}
+        </span>
+        <span className="block text-xs text-muted truncate">{status}</span>
+        {(stockChip || chips) && (
+          <span className="flex flex-wrap items-center gap-1.5 text-xs">
+            {stockChip}
+            {chips}
+          </span>
+        )}
+      </span>
+    </>
+  )
+  return (
+    <li>
+      <div className="flex items-stretch rounded-[20px] bg-raised md:bg-chip border border-hair">
+        {onOpen ? (
+          <button
+            onClick={onOpen}
+            className="flex-1 min-w-0 flex items-stretch gap-3 p-2.5 text-left rounded-[20px] active:bg-chip"
+            aria-label={`Stock and price for ${identifier || name}`}
+          >
+            {inner}
+          </button>
+        ) : (
+          <div className="flex-1 min-w-0 flex items-stretch gap-3 p-2.5">{inner}</div>
+        )}
+        {onDelete && (
+          <button
+            onClick={onDelete}
+            className="text-ghost hover:text-bad w-11 flex items-center justify-center shrink-0"
+            aria-label={deleteLabel}
+          >
+            <Icon name="trash" size={16} />
+          </button>
+        )}
+      </div>
+      {children && <div className="pt-1.5 pl-[5.25rem]">{children}</div>}
+    </li>
+  )
+}
+
+/** One of Studio's segmented tabs under the totals. */
+function SegmentTab({
+  label,
+  count,
+  on,
+  onClick,
+}: {
+  label: string
+  count: number
+  on: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={on}
+      className={`flex-1 min-w-0 min-h-11 px-1.5 rounded-[12px] text-[13px] inline-flex items-center justify-center gap-1 transition-colors ${
+        on ? 'bg-fg text-ink font-semibold' : 'text-muted hover:text-fg'
+      }`}
+    >
+      <span className="truncate">{label}</span>
+      <span className="shrink-0 tabular-nums">{count}</span>
+    </button>
+  )
+}
+
+/**
+ * The state word on Studio's second line. The backend's own state, as the
+ * Classic badge reads it; "In review" where Classic says Reviewing, as in the
+ * design.
+ */
+function StateWord({ v }: { v: LiveVariant }) {
+  const badge = variantBadge(v)
+  return <span className={badge.cls}>{v.state === 'reviewing' ? 'In review' : badge.text}</span>
+}
+
+/** A cost with its currency, as the row shows it: S$9.50, US$12.00. */
+function costLabel(cost: string, currency?: string | null): string {
+  return `${currency === 'USD' ? 'US$' : 'S$'}${cost}`
+}
+
+/**
+ * The cost for Studio's second line, or null when there is nothing to say.
+ *
+ * An amber "no cost" when the backend stores costs and none was typed, so a
+ * missing cost is caught on the stream rather than in the purchase order.
+ * Nothing for a variation added outside the app (it never had a cost box) or
+ * from an older backend that does not send one.
+ */
+function costText(v: LiveVariant): ReactNode {
+  if (v.external || v.cost === undefined) return null
+  return v.cost ? costLabel(v.cost, v.cost_currency) : <span className="text-warn">no cost</span>
+}
+
+/** State · cost · who listed it, one muted line that truncates. */
+function StatusLine({
+  state,
+  cost,
+  who,
+  external = false,
+}: {
+  state: ReactNode
+  cost: ReactNode
+  who: string
+  external?: boolean
+}) {
+  const by = external ? 'added outside this app' : who
+  return (
+    <>
+      {state}
+      {cost && <> · {cost}</>}
+      {by && <span className="text-ghost"> · {by}</span>}
+    </>
+  )
+}
+
+/**
+ * What is left, as Studio's first chip: green while there is stock, amber at
+ * the last one, red once sold out. Only for a variation with a figure to show
+ * — one still in review has no stock for sale, and its state already says so.
+ */
+function StockChip({ v }: { v: LiveVariant }) {
+  const n = v.stock_available
+  if (n === null || (v.state !== 'live' && !v.external)) return null
+  const chip = (text: string, cls: string) => (
+    <span className={`rounded-[8px] px-2 h-6 inline-flex items-center whitespace-nowrap ${cls}`}>{text}</span>
+  )
+  if (n === 0) return chip(soldOut(v) ? 'Sold out' : '0 left', 'bg-bad-tint text-bad')
+  const text = `${n} left${!v.external && showsOriginalTotal(v) ? ` of ${v.stock_total}` : ''}`
+  return chip(text, n === 1 ? 'bg-warn-tint text-warn' : 'bg-ok-tint text-ok')
 }
 
 /**
@@ -2032,8 +2368,40 @@ function ListingTotals({
   removed?: ListingState['removed_totals']
 }) {
   const totals = listingTotals(variants, removed)
+  const studio = useSkin() === 'studio'
   if (!totals) return null
   const { sold, left, cancelled, unpaid, out, sales, count } = totals
+  if (studio) {
+    // Big numbers, read from across a table mid-stream (design canvas, 29 Nov).
+    const big = (label: string, value: number, cls = 'text-fg') => (
+      <div className="bg-raised md:bg-chip border border-line2 rounded-[18px] px-2.5 py-3 min-w-0">
+        <p className="text-[11px] text-muted truncate">{label}</p>
+        <p className={`mt-1 text-[22px] min-[400px]:text-[26px] font-bold tracking-tight tabular-nums leading-none ${cls}`}>
+          {value}
+        </p>
+      </div>
+    )
+    return (
+      <div className="pt-1 pb-2 md:px-3 space-y-2" aria-label="Listing totals">
+        <div className="grid grid-cols-4 gap-2">
+          {big('Sold', sold)}
+          {big('Left', left)}
+          {big('Cancelled', cancelled, cancelled > 0 ? 'text-(--studio-pink)' : 'text-fg')}
+          {big('Unpaid', unpaid, unpaid > 0 ? 'text-warn' : 'text-fg')}
+        </div>
+        <p className="text-xs text-muted px-1">
+          {sales !== null && (
+            <span className="text-fg2">
+              ${sales.toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} net sales ·{' '}
+            </span>
+          )}
+          {count} variation{count === 1 ? '' : 's'}
+          {out > 0 && ` · ${out} sold out`}
+          {totals.includesRemoved && ' · incl. removed'}
+        </p>
+      </div>
+    )
+  }
   const tile = (label: string, value: number, cls = 'text-fg') => (
     <div className="bg-sunken border border-line2 rounded-lg px-2.5 py-1.5 min-w-0">
       <p className="text-[11px] text-muted truncate">{label}</p>
@@ -2059,30 +2427,26 @@ function ListingTotals({
 }
 
 /**
- * Studio's version of the meta line: each figure its own chip, so sold,
- * cancelled and unpaid can be read at a glance, plus the cost (or an amber
- * "no cost") once the backend sends it. Same figures as `variantMeta`.
+ * Studio's chip row, after the stock chip: each figure its own chip, so sold,
+ * cancelled and unpaid read at a glance (Brien, 29 Nov: "i like the bottom row
+ * part"). Same figures as `variantMeta`; the cost and who listed it moved up
+ * to the status line. Sold shows at 0 too, as in the design: "0 sold" is an
+ * answer, where a missing chip reads as not knowing.
  */
 function MetaChips({ v }: { v: LiveVariant }) {
   const chip = (text: string, cls: string) => (
-    <span key={text} className={`rounded-md px-1.5 py-0.5 leading-tight ${cls}`}>{text}</span>
+    <span key={text} className={`rounded-[8px] px-2 h-6 inline-flex items-center whitespace-nowrap ${cls}`}>{text}</span>
   )
   const out: ReactNode[] = []
-  if (v.sold !== null && v.sold > 0) out.push(chip(`${v.sold} sold`, 'bg-chip2 text-fg2'))
-  if (v.refunded !== null && v.refunded > 0) out.push(chip(`${v.refunded} refunded`, 'bg-chip text-muted'))
-  if (v.at_risk !== null && v.at_risk > 0) out.push(chip(`${v.at_risk} returning`, 'bg-chip text-muted'))
-  if (v.held !== null && v.held > 0) out.push(chip(`${v.held} unconfirmed`, 'bg-warn-tint text-warn'))
-  if (v.unpaid != null && v.unpaid > 0) out.push(chip(`${v.unpaid} awaiting payment`, 'bg-warn-tint text-warn'))
-  if (v.cancelled !== null && v.cancelled > 0) out.push(chip(`${v.cancelled} cancelled`, 'bg-bad-tint text-bad'))
-  if (!v.external && v.cost !== undefined) {
-    out.push(
-      v.cost
-        ? chip(`${v.cost_currency === 'USD' ? 'US$' : 'S$'}${v.cost} cost`, 'bg-chip text-muted')
-        : chip('no cost', 'bg-warn-tint text-warn'),
-    )
+  if (v.sold !== null) out.push(chip(`${v.sold} sold`, 'bg-chip2 text-fg2'))
+  if (v.cancelled !== null && v.cancelled > 0) {
+    out.push(chip(`${v.cancelled} cancelled`, 'bg-(--studio-pink-tint) text-(--studio-pink)'))
   }
-  if (v.external) out.push(<span key="ext" className="text-ghost">added outside this app</span>)
-  else if (v.created_by) out.push(<span key="by" className="text-ghost truncate">{v.created_by}</span>)
+  // An order nobody has paid for yet is not a cancellation; amber, not pink.
+  if (v.unpaid != null && v.unpaid > 0) out.push(chip(`${v.unpaid} unpaid`, 'bg-warn-tint text-warn'))
+  if (v.refunded !== null && v.refunded > 0) out.push(chip(`${v.refunded} refunded`, 'bg-chip text-muted'))
+  if (v.held !== null && v.held > 0) out.push(chip(`${v.held} unconfirmed`, 'bg-warn-tint text-warn'))
+  if (v.at_risk !== null && v.at_risk > 0) out.push(chip(`${v.at_risk} returning`, 'bg-chip text-muted'))
   return <>{out}</>
 }
 

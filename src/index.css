@@ -382,3 +382,49 @@ button {
 :root[data-skin='studio'] .rounded-2xl {
   border-radius: 1.5rem;
 }
+
+/* The listing screen on a landscape iPad: the form takes five parts and the
+   list seven, as in the design canvas (29 Nov). The form's photo is a square
+   the width of its column, so a wider form column would push the List button
+   below the fold; the list is what gains. Portrait keeps Classic's split,
+   where five parts of 834 px would squeeze the form. */
+@media (min-width: 1024px) and (min-height: 600px) {
+  :root[data-skin='studio'] .listing-columns {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  }
+}
+
+/* Cancelled, in pink rather than the alarm red, so a cancellation reads as a
+   figure to note and not as a fault (design canvas, 29 Nov). Deepened in
+   daylight to stay readable on white. */
+:root[data-skin='studio'] {
+  --studio-pink: #fda4af;
+  --studio-pink-tint: rgba(253, 164, 175, 0.12);
+}
+:root[data-skin='studio'][data-theme='day'] {
+  --studio-pink: #be123c;
+  --studio-pink-tint: rgba(190, 18, 60, 0.08);
+}
+
+/*
+ * Studio: the design's primary action is lime, not Classic's green (Brien,
+ * 29 Nov: "the colours … vs the proposed in artifact isnt aligned"). Export
+ * and the other solid green buttons take the accent, dark ink on it.
+ */
+:root[data-skin='studio'] .bg-ok-solid {
+  background-color: var(--c-accent);
+}
+:root[data-skin='studio'] .bg-ok-solid,
+:root[data-skin='studio'] .bg-ok-solid * {
+  color: #0b0b0c;
+}
+:root[data-skin='studio'][data-theme='day'] .bg-ok-solid,
+:root[data-skin='studio'][data-theme='day'] .bg-ok-solid * {
+  color: #ffffff;
+}
+/* The design's big figures: the dotted Doto face, falling back to Geist Mono. */
+:root[data-skin='studio'] .studio-pixel {
+  font-family: 'Doto', 'Geist Mono', ui-monospace, monospace;
+  font-weight: 900;
+  letter-spacing: 0;
+}

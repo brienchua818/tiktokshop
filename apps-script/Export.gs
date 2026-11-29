@@ -183,7 +183,7 @@ function driveResized_(fileId, px) {
   }
   var link = JSON.parse(meta.getContentText()).thumbnailLink;
   if (!link) return null;
-  var sized = link.replace(/=s\d+(-c)?$/, '=s' + px);
+  var sized = driveSizedLink_(link, px);
   var img = UrlFetchApp.fetch(sized, {
     headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true
   });
@@ -191,6 +191,17 @@ function driveResized_(fileId, px) {
     throw fail_('TS-EXP-15', 'Drive thumbnail fetch failed for ' + fileId + ': HTTP ' + img.getResponseCode());
   }
   return img.getBlob();
+}
+
+/**
+ * A Drive thumbnailLink asked for at `px` on its longest side. Drive issues it
+ * ending "=s220" (sometimes "=s220-c", cropped); the size is replaced, and the
+ * crop dropped, so the picture keeps its shape. Pure, and shared by the slow
+ * path (driveResized_) and the parallel one (prefetchPhotos_).
+ */
+function driveSizedLink_(link, px) {
+  var l = String(link || '');
+  return /=s\d+(-c)?$/.test(l) ? l.replace(/=s\d+(-c)?$/, '=s' + px) : l + '=s' + px;
 }
 
 /** How long to give Drive to produce a thumbnail for a file it has just received. */
@@ -280,17 +291,21 @@ function tiktokPhotoFile_(url, key) {
   return cache.createFile(blob);
 }
 
-/** identifier -> { photo, thumb } Drive links, from this listing's own SKU rows. */
+/**
+ * identifier -> { photo } Drive link, from this listing's own SKU rows.
+ *
+ * photo_thumb_url is deliberately not read (29 Nov). Each push used to save a
+ * 400 px "<id> - thumb" copy beside the photo; Brien wanted one file per
+ * product, and is deleting every existing thumb from Drive, so those links
+ * are about to die. A dead link tried first would cost every row a failed
+ * read before its real photo — so the column is kept on the tab but never
+ * consulted.
+ */
 function photoIndex_(listingId) {
   var idx = {};
   listSkus_(listingId).forEach(function (r) {
     if (!r.identifier) return;
-    if (r.photo_url || r.photo_thumb_url) {
-      idx[String(r.identifier)] = {
-        photo: String(r.photo_url || ''),
-        thumb: String(r.photo_thumb_url || '')
-      };
-    }
+    if (r.photo_url) idx[String(r.identifier)] = { photo: String(r.photo_url) };
   });
   return idx;
 }
@@ -299,18 +314,20 @@ function photoIndex_(listingId) {
  * Where a variation's picture can come from, best first. Pure, so the order
  * is tested rather than trusted.
  *
- *   thumb    the 400 px copy the phone made at push time — already the right
- *            size, one Drive read, no resizing at all
  *   photo    our full photo, resized by Drive
  *   tiktok   TikTok's image of the variation as sold, cached to Drive, resized
  *            by Drive
  *
  * Whichever file is reached first is also what the Slides renderer is handed
  * if Drive cannot resize any of them.
+ *
+ * There was a third, first of all: the 400 px "thumb" copy the phone made at
+ * push time. Gone on 29 Nov (one photo per product) — Drive's own resize of
+ * the photo replaces it, and an `ours.thumb` passed in is ignored, because
+ * every one of those files is being deleted.
  */
 function photoCandidates_(ours, v) {
   var out = [];
-  if (ours && ours.thumb) out.push({ source: 'thumb', fileId: driveFileId_(ours.thumb), direct: true });
   if (ours && ours.photo) out.push({ source: 'photo', fileId: driveFileId_(ours.photo) });
   if (v && v.sku_image) out.push({ source: 'tiktok', url: String(v.sku_image) });
   return out;
@@ -323,9 +340,9 @@ function photoCandidates_(ours, v) {
  * path is tried in turn and every failure is kept in `detail` with its code,
  * so the Log tab says exactly which resizer failed and why.
  *
- * Three resizers, in order: the phone's thumbnail (already small), Drive
- * (with retries for its thumbnail lag), Slides (on demand). The photo itself
- * is never inserted unless it measures within both Sheets limits.
+ * Two resizers, in order: Drive (with retries for its thumbnail lag), then
+ * Slides (on demand). The photo itself is never inserted unless it measures
+ * within both Sheets limits.
  */
 function variantPhoto_(v, photos) {
   var out = { blob: null, code: '', detail: '' };
@@ -352,7 +369,6 @@ function variantPhoto_(v, photos) {
     try {
       var file = c.fileId ? DriveApp.getFileById(c.fileId) : tiktokPhotoFile_(c.url, key);
       if (!firstFile) firstFile = file;
-      if (c.direct && accept(file.getBlob(), c.source)) break;
       var resized = driveResizedWithRetry_(file.getId(), PHOTO_FETCH_PX);
       if (resized) { if (accept(resized, c.source + ' via Drive')) break; }
       else problems.push(c.source + ': Drive produced no thumbnail in ' +
@@ -402,60 +418,128 @@ var PHOTO_BATCH = 20;
  * The quick photos for a listing's variations, fetched in parallel.
  *
  * The slow path — open the file, ask Drive for a thumbnail, wait out Drive's
- * thumbnail lag, fall back to Slides — ran once per variation, in sequence:
- * seconds each, and minutes on a big stream. Two of the three sources need
- * none of that when the image is already small enough for Sheets:
+ * thumbnail lag, fall back to Slides — runs once per variation, in sequence:
+ * seconds each, and minutes on a big stream. This does the same Drive resize
+ * for every variation at once, so the slow path is left only what this could
+ * not do.
  *
- *   thumb    the 400 px copy the phone made at push time, read straight
- *            from Drive
- *   tiktok   TikTok's own image of the variation, read straight from TikTok
+ * Until 29 Nov the fast path read the phone's 400 px "thumb" copy straight
+ * from Drive. Those copies are no longer made and the old ones are being
+ * deleted (one photo per product), so it now asks Drive to resize the FULL
+ * photo — the same thumbnailLink "=s400" driveResized_ uses — in rounds of
+ * UrlFetchApp.fetchAll:
  *
- * Those are fetched here, all at once. Whatever does not come back as an
- * image Sheets will take is left to the slow path in variantPhoto_, which is
- * unchanged. Returns key -> { blob, source, first } where `first` says the
- * blob came from the variation's best candidate.
+ *   1. Drive metadata (thumbnailLink) for every variation with our photo.
+ *   2. The resized images for every link that came back. A file Drive has
+ *      not made a thumbnail for yet (a photo pushed seconds ago) goes back to
+ *      1 after DRIVE_THUMB_WAIT_MS, up to DRIVE_THUMB_ATTEMPTS in all — the
+ *      slow path's retries, but waited out once for the whole listing.
+ *   3. TikTok's image, for variations with no photo of ours and for those
+ *      whose photo could not be had above.
+ *
+ * Timing, 60 variations: today's fast path sent 60 thumb reads + 60 TikTok
+ * reads = 120 requests in six batches of PHOTO_BATCH. This sends 60 metadata
+ * + 60 image requests (+ TikTok only for the misses) — the same six batches
+ * when every photo has a thumbnail, which any photo older than a few seconds
+ * does. A batch of 20 small reads in parallel takes about a second, so ~4-6 s
+ * for the listing, as before; only a listing pushed seconds before the
+ * export can add the retry wait, at most (ATTEMPTS-1) x WAIT = 6 s once.
+ *
+ * Whatever does not come back as an image Sheets will take is left to the
+ * slow path in variantPhoto_, which reports it with its code. Returns
+ * key -> { blob, source, first } where `first` says the blob came from the
+ * variation's best candidate.
  */
-function prefetchPhotos_(variations, photos) {
-  var jobs = [];
+function prefetchPhotos_(variations, photos, budget) {
+  var auth = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  var out = {};
+  var ours = [];       // { key, fileId, tiktok }  our photo first
+  var tiktokOnly = []; // { key, url }             no photo of ours
+  var seen = {};
   variations.forEach(function (v) {
     var key = photoKey_(v);
+    if (seen[key]) return;
+    seen[key] = true;
     var candidates = photoCandidates_(photos[String(v.seller_sku || '')], v);
-    candidates.forEach(function (c, i) {
-      if (c.source === 'thumb' && c.fileId) {
-        jobs.push({ key: key, source: 'thumb', first: i === 0, req: {
-          url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(c.fileId) +
-            '?alt=media&supportsAllDrives=true',
-          headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-          muteHttpExceptions: true
-        } });
-      } else if (c.source === 'tiktok' && c.url) {
-        jobs.push({ key: key, source: 'tiktok', first: i === 0, req: {
-          url: c.url, muteHttpExceptions: true, followRedirects: true
-        } });
-      }
+    var photo = null, tiktok = null;
+    candidates.forEach(function (c) {
+      if (c.source === 'photo' && c.fileId && !photo) photo = c;
+      if (c.source === 'tiktok' && c.url && !tiktok) tiktok = c;
     });
+    if (photo) ours.push({ key: key, fileId: photo.fileId, tiktok: tiktok ? tiktok.url : '' });
+    else if (tiktok) tiktokOnly.push({ key: key, url: tiktok.url });
   });
 
-  var out = {};
-  for (var at = 0; at < jobs.length; at += PHOTO_BATCH) {
-    var batch = jobs.slice(at, at + PHOTO_BATCH);
+  var keep = function (job, res, source, first) {
+    if (!res || res.getResponseCode() !== 200) return false;
+    var blob = res.getBlob();
+    if (!sheetsImageFit_(blob.getBytes()).ok) return false;
+    var have = out[job.key];
+    // The best candidate wins; otherwise the first usable one is kept.
+    if (!have || (first && !have.first)) out[job.key] = { blob: blob, source: source, first: first };
+    return true;
+  };
+
+  var missed = [];
+  var pending = ours;
+  for (var attempt = 1; attempt <= DRIVE_THUMB_ATTEMPTS && pending.length; attempt++) {
+    if (attempt > 1) {
+      // Past the photo budget the wait is not worth it; the slow path is
+      // skipped too then, and a lesser picture (TikTok's) beats none.
+      if (budget && Date.now() > budget.deadline) break;
+      Utilities.sleep(DRIVE_THUMB_WAIT_MS);
+    }
+    var metas = fetchAllBatched_(pending.map(function (j) {
+      return { url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(j.fileId) +
+        '?fields=thumbnailLink&supportsAllDrives=true', headers: auth, muteHttpExceptions: true };
+    }));
+    var linked = [];
+    var lagged = [];
+    pending.forEach(function (j, i) {
+      var res = metas[i];
+      if (!res || res.getResponseCode() !== 200) { missed.push(j); return; }
+      var link = '';
+      try { link = JSON.parse(res.getContentText()).thumbnailLink || ''; } catch (e) { link = ''; }
+      if (link) linked.push({ job: j, url: driveSizedLink_(link, PHOTO_FETCH_PX) });
+      else lagged.push(j);
+    });
+    var imgs = fetchAllBatched_(linked.map(function (x) {
+      return { url: x.url, headers: auth, muteHttpExceptions: true };
+    }));
+    linked.forEach(function (x, i) {
+      if (!keep(x.job, imgs[i], 'photo', true)) missed.push(x.job);
+    });
+    pending = lagged;
+  }
+  missed = missed.concat(pending);
+
+  var tiktokJobs = tiktokOnly.map(function (j) { return { key: j.key, url: j.url, first: true }; })
+    .concat(missed.filter(function (j) { return j.tiktok; })
+      .map(function (j) { return { key: j.key, url: j.tiktok, first: false }; }));
+  var answers = fetchAllBatched_(tiktokJobs.map(function (j) {
+    return { url: j.url, muteHttpExceptions: true, followRedirects: true };
+  }));
+  tiktokJobs.forEach(function (j, i) { keep(j, answers[i], 'tiktok', j.first); });
+  return out;
+}
+
+/**
+ * UrlFetchApp.fetchAll in batches of PHOTO_BATCH, answering in request order.
+ * A batch that fails outright (one unreachable host fails them all) answers
+ * null for each of its requests: the slow path still has every one of them,
+ * one at a time, so nothing is lost but time.
+ */
+function fetchAllBatched_(reqs) {
+  var out = [];
+  for (var at = 0; at < reqs.length; at += PHOTO_BATCH) {
+    var batch = reqs.slice(at, at + PHOTO_BATCH);
     var answers;
     try {
-      answers = UrlFetchApp.fetchAll(batch.map(function (j) { return j.req; }));
+      answers = UrlFetchApp.fetchAll(batch);
     } catch (e) {
-      // One unreachable host fails the whole batch. The slow path still has
-      // every one of these, one at a time, so nothing is lost but time.
-      continue;
+      answers = batch.map(function () { return null; });
     }
-    answers.forEach(function (res, i) {
-      var job = batch[i];
-      if (res.getResponseCode() !== 200) return;
-      var blob = res.getBlob();
-      if (!sheetsImageFit_(blob.getBytes()).ok) return;
-      var have = out[job.key];
-      // The best candidate wins; otherwise the first usable one is kept.
-      if (!have || (job.first && !have.first)) out[job.key] = { blob: blob, source: job.source, first: job.first };
-    });
+    for (var i = 0; i < batch.length; i++) out.push(answers[i] || null);
   }
   return out;
 }
@@ -550,14 +634,13 @@ function datedExportFolder_(date) {
  *
  * Finding it took three Drive round trips — open the Photos root, search for
  * today's folder by name, search for the shop's folder inside it — and a push
- * saves TWO files there (the photo and its thumbnail), so it searched for the
- * same folder twice. Roughly eight Drive calls a push, in a row, before TikTok
+ * saved TWO files there (the photo and its thumbnail, until 29 Nov), so it
+ * searched for the same folder twice. Roughly eight Drive calls a push, in a row, before TikTok
  * was contacted at all.
  *
  * "Painting Matters, 23 Sep" does not move, so its id is kept: for the rest of
  * this execution in memory, and across executions in the script cache for six
- * hours. A later push opens the folder by id — one call — and the thumbnail
- * that follows reuses it for none.
+ * hours. A later push opens the folder by id — one call.
  *
  * If the remembered folder has been permanently deleted, opening it fails and
  * it is looked up again, so a stale id costs one retry, never a lost photo. A
@@ -630,9 +713,9 @@ function savePhoto_(shopId, identifier, base64, mimeType, creatorName) {
  * record-keeping stopped two products going live mid-broadcast.
  *
  * That is the wrong way round. The archive is ours; the listing is the
- * business. The export already tries three sources for a variation's picture
- * (`photoCandidates_`: the phone's thumbnail, our Drive copy, then TikTok's),
- * so a missing Drive copy costs a fallback, not a photo.
+ * business. The export already tries more than one source for a variation's
+ * picture (`photoCandidates_`: our Drive copy, then TikTok's), so a missing
+ * Drive copy costs a fallback, not a photo.
  *
  * Retried first, because "Service error: Drive" is transient by nature and one
  * more attempt a second later usually lands. If it still fails, the push
@@ -965,13 +1048,15 @@ function itemHeader_(cols) {
  * was added (Brien, 29 Nov). A listed row wins over a removed one with the
  * same identifier, and the newest listed row over an older one.
  */
-function costIndex_(listingId) {
+function costIndex_(listingId, rows) {
   // Pick each identifier's row first, THEN read its cost: a newer listed row
   // with no cost must leave the cells blank, not let an older or removed
   // row's cost show through.
   var best = {};
   var rank = {};
-  listSkus_(listingId).forEach(function (r) {
+  // `rows`, when the caller already has the listing's SKU rows, saves a
+  // second listSkus_ (review, 29 Nov: the orders summary read them twice).
+  (rows || listSkus_(listingId)).forEach(function (r) {
     var id = String(r.identifier || '');
     if (!id) return;
     var score = (String(r.status) === 'pushed' ? 2e13 : 0) + (Date.parse(isoOf_(r.created_at)) || 0);
@@ -1193,7 +1278,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
       // measured against Sheets' limits first and can only ever degrade to a
       // link in its own cell — never fail the workbook.
       var photos = photoIndex_(l.listing_id);
-      var quick = Date.now() < budget.deadline ? prefetchPhotos_(detail.variations, photos) : {};
+      var quick = Date.now() < budget.deadline ? prefetchPhotos_(detail.variations, photos, budget) : {};
       detail.variations.forEach(function (v, i) {
         if (placePhoto_(s2, h0 + 1 + i, v, photos, shop.brand, quick, budget)) photosPlaced++;
         else photosMissing++;

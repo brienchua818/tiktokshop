@@ -353,7 +353,29 @@ export interface ListingTotals extends Partial<Tally> {
   unsold_units: number
   revenue: number
   latest_order_sgt: string
+  /**
+   * What the units sold in the window cost us, from the cost typed on each
+   * variation (29 Nov). Absent from an older backend, and for a listing with
+   * no cost typed on any variation. `currency` 'mixed' means costs in both
+   * SGD and USD: `amount` is then the SGD part ONLY — the two are never added.
+   * `units` = sold units in the window; `costed_units` = those with a cost.
+   */
+  cost_total?: { amount: number; currency: 'SGD' | 'USD' | 'mixed'; costed_units: number; units: number }
 }
+
+/**
+ * Sales in one LIVE room over the last few hours (29 Nov). `room_id` is
+ * TikTok's LIVE room the items were bought in; '' groups everything not
+ * bought in a LIVE. Figures are sold (kept) only; `cancelled` includes unpaid.
+ * Times are Singapore 'YYYY-MM-DD HH:mm'.
+ */
+export interface LiveRoom { room_id: string; sales: number; units: number; orders: number; cancelled: number; first_at: string; last_at: string; listings: { listing_id: string; units: number }[]; listers: string[] }
+/**
+ * Rooms newest first. `room_ids_seen` is false while TikTok sends no room ids
+ * (or none were synced yet) — then `listing`, the asked-for listing over the
+ * window whatever the room, is the figure to show.
+ */
+export interface LiveSales { rooms: LiveRoom[]; room_ids_seen: boolean; listing?: { listing_id: string; sales: number; units: number; orders: number; cancelled: number; first_at: string }; checked_at: string }
 
 export interface OrderSummary {
   from: string
@@ -859,6 +881,26 @@ export const api = {
   orderSummary: (shopId: string, w: DateWindow) =>
     call<OrderSummary>('orderSummary', { body: { shop_id: shopId, ...w }, timeoutMs: 60_000 }),
 
+  /**
+   * What each LIVE room has sold in the last `hours` (backend default 12, at
+   * most 24), and — with a listing — that listing over the same window.
+   *
+   * A backend pasted before 29 Nov does not know the action and answers with
+   * an unknown-action error; that throws here like any other refusal, so a
+   * caller decides what an old backend means rather than this guessing.
+   * Same whole-tab read as the summary, so the same deadline; the backend
+   * caches the answer briefly, so polling it mid-broadcast is cheap.
+   */
+  liveSales: (shopId: string, listingId?: string, hours?: number) =>
+    call<LiveSales>('liveSales', {
+      body: {
+        shop_id: shopId,
+        ...(listingId ? { listing_id: listingId } : {}),
+        ...(hours !== undefined ? { hours } : {}),
+      },
+      timeoutMs: 60_000,
+    }),
+
   /** The variations behind one listing's total, in the same window. */
   /** Same whole-tab read as the summary, so the same deadline. */
   listingOrders: (listingId: string, w: DateWindow) =>
@@ -1046,7 +1088,11 @@ export const api = {
     weight_kg: string
     photo_base64?: string
     photo_mime?: string
-    /** A 400 px JPEG of the same photo, for the purchase-order export. */
+    /**
+     * Retired 29 Nov (one photo per product): the phone no longer sends it and
+     * the backend no longer saves it. Kept optional so an older caller still
+     * type-checks; a backend that receives one ignores it.
+     */
     thumb_base64?: string
     tiktok_image_uri?: string
     idempotency_key: string

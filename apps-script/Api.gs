@@ -423,6 +423,16 @@ function route_(action, params, body, user) {
         params.to_date || body.to_date, params.to_time || body.to_time
       ));
 
+    // What each LIVE room has sold in the last few hours (29 Nov, for India:
+    // two phones, two streams, one shop). Read-only, for any signed-in user,
+    // and cached briefly inside liveSales_ — a phone polls it mid-broadcast.
+    case 'liveSales':
+      return json_(liveSales_(
+        params.shop_id || body.shop_id,
+        params.listing_id || body.listing_id || '',
+        params.hours || body.hours
+      ));
+
     // The variations behind one listing's total, in the same window.
     case 'listingOrders':
       return json_(listingOrders_(

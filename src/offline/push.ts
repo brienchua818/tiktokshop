@@ -9,7 +9,6 @@ import {
   setSessionToken,
 } from '../lib/script-api'
 import { toBase64 } from '../lib/bytes'
-import { toSquareJpeg } from '../capture/camera'
 import { landed } from '../live-listing/reconcile'
 import {
   afterAttempt,
@@ -44,16 +43,10 @@ import {
 export const LISTING_FULL_MARKER = '[listing-full]'
 
 /**
- * Side of the export thumbnail made at push time. 400 px is 160,000 pixels —
- * a sixth of Sheets' cap — and still three times the 128 px it is drawn at.
- */
-export const EXPORT_THUMB_PX = 400
-
-/**
  * How long a step on the phone itself may take before the push gives up on it.
  *
- * The network call has a deadline; reading the photo from IndexedDB, encoding
- * it and making the thumbnail did not. If one of those never settles — a
+ * The network call has a deadline; reading the photo from IndexedDB and
+ * encoding it did not. If one of those never settles — a
  * WebKit IndexedDB or image-decode stall after the app comes back from the
  * background — the push never finished and the queue waited on it for good.
  * Thirty seconds is far beyond a normal photo (well under a second) and short
@@ -143,23 +136,11 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
     if (!photo) throw new Error('The photo for this SKU is missing from this device.')
     const photoBase64 = await withDeadline(toBase64(photo), prepTiming.deadlineMs, 'Preparing the photo')
 
-    // The purchase-order export needs a small copy of this photo — Sheets caps
-    // an inserted image at 1,000,000 pixels and the full photo is 2.56M — and
-    // the phone is the only place in the system that can resize an image for
-    // free. Best effort: a SKU must never fail to list because a thumbnail
-    // could not be made.
-    let thumbBase64: string | undefined
-    try {
-      // Bounded as well as caught: a catch handles a failure, not a hang, and
-      // a thumbnail is never worth holding the queue for.
-      thumbBase64 = await withDeadline(
-        toSquareJpeg(photo, { target: EXPORT_THUMB_PX, quality: 0.8 }).then(toBase64),
-        prepTiming.deadlineMs,
-        'Making the export thumbnail',
-      )
-    } catch {
-      thumbBase64 = undefined
-    }
+    // No small copy any more (Brien, 29 Nov: "i only want to have 1, save
+    // space"). The phone made a 400 px JPEG for the purchase-order export and
+    // the backend filed it beside the photo — two files in Drive per SKU. The
+    // export now asks Drive for a resized copy of the one photo instead
+    // (prefetchPhotos_ in Export.gs), so only the photo is sent.
 
     // Stamped again at each long step — here, before the 120 s request, and
     // before the check of what landed — so no live step outlasts the 150 s
@@ -180,7 +161,6 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
       weight_kg: draft.weight_kg,
       photo_base64: photoBase64,
       photo_mime: photo.type || 'image/jpeg',
-      ...(thumbBase64 ? { thumb_base64: thumbBase64 } : {}),
       idempotency_key: draft.idempotency_key,
     })
 

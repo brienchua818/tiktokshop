@@ -299,6 +299,14 @@ function orderSummary_(shopId, fromDate, fromTime, toDate, toTime) {
 
   var out = summariseItems_(items, refunds);
 
+  // What the units sold cost us, per listing, from the cost typed on each
+  // variation (Brien, 29 Nov). One costIndex_ per listing in the window.
+  attachCostTotals_(out.listings, items, refunds, function (listingId) {
+    // One SKU read per listing, shared by both uses (review, 29 Nov).
+    var rows = listSkus_(listingId);
+    return { costs: costIndex_(listingId, rows), rows: rows };
+  });
+
   var unknown = Object.keys(out.totals.unknown_statuses);
   if (unknown.length) {
     warn_('TS-ORD-33', 'Order line statuses this app does not recognise in this window: ' +
@@ -409,6 +417,264 @@ function summariseItems_(items, refunds) {
     total_revenue: totals.sold_value,
     totals: totals
   };
+  return out;
+}
+
+/**
+ * The purchase cost of what each listing sold in the window — the Orders
+ * screen's per-listing cost (Brien, 29 Nov).
+ *
+ * The cost typed on each variation (costIndex_, the export's own source) times
+ * that variation's SOLD units in the window: sold by the one rule, addLine_,
+ * so it is the same "net sold" the export multiplies. Adds `cost_total` to
+ * each attributed listing that has any cost on record:
+ *
+ *   amount        the cost, in `currency`
+ *   currency      'SGD' or 'USD', or 'mixed' when the listing's costs are in
+ *                 both — then `amount` is the SGD part ONLY. USD and SGD are
+ *                 never added together (there is no rate on record), and the
+ *                 USD part is not dropped silently: `costed_units` still counts
+ *                 its units, so costed_units > what the SGD amount covers says
+ *                 there is more.
+ *   costed_units  sold units whose variation has a cost
+ *   units         sold units in the window
+ *
+ * A listing with no cost typed on any variation gets no cost_total at all.
+ *
+ * `costsFor(listingId)` answers { costs: costIndex_, rows: its SKU rows } and
+ * is called once per listing. The rows recover the identifier of a line synced
+ * with a blank seller_sku, by TikTok sku id then by the name — locally, with no
+ * TikTok read (resolveSellerSkus_ can make one, too slow for this screen).
+ * Mutates and returns `listings`.
+ */
+function attachCostTotals_(listings, items, refunds, costsFor) {
+  var byListing = {};
+  items.forEach(function (r) {
+    var id = String(r.listing_id || '');
+    if (!id) return;
+    (byListing[id] = byListing[id] || []).push(r);
+  });
+  (listings || []).forEach(function (l) {
+    var id = String(l.listing_id || '');
+    if (!id || l.unattributed) return;
+    var got = costsFor(id) || {};
+    var costs = got.costs || {};
+    if (!Object.keys(costs).length) return;
+    var bySkuId = {};
+    (got.rows || []).forEach(function (row) {
+      if (row.tiktok_sku_id && row.identifier) bySkuId[String(row.tiktok_sku_id)] = String(row.identifier);
+    });
+
+    var amounts = {};
+    var units = 0;
+    var costed = 0;
+    (byListing[id] || []).forEach(function (r) {
+      var t = emptyTally_();
+      addLine_(t, r, refunds);
+      if (!t.sold_units) return;
+      units += t.sold_units;
+      var sku = String(r.seller_sku || '') || bySkuId[String(r.sku_id || '')] ||
+        identifierFromVariation_(r.variation);
+      var c = costs[sku];
+      if (!c) return;
+      costed += t.sold_units;
+      var cur = c.currency === 'USD' ? 'USD' : 'SGD';
+      amounts[cur] = (amounts[cur] || 0) + c.cost * t.sold_units;
+    });
+
+    var have = Object.keys(amounts);
+    var currency;
+    if (have.length > 1) currency = 'mixed';
+    else if (have.length === 1) currency = have[0];
+    else {
+      // Nothing costed sold yet: name the currency the costs on record are in.
+      var typed = {};
+      Object.keys(costs).forEach(function (k) { typed[costs[k].currency === 'USD' ? 'USD' : 'SGD'] = 1; });
+      currency = Object.keys(typed).length > 1 ? 'mixed' : (Object.keys(typed)[0] || 'SGD');
+    }
+    l.cost_total = {
+      // 'mixed' carries the SGD part only — see above.
+      amount: round2_(currency === 'mixed' ? (amounts.SGD || 0) : (amounts[currency] || 0)),
+      currency: currency,
+      costed_units: costed,
+      units: units
+    };
+  });
+  return listings;
+}
+
+// ── live sales, by LIVE room ──────────────────────────────────────────
+
+/**
+ * Sales during a LIVE, told apart by the room they were bought in.
+ *
+ * Brien approved 29 Nov, for India (2-8 Dec): two phones stream at once, each
+ * on its own listing and account — ours, and Ashleah's with Ela beside her —
+ * and each wants "what has THIS live sold" without the other's sales in it.
+ * TikTok's line items carry `room_id` (added 22 Oct 2026 for SEA): the LIVE
+ * room the item was bought in, blank when it was not bought in a LIVE.
+ *
+ * Over the last `hours` (default 12, at most 24) of the shop's Order Items,
+ * grouped by room — blank is "not in a LIVE". Each room says what was sold in
+ * it by the same rule as everything else (addLine_, sold meaning only), when,
+ * on which listings, and who listed what sold, from the SKUs tab.
+ *
+ * `listing`, when a listing is named, is that listing over the window whatever
+ * the room: the fallback figure while room_id is still blank (rows synced
+ * before 29 Nov, or a shop TikTok has not rolled it out to — `room_ids_seen`
+ * says which).
+ *
+ * One read of Order Items (readAll_, memoised per request) and the small
+ * Returns tab for refunds; the SKU rows through listSkus_'s cache. The answer
+ * is cached for LIVE_SALES_CACHE_TTL_S, keyed on the orders version, so a sync
+ * that writes an order is seen at once and a phone polling it costs nothing.
+ */
+var LIVE_SALES_DEFAULT_HOURS = 12;
+var LIVE_SALES_MAX_HOURS = 24;
+/**
+ * As long as the phone's poll, so a poll mostly costs nothing; keyed on the
+ * orders version, so a sync that writes an order is still seen at once.
+ */
+var LIVE_SALES_CACHE_TTL_S = 60;
+
+function liveSalesHours_(hours) {
+  var n = Number(hours);
+  if (!isFinite(n) || n <= 0) return LIVE_SALES_DEFAULT_HOURS;
+  return Math.min(n, LIVE_SALES_MAX_HOURS);
+}
+
+function liveSales_(shopId, listingId, hours, nowMs) {
+  var shop = String(shopId || '');
+  if (!shop || !shopById_(shop)) throw fail_('TS-ORD-39', 'Live sales: unknown shop "' + shop + '".');
+  // No activity stamp here (review, 29 Nov): the pill sits on every tab, and
+  // stamping from it kept the shop on the one-minute TikTok sync all night
+  // with nobody streaming. The Listing and Orders screens still stamp.
+  var h = liveSalesHours_(hours);
+  var lid = String(listingId || '');
+  var key = 'live:v' + ordersVersion_() + ':' + shop + ':' + lid + ':' + h;
+  var cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    var hit = cache.get(key);
+    if (hit) return JSON.parse(hit);
+  } catch (e) {
+    warn_('TS-ORD-40', 'Live sales cache unavailable: ' + e, shop);
+  }
+
+  var now = nowMs || Date.now();
+  var fromEpoch = Math.floor(now / 1000) - Math.round(h * 3600);
+  // Undated lines are left out here, unlike the export: "the last 12 hours"
+  // cannot claim a sale it cannot place in time.
+  var items = readAll_(TAB_ORDER_ITEMS).filter(function (r) {
+    if (String(r.shop_id) !== shop) return false;
+    var t = Number(r.created_epoch || 0);
+    return t > 0 && t >= fromEpoch;
+  });
+  var refunds = items.length ? refundIndex_(readAll_(TAB_RETURNS).filter(function (r) {
+    return String(r.shop_id) === shop;
+  })) : {};
+
+  var out = liveSalesOf_(items, refunds, listSkus_, lid);
+  out.checked_at = new Date(now).toISOString();
+
+  try {
+    if (cache) cache.put(key, JSON.stringify(out), LIVE_SALES_CACHE_TTL_S);
+  } catch (e) {
+    warn_('TS-ORD-41', 'Could not cache live sales for ' + shop + ': ' + e, shop);
+  }
+  return out;
+}
+
+/**
+ * The grouping behind liveSales_. Pure apart from `skuRowsFor(listingId)`,
+ * which answers a listing's SKU rows (called at most once per listing), so it
+ * is tested without a Sheet.
+ */
+function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
+  var rooms = {};
+  var seen = false;
+  var lid = String(listingId || '');
+  var focus = lid ? { tally: emptyTally_(), orders: {}, first: 0 } : null;
+
+  // identifier / TikTok sku id -> names of who listed it, per listing.
+  var listers = {};
+  var listersOf = function (listing) {
+    if (listers[listing]) return listers[listing];
+    var idx = { bySku: {}, byId: {} };
+    (skuRowsFor(listing) || []).forEach(function (row) {
+      var name = String(row.created_by || '').trim();
+      if (!name) return;
+      if (row.identifier) (idx.bySku[String(row.identifier)] = idx.bySku[String(row.identifier)] || {})[name] = 1;
+      if (row.tiktok_sku_id) (idx.byId[String(row.tiktok_sku_id)] = idx.byId[String(row.tiktok_sku_id)] || {})[name] = 1;
+    });
+    listers[listing] = idx;
+    return idx;
+  };
+
+  items.forEach(function (r) {
+    var room = String(r.room_id || '').trim();
+    if (room) seen = true;
+    var g = rooms[room];
+    if (!g) {
+      g = rooms[room] = { tally: emptyTally_(), orders: {}, first: 0, last: 0, listings: {}, order: [], listers: {} };
+    }
+    var t = Number(r.created_epoch || 0);
+    if (t && (!g.first || t < g.first)) g.first = t;
+    if (t > g.last) g.last = t;
+
+    var before = g.tally.sold_units;
+    addLine_(g.tally, r, refunds);
+    var sold = g.tally.sold_units - before;
+    var listing = String(r.listing_id || '');
+    if (listing && g.listings[listing] === undefined) { g.listings[listing] = 0; g.order.push(listing); }
+    if (sold) {
+      g.orders[String(r.order_id)] = 1;
+      if (listing) {
+        g.listings[listing] += sold;
+        var idx = listersOf(listing);
+        var names = idx.bySku[String(r.seller_sku || '')] || idx.byId[String(r.sku_id || '')] || {};
+        Object.keys(names).forEach(function (n) { g.listers[n] = 1; });
+      }
+    }
+
+    if (focus && listing === lid) {
+      var fb = focus.tally.sold_units;
+      addLine_(focus.tally, r, refunds);
+      if (focus.tally.sold_units > fb) focus.orders[String(r.order_id)] = 1;
+      if (t && (!focus.first || t < focus.first)) focus.first = t;
+    }
+  });
+
+  var list = Object.keys(rooms).map(function (room) {
+    var g = rooms[room];
+    return {
+      room_id: room,
+      sales: round2_(g.tally.sold_value),
+      units: g.tally.sold_units,
+      orders: Object.keys(g.orders).length,
+      // Cancelled including never paid for, as the tally keeps it.
+      cancelled: g.tally.cancelled_units,
+      first_at: g.first ? sgtStampFromEpoch_(g.first) : '',
+      last_at: g.last ? sgtStampFromEpoch_(g.last) : '',
+      listings: g.order.map(function (l) { return { listing_id: l, units: g.listings[l] }; })
+        .sort(function (a, b) { return b.units - a.units; }),
+      listers: Object.keys(g.listers).sort(),
+      _last: g.last
+    };
+  }).sort(function (a, b) { return b._last - a._last; });
+  list.forEach(function (x) { delete x._last; });
+
+  var out = { rooms: list, room_ids_seen: seen };
+  if (focus) {
+    out.listing = {
+      listing_id: lid,
+      sales: round2_(focus.tally.sold_value),
+      units: focus.tally.sold_units,
+      orders: Object.keys(focus.orders).length,
+      cancelled: focus.tally.cancelled_units,
+      first_at: focus.first ? sgtStampFromEpoch_(focus.first) : ''
+    };
+  }
   return out;
 }
 
@@ -1800,7 +2066,12 @@ function writeOrders_(shopId, orders, actor) {
         created_at_sgt: created ? sgtStampFromEpoch_(created) : '',
         created_epoch: created,
         // What a refund is matched on. See HEADERS[TAB_ORDER_ITEMS].
-        line_item_id: String(li.id || '')
+        line_item_id: String(li.id || ''),
+        // The LIVE room it was bought in, blank when it was not bought in a
+        // LIVE. TikTok added it to SEA line items on 22 Oct 2026; stored from
+        // 29 Nov so live sales can be told apart by room (liveSales_). An
+        // older order re-synced picks it up; one never re-synced stays blank.
+        room_id: String(li.room_id || '')
       });
     });
   });

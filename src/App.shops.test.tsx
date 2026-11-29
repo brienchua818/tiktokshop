@@ -45,6 +45,9 @@ vi.mock('./auth/SignIn', () => ({ default: (p: { onSignedIn: (me: unknown) => vo
 let liveProps: { shop?: { shop_id: string } } | null = null
 vi.mock('./live-listing/LiveListing', () => ({ default: (p: { shop?: { shop_id: string } }) => { liveProps = p; return <div>LIVE</div> } }))
 vi.mock('./orders/Orders', () => ({ default: () => <div>ORDERS</div> }))
+// The live sales pill polls on its own; this file counts sign-in round trips.
+// Stood in for, so the header still says which shop it was given.
+vi.mock('./live-sales/LivePill', () => ({ default: (p: { shopId: string }) => <div data-testid="pill">PILL {p.shopId}</div> }))
 vi.mock('./more/More', () => ({ default: () => <div>MORE</div> }))
 vi.mock('./more/Users', () => ({ default: () => <div>USERS</div> }))
 vi.mock('./more/About', () => ({ default: () => <div>ABOUT</div> }))
@@ -75,6 +78,8 @@ describe('shops on a first sign-in', () => {
     expect(el.textContent).toContain('LIVE')
     expect(liveProps?.shop?.shop_id).toBe('HZ')
     expect(calls).toEqual(['whoami'])
+    // The pill sits in the header, for the shop on screen.
+    expect(el.querySelector('header [data-testid="pill"]')?.textContent).toBe('PILL HZ')
   })
 
   it('asks for them separately when an older backend did not send them', async () => {

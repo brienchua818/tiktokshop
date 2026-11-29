@@ -1959,8 +1959,7 @@ function pushSku_(body, user) {
 }
 
 /**
- * Archive the photo (and the phone's small copy) to Drive, AFTER TikTok has
- * taken the push.
+ * Archive the photo to Drive, AFTER TikTok has taken the push.
  *
  * It ran first, before anything went to TikTok, so every refused or failed
  * push still paid for two Drive saves — about a second each — while holding
@@ -1974,6 +1973,13 @@ function pushSku_(body, user) {
  * braces — once TikTok has the variation, nothing may stand between it and
  * its row. A refused push's row now has no photo_url; the phone still holds
  * the photo, and its retry archives it when it lands.
+ *
+ * One file per product (Brien, 29 Nov: "i only want to have 1, save space").
+ * It also saved the phone's 400 px copy as "<id> - thumb" for the export;
+ * the export now has Drive resize the photo itself (prefetchPhotos_), so the
+ * copy is no longer saved — and a `thumb_base64` from an older phone is
+ * ignored. photo_thumb_url stays on the row, written '', so the SKUs tab
+ * keeps its shape and old rows keep their (soon dead) links untouched.
  */
 function archivePhotos_(prefix, body, user) {
   body.photo_thumb_url = '';
@@ -1984,13 +1990,6 @@ function archivePhotos_(prefix, body, user) {
     // live. See savePhotoOptional_ — WX11 and WX12, 16 Sep.
     photoUrl = savePhotoOptional_(prefix, body.identifier, body.photo_base64,
                                   body.photo_mime || 'image/jpeg', user.name);
-    // The small copy for the purchase order, filed beside the photo. Made
-    // by the phone; the backend cannot resize. Carried on `body` so the row
-    // writer can record it without a new parameter on every function in
-    // between.
-    body.photo_thumb_url = body.thumb_base64
-      ? savePhotoOptional_(prefix, body.identifier + ' - thumb', body.thumb_base64, 'image/jpeg', user.name)
-      : '';
   } catch (e) {
     console.warn('Photo archive skipped for ' + body.identifier + ': ' + e);
   }

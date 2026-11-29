@@ -196,3 +196,13 @@ describe('Bulk Add in the listing sheet', () => {
     expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')
   })
 })
+
+describe('the LIVE pill link', () => {
+  it('remembers the listing this phone has open, for the header pill', async () => {
+    const { liveListingOf, rememberLiveListing } = await import('../live-sales/liveListing')
+    rememberLiveListing('HZ', 'OTHER')
+    await render()
+    expect(liveListingOf('HZ')).toBe('L1')
+    expect(localStorage.getItem('tikshop.liveListing.HZ')).toBe('L1')
+  })
+})

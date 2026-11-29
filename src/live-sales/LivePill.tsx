@@ -70,6 +70,14 @@ export default function LivePill({ shopId }: { shopId: string }) {
       const d = await api.liveSales(shopId, listingId || undefined)
       // An answer for another shop or listing, overtaken by a newer ask.
       if (!alive.current || n !== asked.current) return
+      // An answer without a rooms list (an older or broken backend, a proxy
+      // page) is treated as no answer. Reading `.rooms` off it crashed the
+      // whole app, header and all, since the pill is on every screen.
+      if (!d || !Array.isArray(d.rooms)) {
+        setUnsupported(true)
+        setData(null)
+        return
+      }
       lastGood.current = Date.now()
       setData(d)
       setUnsupported(false)

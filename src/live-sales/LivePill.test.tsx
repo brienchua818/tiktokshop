@@ -113,6 +113,16 @@ describe('LivePill', () => {
     expect(el.textContent).toBe('')
   })
 
+  it('hidden, and the app keeps working, when the answer has no rooms list', async () => {
+    // A backend without liveSales can answer {_status: 200}; reading .rooms
+    // off it crashed every screen (speed check, 29 Nov).
+    rememberLiveListing('HZ', 'MINE')
+    ctl.liveSales.mockResolvedValue({ _status: 200 } as never)
+    const el = await render()
+    expect(pill()).toBeNull()
+    expect(el.textContent).toBe('')
+  })
+
   it('hidden offline, and asks nothing', async () => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
     rememberLiveListing('HZ', 'MINE')

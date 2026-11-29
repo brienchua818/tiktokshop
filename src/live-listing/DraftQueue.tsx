@@ -951,7 +951,7 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
 function liveFor(live: ListingState | null, identifier: string, key?: string | null): LiveVariant | null {
   return (
     live?.variants.find(
-      (v) => v.identifier === identifier && (!key || !v.push_key || v.push_key === key),
+      (v) => v.identifier === identifier && (!key || v.push_key === undefined || v.push_key === key),
     ) ?? null
   )
 }

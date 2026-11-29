@@ -988,11 +988,17 @@ export const api = {
    * called it out and written it on the box is worse than a collision, because
    * nobody finds out.
    */
-  reserveIdentifier: (listingId: string, prefix: string, atLeast?: number) =>
-    call<{ identifier: string; prefix: string; seq: number }>('reserveIdentifier', {
+  reserveIdentifier: (listingId: string, prefix: string, atLeast?: number, count?: number) =>
+    call<{ identifier: string; prefix: string; seq: number; last?: number }>('reserveIdentifier', {
       // The number this phone would use on its own, so the backend's counter
-      // can never hand out one this phone has already used offline.
-      body: { listing_id: listingId, prefix, ...(atLeast ? { at_least: atLeast } : {}) },
+      // can never hand out one this phone has already used offline. `count`
+      // reserves a run of numbers together, for Bulk Add.
+      body: {
+        listing_id: listingId,
+        prefix,
+        ...(atLeast ? { at_least: atLeast } : {}),
+        ...(count && count > 1 ? { count } : {}),
+      },
       timeoutMs: 30_000,
     }),
 

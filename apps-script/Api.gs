@@ -470,7 +470,8 @@ function route_(action, params, body, user) {
       return json_(reserveIdentifier_(
         params.listing_id || body.listing_id,
         params.prefix || body.prefix,
-        params.at_least || body.at_least
+        params.at_least || body.at_least,
+        params.count || body.count
       ));
 
     // Asked for only when the Removed tab is opened. See removedVariations_.

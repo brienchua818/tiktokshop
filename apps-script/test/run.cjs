@@ -6854,6 +6854,21 @@ function describe_collision() {
       if (out) eq(out.deduplicated, true)
     })
 
+    check('Bulk Add reserves its whole run: the next claim starts after it', () => {
+      install([A('A1', 'k1')])
+      const r = gs.reserveIdentifier_('L1', 'A', 2, 5)
+      eq([r.seq, r.last], [2, 6])
+      eq(gs.reserveIdentifier_('L1', 'A').identifier, 'A7', 'nothing inside the run is handed out')
+      eq(gs.reserveIdentifier_('L1', 'A', 0, 'junk').last, 8, 'a bad count is one number')
+    })
+
+    check('a pushed row with no key still holds its number', () => {
+      install([A('A5', '')])
+      let err = null
+      try { gs.pushSku_(push(), { name: 'Brien', email: 'b@x' }) } catch (e) { err = e }
+      eq(gs.codeOf_(err), 'TS-PRD-41')
+    })
+
     check('a removed variation with that number does not block it', () => {
       install([A('A5', 'k-old', { status: 'removed' })])
       let err = null

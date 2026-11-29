@@ -43,8 +43,9 @@ describe('CostField', () => {
     const input = el.querySelector('input')!
     await act(async () => type(input, '4,50'))
     expect(input.value).toBe('4.50')
-    await act(async () => type(input, '1,200,000'))
-    expect(el.querySelector('[role=alert]')).not.toBeNull()
+    await act(async () => type(input, '1,500'))
+    expect(input.value).toBe('1,500')
+    expect(el.querySelector('[role=alert]')?.textContent).toMatch(/no commas/)
   })
 })
 

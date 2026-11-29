@@ -22,6 +22,7 @@ import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
 import CostField, { useCost, useCostSupported } from './CostField'
+import { useIdentifierClaim } from './useIdentifierClaim'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -161,34 +162,14 @@ export default function ListingDetail({
     () => nextIdentifier(takenIdentifiers, [], prefix),
     [takenIdentifiers, prefix],
   )
-  const [claimed, setClaimed] = useState<{ prefix: string; seq: number } | null>(null)
   // The higher of the two, never just the claim. A claim made before this
   // phone numbered a SKU on its own (no signal) can be lower than a number
   // this phone has already used, and using it would hand out that number
   // twice (audit, 29 Nov).
+  const { claimed, claim } = useIdentifierClaim(listing.listing_id, prefix, local.seq)
   const next = pickNext(claimed, local)
   // A read says so; until one comes back, what the last one said.
   const costSupported = useCostSupported(live ? live.cost_supported === true : undefined)
-
-  // Read at claim time without making every new draft re-claim.
-  const localSeq = useRef(local.seq)
-  localSeq.current = local.seq
-
-  // `atLeast` is the number after the one just saved. Passed in, because the
-  // screen's own count has not caught up when a save calls this: read from
-  // the render it would be the number just used, and the counter would stay
-  // one behind this phone (review, 29 Nov).
-  const claim = useCallback(async (atLeast?: number) => {
-    if (!listing.listing_id) return
-    try {
-      const floor = Math.max(atLeast ?? 0, localSeq.current || 0)
-      const r = await api.reserveIdentifier(listing.listing_id, prefix, floor || undefined)
-      setClaimed({ prefix: r.prefix, seq: r.seq })
-    } catch {
-      // Fall back to the local number. See above.
-      setClaimed(null)
-    }
-  }, [listing.listing_id, prefix])
 
   // One claim per listing and prefix, and a fresh one after each SKU is saved.
   useEffect(() => {
@@ -301,10 +282,11 @@ export default function ListingDetail({
             listing={current}
             startIdentifier={formatIdentifier(next.prefix, next.seq)}
             costSupported={costSupported}
-            onSaved={async (count) => {
+            onSaved={async (count, renumbered) => {
               await refreshDrafts()
               await claim(next.seq + Math.max(1, count))
-              setBulkOpen(false)
+              // Renumbered batches stay open so the new numbers are read.
+              if (!renumbered) setBulkOpen(false)
             }}
           />
         </Sheet>

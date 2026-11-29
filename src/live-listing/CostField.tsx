@@ -80,19 +80,21 @@ export default function CostField({
 }) {
   // Said here, under the box: a bad cost stops the List button, and a
   // disabled button with no reason is a dead end mid-stream (review, 29 Nov).
-  const problem = validateCost(cost)[0]?.message ?? ''
+  const problem = cost.includes(',')
+    ? 'Use a point for decimals, and no commas: 1500, not 1,500.'
+    : (validateCost(cost)[0]?.message ?? '')
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
         <input
           inputMode="decimal"
           value={cost}
-          // A decimal comma ("4,50") is a decimal point. More than one comma is
-          // a thousands separator and left as typed, so it is refused visibly
-          // rather than read as 1.200.
+          // A decimal comma ("4,50", "4,5") is a decimal point. Any other comma
+          // ("1,500") is a thousands separator, left as typed and refused with
+          // a message that says so, never read as 1.500.
           onChange={(e) => {
             const v = e.target.value
-            onCost((v.match(/,/g) || []).length === 1 && !v.includes('.') ? v.replace(',', '.') : v)
+            onCost(/^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v)
           }}
           aria-invalid={problem ? true : undefined}
           placeholder={label}

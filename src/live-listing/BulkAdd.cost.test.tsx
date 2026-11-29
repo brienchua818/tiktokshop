@@ -12,7 +12,15 @@ import { createRoot } from 'react-dom/client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { enqueue, onSaved } = vi.hoisted(() => ({ enqueue: vi.fn(async () => {}), onSaved: vi.fn(async (_n: number) => {}) }))
+const { enqueue, onSaved, reserve } = vi.hoisted(() => ({
+  enqueue: vi.fn(async (..._a: unknown[]) => {}),
+  onSaved: vi.fn(async (_n: number, _r: boolean) => {}),
+  reserve: vi.fn(async (..._a: unknown[]): Promise<unknown> => { throw new Error('no backend in this test') }),
+}))
+vi.mock('../lib/api', async (orig) => {
+  const real = await orig<typeof import('../lib/api')>()
+  return { ...real, api: { ...real.api, reserveIdentifier: reserve } }
+})
 vi.mock('../offline/queue', async (orig) => ({ ...(await orig<typeof import('../offline/queue')>()), enqueue }))
 vi.mock('../capture/camera', async (orig) => ({
   ...(await orig<typeof import('../capture/camera')>()),
@@ -79,11 +87,34 @@ describe('Bulk Add cost', () => {
     await flush()
     expect(enqueue).toHaveBeenCalledTimes(2)
     // The screen claims the next number past the whole batch, not past one.
-    expect(onSaved).toHaveBeenLastCalledWith(2)
+    expect(onSaved).toHaveBeenLastCalledWith(2, false)
     const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
     expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['4.50', 'SGD'], ['4.50', 'SGD']])
     // Open again for the next product: the cost box is empty.
     await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
+  })
+
+  it('reserves the whole batch, and says so when the numbers had to move', async () => {
+    reserve.mockResolvedValueOnce({ identifier: 'A7', prefix: 'A', seq: 7, last: 8 })
+    const el = await render(true)
+    const files = el.querySelector<HTMLInputElement>('input[type=file][multiple]')!
+    const file = new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(files, 'files', { value: [file, file], configurable: true })
+    await act(async () => { files.dispatchEvent(new Event('change', { bubbles: true })) })
+    await flush()
+    await act(async () => {
+      type(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!, 'Bowl')
+      type(byPlaceholder(el, '18.90')!, '9.90')
+      type(byPlaceholder(el, '50')!, '3')
+    })
+    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ SKUs/.test(b.textContent?.trim() || ''))!
+    await act(async () => save.click())
+    await flush()
+    expect(reserve).toHaveBeenCalledWith('L1', 'A', 1, 2)
+    const ids = (enqueue.mock.calls as unknown as [{ identifier: string }][]).map((c) => c[0].identifier)
+    expect(ids).toEqual(['A7', 'A8'])
+    expect(el.querySelector('[role=status]')?.textContent).toMatch(/A1 was taken.*A7 to A8/)
+    expect(onSaved).toHaveBeenLastCalledWith(2, true)
   })
 })

@@ -521,6 +521,9 @@ describe('two phones, one number: matched by push key (29 Nov)', () => {
     expect(landed(state([mine]), 'B9', 'k-brien')).toBe(mine)
     expect(driftedDrafts([brienRefused], state([mine]))).toHaveLength(1)
   })
+  it('a row this backend says has no key is not this push', () => {
+    expect(landed(state([variant({ push_key: '' })]), 'B9', 'k-brien')).toBeNull()
+  })
   it('an older backend with no keys matches by number, as before', () => {
     expect(landed(state([variant({})]), 'B9', 'k-brien')).not.toBeNull()
   })

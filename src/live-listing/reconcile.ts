@@ -28,7 +28,9 @@ import type { QueuedDraft } from '../offline/queue'
  */
 export function samePush(v: LiveVariant, identifier: string, key?: string | null): boolean {
   if (v.external || v.identifier !== identifier) return false
-  return !key || !v.push_key || v.push_key === key
+  // Undefined: an older backend that does not say. Blank: this backend says
+  // the row has no key, so it is not any app push of today's.
+  return !key || v.push_key === undefined || v.push_key === key
 }
 
 /** Did the backend record this push (this identifier, and this key if known)? */

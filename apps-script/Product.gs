@@ -1831,10 +1831,11 @@ function pushSku_(body, user) {
     if (body.listing_id && body.idempotency_key) {
       var wanted = String(body.identifier || '').trim().toUpperCase();
       var holder = listSkus_(String(body.listing_id)).filter(function (r) {
+        // A blank key counts too: this push carries one, so a row without one
+        // is not it (its own retry was answered by the key just above).
         return String(r.identifier || '').trim().toUpperCase() === wanted &&
           String(r.status) === 'pushed' &&
-          String(r.idempotency_key || '') &&
-          String(r.idempotency_key) !== String(body.idempotency_key);
+          String(r.idempotency_key || '') !== String(body.idempotency_key);
       })[0];
       if (holder) {
         throw fail_('TS-PRD-41', wanted + ' is already on this listing as "' +
@@ -2951,7 +2952,7 @@ function setVariationPrice_(listingId, identifier, tiktokSkuId, price, expectedB
  * Abandoned reservations leave a gap in the numbering. That is the deliberate
  * trade: a gap is confusing for a second, a duplicate is wrong forever.
  */
-function reserveIdentifier_(listingId, prefix, atLeast) {
+function reserveIdentifier_(listingId, prefix, atLeast, count) {
   var want = String(prefix || 'A').trim().toUpperCase() || 'A';
   if (!listingId) throw fail_('TS-SEQ-01', 'An identifier has to be reserved against a listing.');
 
@@ -2975,8 +2976,14 @@ function reserveIdentifier_(listingId, prefix, atLeast) {
     if (phone > 0 && phone <= 100000 && phone - 1 > current) current = phone - 1;
 
     var next = current + 1;
-    PropertiesService.getScriptProperties().setProperty(key, String(next));
-    return { identifier: want + next, prefix: want, seq: next };
+    // Bulk Add numbers a whole batch at once: the range is reserved together,
+    // or the other phone could be given a number inside it (review, 29 Nov).
+    var n = Math.floor(Number(count || 1));
+    if (!(n >= 1)) n = 1;
+    if (n > MAX_SKUS_PER_PRODUCT) n = MAX_SKUS_PER_PRODUCT;
+    var last = next + n - 1;
+    PropertiesService.getScriptProperties().setProperty(key, String(last));
+    return { identifier: want + next, prefix: want, seq: next, last: last };
   });
 }
 

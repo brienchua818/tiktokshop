@@ -12,6 +12,7 @@ import {
   VALUE_NAME_MAX,
 } from '../lib/tiktok-rules'
 import { enqueue } from '../offline/queue'
+import { api } from '../lib/api'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
 import CostField, { useCost } from './CostField'
@@ -46,7 +47,7 @@ export default function BulkAdd({
   /** The backend says it stores costs. Without it, no cost box. */
   costSupported?: boolean
   /** After a save, with how many SKUs it numbered. */
-  onSaved: (count: number) => Promise<void>
+  onSaved: (count: number, renumbered: boolean) => Promise<void>
 }) {
   const [open, setOpen] = useState(false)
   const [photos, setPhotos] = useState<{ blob: Blob; url: string }[]>([])
@@ -57,6 +58,8 @@ export default function BulkAdd({
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
+  // The batch was numbered from a later number than shown. Kept on screen.
+  const [notice, setNotice] = useState('')
   const fileRef = useRef<HTMLInputElement | null>(null)
   const shootRef = useRef<HTMLInputElement | null>(null)
   const urls = useRef<string[]>([])
@@ -118,10 +121,33 @@ export default function BulkAdd({
     }
     setBusy(true)
     setError('')
+    setNotice('')
+
+    // The whole run, reserved together, so the other phone cannot be given a
+    // number inside it. With no answer (no signal, an older backend that
+    // reserves one number), the numbers shown are used, as before.
+    let start = firstSeq
+    if (listing.listing_id && photos.length > 0) {
+      try {
+        const r = await api.reserveIdentifier(listing.listing_id, prefix, firstSeq, photos.length)
+        if (r.prefix === prefix && typeof r.last === 'number' && r.last - r.seq + 1 >= photos.length) {
+          start = r.seq
+        }
+      } catch {
+        /* the numbers shown stand */
+      }
+    }
+    const renumbered = start !== firstSeq
+    if (renumbered) {
+      setNotice(
+        `${formatIdentifier(prefix, firstSeq)} was taken by the other phone, so these are ` +
+          `${formatIdentifier(prefix, start)} to ${formatIdentifier(prefix, start + photos.length - 1)}. Label the boxes with these.`,
+      )
+    }
 
     let saved = 0
     for (const [index, photo] of photos.entries()) {
-      const identifier = formatIdentifier(prefix, firstSeq + index)
+      const identifier = formatIdentifier(prefix, start + index)
       setProgress(`Saving ${identifier} — ${index + 1} of ${photos.length}`)
 
       // Upload each photo as we go rather than all at once: on a factory
@@ -162,7 +188,7 @@ export default function BulkAdd({
 
     setProgress('')
     setBusy(false)
-    await onSaved(saved)
+    await onSaved(saved, renumbered)
 
     if (saved === photos.length) {
       setPhotos([])
@@ -172,7 +198,9 @@ export default function BulkAdd({
       // The next batch is another product: its cost is not this one's.
       // The currency is kept, as on the single form.
       unitCost.setCost('')
-      setOpen(false)
+      // Renumbered: stay open, so the new numbers are read before the boxes
+      // are labelled.
+      if (!renumbered) setOpen(false)
     }
   }
 
@@ -324,6 +352,11 @@ export default function BulkAdd({
 
       {progress && <p className="text-xs text-info">{progress}</p>}
       {error && <p className="text-xs text-bad">{error}</p>}
+      {notice && (
+        <p role="status" className="text-xs text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2">
+          {notice}
+        </p>
+      )}
 
       <button
         onClick={saveAll}

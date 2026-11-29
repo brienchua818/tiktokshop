@@ -294,12 +294,33 @@ function handle_(e, method) {
      * RUNTIME raised it — a Drive outage, a Sheets limit, a TypeError — not a
      * decision anybody made about this SKU. Those get 500, which the client
      * already treats as retryable. Everything we or TikTok deliberately
-     * refused keeps 422 and stays final.
+     * refused keeps 422 and stays final. TikTok answering a push with "not
+     * now" rather than "no" is retryable too: see failureDisposition_.
      */
-    var unanticipated = code === 'TS-UNC-00';
-    var status = (action === 'pushSku' && !unanticipated) ? 422 : 500;
-    return json_({ error: message, code: code, retryable: unanticipated }, status);
+    var answer = failureDisposition_(action, err, code);
+    return json_({ error: message, code: code, retryable: answer.retryable }, answer.status);
   }
+}
+
+/**
+ * Whether a failure is final, and the status it goes back with. Pulled out of
+ * handle_'s catch so the rule is tested, not just read.
+ *
+ * TS-UNC-00 — the runtime raised it — is retryable, as above. And on a push,
+ * so is TikTok saying "not now" (29 Nov, ahead of India): a gateway error, a
+ * non-JSON answer or throttling that outlasted the backoff is marked
+ * `transient` where it was met (ttTransient_ in TikTok.gs) and goes back
+ * retryable under its own code, so the queue backs off and sends it again
+ * instead of parking a whole Bulk Add on one bad minute. A real refusal
+ * carries no such mark and stays 422 and final. Only for pushSku: a push is
+ * the one write whose retry is answered by its idempotency key and a fresh
+ * read of the listing, so sending it again cannot list it twice.
+ */
+function failureDisposition_(action, err, code) {
+  var unanticipated = code === 'TS-UNC-00';
+  var transient = action === 'pushSku' && !!(err && err.transient === true);
+  var retryable = unanticipated || transient;
+  return { retryable: retryable, status: (action === 'pushSku' && !retryable) ? 422 : 500 };
 }
 
 function route_(action, params, body, user) {

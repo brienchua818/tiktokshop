@@ -664,6 +664,8 @@ export default function DraftQueue({
 
       <div className="p-3 space-y-2.5">
 
+      <BurstProgress drafts={drafts} />
+
       {removedNote && (
         <div className="flex items-start gap-2 text-xs text-ok bg-ok-tint border border-ok-line rounded-lg px-3 py-2.5">
           <p className="flex-1">{removedNote}</p>
@@ -948,7 +950,88 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
   // phone listed itself would show an empty square.
   const src = url || fallback
   if (!src) return <div className="w-12 h-12 rounded-lg bg-chip shrink-0" />
-  return <img src={src} alt="" className="w-12 h-12 rounded-lg object-cover shrink-0" />
+  // Decoded off the main thread and only once scrolled near: a Bulk Add puts
+  // sixty full photos in this list at once, and decoding them all up front
+  // stalls the screen the operator is typing into.
+  return (
+    <img
+      src={src}
+      alt=""
+      decoding="async"
+      loading="lazy"
+      className="w-12 h-12 rounded-lg object-cover shrink-0"
+    />
+  )
+}
+
+/**
+ * How far a burst of uploads has got, while one is going.
+ *
+ * A Bulk Add of sixty photos sends one at a time for several minutes, and the
+ * only sign of it was "Uploading…" in the header — the same word for one SKU
+ * as for sixty, with nothing to say the phone must stay open (India, 2-8 Dec).
+ *
+ * The burst is every draft seen still moving since the queue was last empty:
+ * a draft joins it when it is waiting or uploading, stays in it once sent,
+ * and the whole burst is forgotten the moment nothing is moving. So a second
+ * Bulk Add mid-way adds to the total rather than starting the count again,
+ * and a draft deleted meanwhile drops out of both numbers. Opened mid-burst,
+ * it starts with what was sent after the oldest waiting draft was made, so
+ * the count reads 23 of 60 rather than 0 of 37. Only shown with more than one
+ * still to go: for a single SKU the header already says it.
+ */
+export function BurstProgress({ drafts }: { drafts: QueuedDraft[] }) {
+  const moving = drafts.filter((d) => !d.settled && d.status !== 'pushed' && !isStuck(d))
+  const [burst, setBurst] = useState<readonly string[]>([])
+  let next: string[] = []
+  if (moving.length > 0) {
+    let seed: string[] = []
+    if (burst.length === 0) {
+      const start = Math.min(...moving.map((d) => Date.parse(d.created_at) || Infinity))
+      seed = drafts
+        .filter((d) => (d.settled || d.status === 'pushed') && d.pushed_at && Date.parse(d.pushed_at) >= start)
+        .map((d) => d.draft_id)
+    }
+    next = [...new Set([...burst, ...seed, ...moving.map((d) => d.draft_id)])]
+  }
+  // Adjusted during render, React's pattern for state that follows props: no
+  // effect, so the count is never a frame behind the list under it.
+  if (next.length !== burst.length || next.some((id, i) => id !== burst[i])) setBurst(next)
+
+  if (moving.length <= 1) return null
+  // Counted from the burst's own list, not from the drafts on screen: a draft
+  // that lands is taken over by the listing and deleted within seconds, so
+  // counting what is still in the queue left "sent" near zero all the way
+  // through a 60-photo batch (review, 29 Nov). Gone or pushed is sent; stuck
+  // is still owed.
+  const movingIds = new Set(moving.map((d) => d.draft_id))
+  const stuckIds = new Set(drafts.filter((d) => !d.settled && isStuck(d)).map((d) => d.draft_id))
+  const total = next.length
+  const sent = next.filter((id) => !movingIds.has(id) && !stuckIds.has(id)).length
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="text-xs text-info bg-info-tint border border-line2 rounded-lg px-3 py-2.5 space-y-2"
+    >
+      <p className="font-medium">
+        Uploading {sent} of {total} — keep this screen open
+      </p>
+      <div
+        className="h-1.5 rounded-full bg-sunken overflow-hidden"
+        role="progressbar"
+        aria-label="Upload progress"
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={sent}
+      >
+        <div
+          className="h-full rounded-full bg-accent transition-[width]"
+          style={{ width: `${total ? Math.round((sent / total) * 100) : 0}%` }}
+        />
+      </div>
+    </div>
+  )
 }
 
 /**

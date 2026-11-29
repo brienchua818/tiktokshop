@@ -19,6 +19,8 @@ import {
   getPhoto,
   MAX_AUTO_ATTEMPTS,
   updateDraft,
+  updateUnsettledDrafts,
+  waitingOnSameListing,
   type QueuedDraft,
 } from './queue'
 
@@ -229,12 +231,28 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
     // creating a second listing is visible in the seller's shop, so it waits
     // for a person to accept it.
     if (api_error?.isListingFull) {
-      await recordFailure(draft, {
+      const parked: Partial<QueuedDraft> = {
         status: 'failed',
         error: `${LISTING_FULL_MARKER} ${api_error.message}`,
         attempts: MAX_AUTO_ATTEMPTS,
         retryAfter: Number.MAX_SAFE_INTEGER,
-      })
+      }
+      await recordFailure(draft, parked)
+      // And every draft behind it on the same listing, in one write. Each
+      // would otherwise make its own full backend push only to be told the
+      // same thing — forty of them when a Bulk Add crosses 100 (India, 2-8
+      // Dec). They end in the state their own push would have left, so the
+      // banner counts them and "Start continuation listing" moves them all.
+      // Best effort: if this write fails, each is parked by its own push.
+      try {
+        const siblings = waitingOnSameListing(await allDrafts(), draft)
+        await updateUnsettledDrafts(
+          siblings.map((d) => d.draft_id),
+          parked,
+        )
+      } catch {
+        /* the slow path still ends in the same place */
+      }
       return
     }
 

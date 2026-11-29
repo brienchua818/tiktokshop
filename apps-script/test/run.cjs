@@ -78,6 +78,9 @@ const sandbox = `
       if (pattern === 'yyyy-MM-dd HH:mm') return y + '-' + mo + '-' + d + ' ' + h + ':' + mi
       // The background sync's creation-time fallback builds its window with it.
       if (pattern === 'HH:mm') return h + ':' + mi
+      // savePhoto_'s file name. Missing, every Drive save in a test failed
+      // into savePhotoOptional_'s fallback, so none ever reached createFile.
+      if (pattern === 'HHmm') return h + mi
       // The Log tab's timestamp. Missing, it made logEvent_ throw before it
       // reached its write in EVERY test — so nothing on that path was tested.
       if (pattern === 'yyyy-MM-dd HH:mm:ss') {
@@ -224,6 +227,10 @@ ${src}
     setVariationPrice_: typeof setVariationPrice_ === 'function' ? setVariationPrice_ : undefined,
     validatePrice_: typeof validatePrice_ === 'function' ? validatePrice_ : undefined,
     pricedFromLive_: typeof pricedFromLive_ === 'function' ? pricedFromLive_ : undefined,
+    // Ahead of India (29 Nov): transient TikTok answers, the early capacity
+    // check and the photo archive after the edit.
+    ttTransient_, failureDisposition_, mayBeFull_, refuseIfFull_, archivePhotos_,
+    rememberListingCount_, listingCountKey_, __resetPhotoFolderMemoAll: function () { PHOTO_FOLDER_MEMO_ = {} },
     // The SKUs tab's real columns, copied before any test swaps them, so a
     // fake tab is laid out exactly as the code writes it.
     __SKU_HEADERS: HEADERS[TAB_SKUS].slice(),
@@ -3989,9 +3996,12 @@ check('the unpaid breakdown survives being totalled and rounded', () => {
 //
 // setValues throws when the array is not exactly the width of the range, and
 // exportOrders_ has no per-sheet failsafe: one mismatch kills the whole
-// workbook after the photos have already been fetched. The column count is now
-// data-dependent — it varies with whether any cost was typed AND with which buckets are
-// non-zero — so the combinations are asserted rather than reasoned about.
+// workbook after the photos have already been fetched. The column count is
+// data-dependent — it varies with which buckets are non-zero — so the
+// combinations are asserted rather than reasoned about. The three cost columns
+// are always there since 29 Nov, so "costed" vs "uncosted" now only changes
+// what is IN them; both are still asserted, since a blank cost row is the one
+// that would come out short if the row builder ever skipped them again.
 // ---------------------------------------------------------------------------
 console.log('\nevery row is exactly as wide as its header')
 
@@ -4010,9 +4020,9 @@ function widthsMatch(tallies, withCost, where) {
     },
     {
       name: 'a factory sheet',
-      header: gs.itemHeader_(cols, withCost),
-      rows: tallies.map((t) => gs.itemRow_(cols, withCost ? Object.assign({}, t, { cost_each: 1.25, cost_currency: 'USD' }) : t, withCost))
-        .concat([gs.itemTotalRow_(cols, totals, tallies, withCost)]),
+      header: gs.itemHeader_(cols),
+      rows: tallies.map((t) => gs.itemRow_(cols, withCost ? Object.assign({}, t, { cost_each: 1.25, cost_currency: 'USD' }) : t))
+        .concat([gs.itemTotalRow_(cols, totals, tallies)]),
     },
   ]
 
@@ -4067,7 +4077,7 @@ check('an export with no listings at all', () => widthsMatch([], true, 'empty'))
 check('a row with no name and no id is still writable', () => {
   const bare = gs.emptyTally_()
   const cols = gs.tallyColumns_([bare])
-  gs.summaryRow_(cols, bare).concat(gs.itemRow_(cols, bare), gs.itemRow_(cols, bare, true)).forEach((v) => {
+  gs.summaryRow_(cols, bare).concat(gs.itemRow_(cols, bare)).forEach((v) => {
     eq(v === undefined || v === null, false, 'setValues would throw on this cell')
   })
   eq(gs.unitPriceOf_(bare), 0, 'no units ordered is a zero price, not a division by zero')
@@ -4303,11 +4313,11 @@ check('the purchase cost TOTAL equals the sum of the column above it', () => {
     cost_each: 3.335, cost_currency: 'SGD',
   }))
   const cols = gs.tallyColumns_(rows)
-  const header = gs.itemHeader_(cols, true)
+  const header = gs.itemHeader_(cols)
   const at = header.indexOf('Purchase cost × net sold')
-  const colSum = rows.reduce((n, v) => n + gs.itemRow_(cols, v, true)[at], 0)
+  const colSum = rows.reduce((n, v) => n + gs.itemRow_(cols, v)[at], 0)
   const totals = rows.reduce((a, v) => gs.addTally_(a, v), gs.emptyTally_())
-  const total = gs.itemTotalRow_(cols, totals, rows, true)
+  const total = gs.itemTotalRow_(cols, totals, rows)
   eq(total.length, header.length)
   eq(total[at], Math.round(colSum * 100) / 100, 'the TOTAL must be the column summed')
 })
@@ -5796,10 +5806,16 @@ const PRICE_CASES = [
     tt.writes.push({ path: where, body })
     if (where.endsWith('/prices/update')) return tt.onPrice(body)
     if (where.endsWith('/inventory/update')) return tt.onInventory(body)
-    if (where.endsWith('/partial_edit')) return { code: 0, data: { skus: [] } }
+    if (where.endsWith('/partial_edit')) return tt.onEdit ? tt.onEdit(body) : { code: 0, data: { skus: [] } }
     return { code: 0, data: {} }
   }
-  const reply = (b) => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(b) })
+  // An answer may carry the HTTP status it came with (__status) and a body
+  // that is not JSON at all (__raw): a gateway's 503 page, say.
+  const reply = (b) => ({
+    getResponseCode: () => (b && b.__status) || 200,
+    getContentText: () => (b && b.__raw !== undefined ? b.__raw
+      : JSON.stringify(b, (k, v) => (k === '__status' ? undefined : v))),
+  })
   const fetcher = {
     fetch: (url, opts) => reply(answer(url, opts)),
     fetchAll: (batch) => batch.map((b) => reply(answer(b.url, b))),
@@ -5816,7 +5832,11 @@ const PRICE_CASES = [
         getValues: () => (r === 1 ? [HEAD.slice()]
           : skuRows.slice(r - 2, r - 2 + (nr || 1)).map((x) => x.slice(c - 1, c - 1 + (nc || 1)))),
         setValue: (v) => { if (tt.sheetFails) throw new Error('Service Spreadsheets timed out (stub)'); skuRows[r - 2][c - 1] = v },
-        setValues() { if (tt.sheetFails) throw new Error('Service Spreadsheets timed out (stub)'); return this },
+        setValues(vals) {
+          if (tt.sheetFails) throw new Error('Service Spreadsheets timed out (stub)')
+          if (r > 1 && vals) vals.forEach((v) => tt.appended.push(v.slice()))
+          return this
+        },
         setFontWeight() { return this }, clearContent() { return this },
       }),
       appendRow: () => {},
@@ -5841,9 +5861,10 @@ const PRICE_CASES = [
     tt = {
       v2: { status: o.v2status || 'ACTIVATE', skus: copy(v2) },
       v1: o.v1 === null ? null : { status: o.v1status || 'ACTIVATE', skus: copy(o.v1 || v2) },
-      reads: 0, writes: [],
+      reads: 0, writes: [], appended: [], events: [],
       onPrice: o.onPrice || priceBoth,
       onInventory: o.onInventory || setQty,
+      onEdit: o.onEdit || null,
     }
     skuRows = (o.rows || ROWS).map(asRow)
     logRows = []
@@ -6506,6 +6527,232 @@ const PRICE_CASES = [
     eq(editedPrice('9001'), '9.90')
   })
 
+  // ── a push echoes each live SKU's stock, not the copy under review (29 Nov) ──
+
+  // A1 sold its last unit: the live version says 0, the copy under review
+  // still says 1. India's items are all one-piece, so this is every sale.
+  const soldOut = () => setup({
+    v2: [Object.assign({}, A1, { qty: 1 }), B2, SC, R4],
+    v1: [Object.assign({}, A1, { qty: 0 }), Object.assign({}, B2, { qty: 3 }), SC],
+  })
+  const editedQty = (id) => {
+    const edit = tt.writes.find((w) => w.path.endsWith('/partial_edit'))
+    if (!edit) throw new Error('no partial_edit was sent: ' + JSON.stringify(tt.writes.map((w) => w.path)))
+    const sku = edit.body.skus.find((x) => x.id === id)
+    return sku ? sku.inventory[0].quantity : undefined
+  }
+
+  check('a push sends a sold-out SKU back at its live 0, not the 1 still under review', () => {
+    soldOut()
+    gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
+    gs.pushSku_({ shop_id: 'HZ', listing_id: 'P1', identifier: 'A7', variant_name: 'Blue', price: '10',
+      stock: 1, photo_base64: 'AAAA', photo_mime: 'image/jpeg', idempotency_key: 'push-q1' }, user)
+    eq(editedQty('9001'), 0, 'the sold one-piece item stays sold out')
+    eq(editedQty('9002'), 3, 'a live SKU takes its live stock')
+    eq(editedQty('9004'), 2, 'one still in review keeps the only stock there is')
+    eq(editedQty('9003'), 4, 'unchanged when the two agree')
+  })
+
+  check('a removal and a push without a photo echo the live stock too', () => {
+    soldOut()
+    gs.removeVariation_('P1', '9002', user)
+    eq(editedQty('9001'), 0)
+    soldOut()
+    gs.pushSku_({ shop_id: 'HZ', listing_id: 'P1', identifier: 'A8', variant_name: 'Red', price: '10',
+      stock: 1, tiktok_image_uri: 'img', idempotency_key: 'push-q2' }, user)
+    eq(editedQty('9001'), 0)
+  })
+
+  check('live stock is taken only by SKU id and only from the same warehouse', () => {
+    const under = { productId: 'P1', skus: [
+      { id: '1', priceAmount: '5.00', quantity: 1, warehouseId: 'W1', inventories: [{ warehouse_id: 'W1', quantity: 1 }] },
+      { id: '2', priceAmount: '5.00', quantity: 4, warehouseId: 'W1' },
+      { id: '3', priceAmount: '5.00', quantity: 2, warehouseId: 'W1' },
+    ] }
+    const live = { skus: [
+      { id: '1', priceAmount: '5.00', quantity: 0, warehouseId: 'W1', inventories: [{ warehouse_id: 'W1', quantity: 0 }] },
+      { id: '2', priceAmount: '5.00', quantity: 9, warehouseId: 'W2' },
+    ] }
+    const out = gs.pricedFromLive_(under, live)
+    eq([out.skus[0].quantity, out.skus[0].inventories[0].quantity], [0, 0], 'live 0 is sent as 0')
+    eq(out.skus[1].quantity, 4, 'another warehouse\'s figure is not this one\'s')
+    eq(out.skus[2].quantity, 2, 'missing from the live copy: the value under review')
+    eq(under.skus[0].quantity, 1, 'the snapshot itself is not changed')
+    eq(gs.pricedFromLive_(under, null), under, 'no live version: as before')
+  })
+
+  // ── TikTok saying "not now" is retryable; "no" stays final (29 Nov) ──
+
+  const sendA9 = () => {
+    try { return { ok: gs.pushSku_({ shop_id: 'HZ', listing_id: 'P1', identifier: 'A9', variant_name: 'Teal', price: '10',
+      stock: 1, tiktok_image_uri: 'img', idempotency_key: 'push-t1' }, user) } }
+    catch (e) { return { err: e, code: gs.codeOf_(e), answer: gs.failureDisposition_('pushSku', e, gs.codeOf_(e)) } }
+  }
+  const failedRows = () => logRows.filter((r) => r[5] === 'failed').length
+
+  ;[
+    ['a gateway 503 page (no JSON)', { __status: 503, __raw: '<html>503 Service Unavailable</html>' }],
+    ['a 502 with a JSON body', { __status: 502, code: 1, message: 'Bad gateway' }],
+    ['throttling that outlasted the backoff', { __status: 429, code: 36009002, message: 'Too many requests' }],
+    ['36009002 under HTTP 200', { code: 36009002, message: 'Too many requests' }],
+  ].forEach(([what, answer]) => {
+    check('a push that meets ' + what + ' goes back retryable, and no failure is recorded', () => {
+      setup({ onEdit: () => answer })
+      const out = sendA9()
+      eq(out.code, 'TS-PRD-26', out.err && out.err.message)
+      eq(out.answer, { retryable: true, status: 500 })
+      eq(failedRows(), 0, 'not recorded as a rejection')
+      eq(tt.appended.length, 0, 'no row of any kind for a push that did not land')
+    })
+  })
+
+  check('a real refusal stays final: 422, not retryable, recorded as failed', () => {
+    setup({ onEdit: () => ({ code: 12052233, message: 'You haven\'t set the return warehouse' }) })
+    const out = sendA9()
+    eq(out.code, 'TS-PRD-26')
+    eq(out.answer, { retryable: false, status: 422 })
+    eq(/return warehouse/.test(out.err.message), true)
+    eq(failedRows(), 1)
+  })
+
+  check('a 503 on an edit that DID land is the success, with its row written', () => {
+    setup({ onEdit: (body) => {
+      const added = body.skus.find((x) => !x.id)
+      tt.v2.skus.push({ id: '9909', seller: added.seller_sku, price: added.price.amount, qty: 1 })
+      return { __status: 503, __raw: '' }
+    } })
+    const out = sendA9()
+    eq(out.ok && [out.ok.mode, out.ok.sku_id], ['variation_added', '9909'], out.err && out.err.message)
+    const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'A9')
+    eq(Boolean(row), true, 'the row is written')
+    eq(row[HEAD.indexOf('tiktok_sku_id')], '9909')
+  })
+
+  check('the rule, on its own: only a push, only a marked error', () => {
+    const marked = gs.fail_('TS-PRD-26', 'x', { transient: true })
+    eq(gs.failureDisposition_('pushSku', marked, 'TS-PRD-26'), { retryable: true, status: 500 })
+    eq(gs.failureDisposition_('removeVariation', marked, 'TS-PRD-26'), { retryable: false, status: 500 })
+    eq(gs.failureDisposition_('pushSku', gs.fail_('TS-PRD-26', 'x', { transient: false }), 'TS-PRD-26'), { retryable: false, status: 422 })
+    eq(gs.failureDisposition_('pushSku', new Error('Service error: Drive'), 'TS-UNC-00'), { retryable: true, status: 500 })
+    const parsed = (status, body) => { const o = Object.assign({}, body); Object.defineProperty(o, 'httpStatus', { value: status }); return o }
+    eq(gs.ttTransient_(parsed(200, { code: -1 })), true, 'no JSON')
+    eq(gs.ttTransient_(parsed(504, { code: 0 })), true)
+    eq(gs.ttTransient_(parsed(200, { code: 36009002 })), true)
+    eq(gs.ttTransient_(parsed(200, { code: 12052233 })), false, 'a validation refusal')
+    eq(gs.ttTransient_(parsed(400, { code: 12052233 })), false)
+  })
+
+  check('a failed upload or product read on a push is retryable when TikTok was unclear', () => {
+    let e1 = null, e2 = null
+    const gateway = { getResponseCode: () => 502, getContentText: () => '<html>bad gateway</html>' }
+    setup()
+    gs.__setUrlFetch({ fetch: () => gateway, fetchAll: (batch) => batch.map(() => gateway) })
+    try { gs.pushSku_({ shop_id: 'HZ', listing_id: 'P1', identifier: 'A9', variant_name: 'Teal', price: '10',
+      stock: 1, photo_base64: 'AAAA', idempotency_key: 'push-t2' }, user) } catch (e) { e1 = e }
+    eq(gs.codeOf_(e1), 'TS-PRD-01')
+    eq(gs.failureDisposition_('pushSku', e1, 'TS-PRD-01').retryable, true)
+    setup()
+    gs.__setUrlFetch({ fetch: () => gateway, fetchAll: (batch) => batch.map(() => gateway) })
+    try { gs.pushSku_({ shop_id: 'HZ', listing_id: 'P1', identifier: 'A9', variant_name: 'Teal', price: '10',
+      stock: 1, tiktok_image_uri: 'img', idempotency_key: 'push-t3' }, user) } catch (e) { e2 = e }
+    eq(gs.codeOf_(e2), 'TS-PRD-02')
+    eq(gs.failureDisposition_('pushSku', e2, 'TS-PRD-02').retryable, true)
+  })
+
+  // ── the Drive archive waits for TikTok's yes (29 Nov) ──
+
+  const drive = () => {
+    let n = 0
+    const folder = {
+      getFoldersByName: () => ({ hasNext: () => true, next: () => folder }),
+      createFolder: () => folder, getId: () => 'f1',
+      createFile: () => { n++; tt.events.push('drive'); return { getUrl: () => 'https://drive.example/' + n } },
+    }
+    gs.__resetPhotoFolderMemoAll()
+    gs.__setDriveApp({ getFolderById: () => folder })
+  }
+  const withPhoto = (id, key) => ({ shop_id: 'HZ', listing_id: 'P1', identifier: id, variant_name: 'Teal', price: '10',
+    stock: 1, photo_base64: 'AAAA', thumb_base64: 'BBBB', photo_mime: 'image/jpeg', idempotency_key: key })
+
+  check('the photo is archived after the edit, and its URL still reaches the row', () => {
+    setup({ onEdit: () => { tt.events.push('edit'); return { code: 0, data: { skus: [] } } } })
+    drive()
+    gs.pushSku_(withPhoto('B1', 'push-d1'), user)
+    eq(tt.events, ['edit', 'drive', 'drive'], 'photo and thumbnail, both after TikTok said yes')
+    const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'B1')
+    eq([row[HEAD.indexOf('photo_url')], row[HEAD.indexOf('photo_thumb_url')]],
+      ['https://drive.example/1', 'https://drive.example/2'])
+  })
+
+  check('a refused edit makes no Drive save at all', () => {
+    setup({ onEdit: () => { tt.events.push('edit'); return { code: 12052233, message: 'no' } } })
+    drive()
+    try { gs.pushSku_(withPhoto('B2x', 'push-d2'), user) } catch (e) { /* refused */ }
+    eq(tt.events, ['edit'])
+  })
+
+  check('a Drive that will not save still lets the variation be recorded', () => {
+    setup()
+    gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
+    const out = gs.pushSku_(withPhoto('B3', 'push-d3'), user)
+    eq(out.mode, 'variation_added')
+    const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'B3')
+    eq([row[HEAD.indexOf('photo_url')], row[HEAD.indexOf('photo_thumb_url')]], ['', ''])
+  })
+
+  // ── a full listing says so before anything is uploaded (29 Nov) ──
+
+  const hundred = () => Array.from({ length: 100 }, (_, i) => ({ id: String(8000 + i), seller: 'F' + i, price: '5.00', qty: 1 }))
+  check('a listing last seen at 100 answers LISTING_FULL with no upload and no Drive save', () => {
+    setup({ v2: hundred(), rows: [] })
+    drive()
+    gs.rememberListingCount_('P1', 100)
+    let sent = []
+    const inner = gs.__getUrlFetch()
+    gs.__setUrlFetch({
+      fetch: (u, o) => { sent.push(u); return inner.fetch(u, o) },
+      fetchAll: (b) => { b.forEach((x) => sent.push(x.url)); return inner.fetchAll(b) },
+    })
+    let err = null
+    try { gs.pushSku_(withPhoto('G1', 'push-f1'), user) } catch (e) { err = e }
+    eq(err && err.code, 'LISTING_FULL', err && err.message)
+    eq([err.skuCount, err.listingId], [100, 'P1'])
+    eq(sent.filter((u) => u.indexOf('/images/upload') > 0).length, 0, 'the photo was not uploaded')
+    eq(tt.events.filter((x) => x === 'drive').length, 0, 'nor archived')
+  })
+
+  check('the first push to find it full remembers, so the next one reads first', () => {
+    setup({ v2: hundred(), rows: [] })
+    gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
+    let err = null
+    try { gs.pushSku_(withPhoto('G2', 'push-f2'), user) } catch (e) { err = e }
+    eq(err && err.code, 'LISTING_FULL')
+    eq(gs.mayBeFull_('P1'), true)
+  })
+
+  check('a listing remembered as full but now with room goes ahead, reading it once', () => {
+    setup({ v2: hundred().slice(0, 99), rows: [] })
+    gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
+    gs.rememberListingCount_('P1', 100)
+    const out = gs.pushSku_(withPhoto('G3', 'push-f3'), user)
+    eq(out.mode, 'variation_added')
+    eq(tt.reads, 2, 'each version read once, not again by addVariation_')
+    eq(gs.mayBeFull_('P1'), true, 'now 100 again')
+  })
+
+  check('a retry of the 100th is still a quiet repeat, not LISTING_FULL', () => {
+    const v2 = hundred()
+    setup({ v2, rows: [] })
+    gs.rememberListingCount_('P1', 100)
+    const out = gs.pushSku_(withPhoto('F99', 'push-f4'), user)
+    eq(out.deduplicated, true)
+  })
+
+  check('a listing with room and no memory takes the one-round-trip path, as before', () => {
+    setup()
+    eq(gs.mayBeFull_('P1'), false)
+  })
+
   // ── the screen shows what a buyer pays ────────────────────────────────
 
   check('the listing shows the live price for a live variation, ours or Seller Center’s', () => {
@@ -6654,11 +6901,11 @@ check('the cost index: a listed row wins over a removed one with the same identi
 check('the export cost columns: each, times net sold, totalled in one currency', () => {
   const cols = gs.tallyColumns_([CLEAN])
   const v = Object.assign({}, CLEAN, { cost_each: 4, cost_currency: 'USD' })
-  const head = gs.itemHeader_(cols, true)
-  const row = gs.itemRow_(cols, v, true)
+  const head = gs.itemHeader_(cols)
+  const row = gs.itemRow_(cols, v)
   eq(head.slice(-3), ['Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold'])
   eq(row.slice(-3), ['USD', 4, 8])
-  const tot = gs.itemTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), [v], true)
+  const tot = gs.itemTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), [v])
   eq(tot.slice(-3), ['USD', '', 8])
   eq(row.length, head.length)
   eq(tot.length, head.length)
@@ -6666,9 +6913,9 @@ check('the export cost columns: each, times net sold, totalled in one currency',
 
 check('a variation with no cost leaves the three cells blank, still the header width', () => {
   const cols = gs.tallyColumns_([CLEAN])
-  const row = gs.itemRow_(cols, Object.assign({}, CLEAN), true)
+  const row = gs.itemRow_(cols, Object.assign({}, CLEAN))
   eq(row.slice(-3), ['', '', ''])
-  eq(row.length, gs.itemHeader_(cols, true).length)
+  eq(row.length, gs.itemHeader_(cols).length)
 })
 
 check('USD and SGD are never added together', () => {
@@ -6680,11 +6927,25 @@ check('USD and SGD are never added together', () => {
   eq(gs.costTotal_([]), ['', '', ''])
 })
 
-check('without cost the factory sheet is exactly as before', () => {
+// Owner, 29 Nov: "cost columns i want it to always show moving forward". A
+// listing where nobody typed a cost still gets the three columns, blank.
+check('the cost columns are always on the factory sheet, blank when nothing is costed', () => {
   const cols = gs.tallyColumns_([CLEAN])
-  eq(gs.itemHeader_(cols, false), ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(gs.tallyHeader_(cols)))
-  eq(gs.itemRow_(cols, CLEAN, false), gs.itemRow_(cols, CLEAN))
-  eq(gs.itemHeader_(cols, false).some((h) => /cost/i.test(h)), false, 'no cost column of any kind')
+  const head = gs.itemHeader_(cols)
+  eq(head, ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(gs.tallyHeader_(cols),
+    ['Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold']))
+  const row = gs.itemRow_(cols, CLEAN)
+  eq(row.slice(-3), ['', '', ''], 'an uncosted row has blank cost cells')
+  const tot = gs.itemTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), [CLEAN])
+  eq(tot.slice(-3), ['', '', ''], 'nothing costed: the TOTAL cost cells are blank too')
+  eq(row.length, head.length, 'row is the header width')
+  eq(tot.length, head.length, 'TOTAL is the header width')
+  // A costed row beside an uncosted one: the TOTAL counts only the costed one.
+  const costed = Object.assign({}, MESSY, { cost_each: 3, cost_currency: 'SGD' })
+  const cols2 = gs.tallyColumns_([CLEAN, MESSY])
+  const tot2 = gs.itemTotalRow_(cols2, gs.addTally_(gs.addTally_(gs.emptyTally_(), CLEAN), MESSY), [CLEAN, costed])
+  eq(tot2.slice(-3), ['SGD', '', 3])
+  eq(tot2.length, gs.itemHeader_(cols2).length)
 })
 
 

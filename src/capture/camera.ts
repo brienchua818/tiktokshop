@@ -73,10 +73,13 @@ export async function toSquareJpeg(
   opts: { target?: number; quality?: number } = {},
 ): Promise<Blob> {
   const bitmap = await createImageBitmap(source)
+  // Declared out here so the finally can reach it. One per call rather than
+  // one shared: calls overlap (a live capture while a Bulk Add batch is still
+  // being read), and a shared canvas would let one draw over the other.
+  const canvas = document.createElement('canvas')
   try {
     const { sx, sy, size, out } = squareCropRect(bitmap.width, bitmap.height, opts.target)
 
-    const canvas = document.createElement('canvas')
     canvas.width = out
     canvas.height = out
     const ctx = canvas.getContext('2d')
@@ -97,6 +100,11 @@ export async function toSquareJpeg(
     })
   } finally {
     bitmap.close()
+    // Release the backing store now. A 1600 px canvas is ~10 MB of pixels,
+    // and iOS Safari frees it lazily and caps the total: forty in a Bulk Add
+    // batch is how a phone ends up reloading the page (India, 29 Nov).
+    canvas.width = 0
+    canvas.height = 0
   }
 }
 

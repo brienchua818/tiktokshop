@@ -626,7 +626,7 @@ function savePhoto_(shopId, identifier, base64, mimeType, creatorName) {
  * Brien, HOUZE, 16 Sep: WX11 and WX12 both stopped with
  * "Exception: Service error: Drive" and were never listed. Drive had a bad
  * minute — which it periodically does, and which this app cannot prevent —
- * and because `savePhoto_` runs BEFORE the TikTok upload, a wobble in our own
+ * and because `savePhoto_` then ran BEFORE the TikTok upload, a wobble in our own
  * record-keeping stopped two products going live mid-broadcast.
  *
  * That is the wrong way round. The archive is ours; the listing is the
@@ -638,6 +638,9 @@ function savePhoto_(shopId, identifier, base64, mimeType, creatorName) {
  * more attempt a second later usually lands. If it still fails, the push
  * carries on with no archive URL and says so in the log, where TS-EXP-26 can
  * be matched against the SKU afterwards.
+ *
+ * Since 29 Nov a push calls this only once TikTok has taken it
+ * (archivePhotos_ in Product.gs), so a refused push no longer pays for it.
  */
 function savePhotoOptional_(shopId, identifier, base64, mimeType, creatorName) {
   var last = null;
@@ -800,7 +803,8 @@ function netExplainer_(cols) {
  * exportOrders_ has no per-sheet failsafe: one mismatch kills the whole
  * workbook AFTER every photo has been fetched, which on a stream night is the
  * export failing at the last step. The column count is now data-dependent —
- * it varies with whether any variation has a cost and with which buckets are non-zero — so
+ * it varies with which buckets are non-zero (the three cost columns are always
+ * there since 29 Nov, blank where no cost was typed) — so
  * "the header and the row obviously match" stopped being something a reader
  * can check by eye.
  *
@@ -947,10 +951,13 @@ function summaryTotalRow_(cols, totals, orderCount) {
   return ['TOTAL', '', '', Number(orderCount || 0)].concat(tallyValues_(cols, totals));
 }
 
-function itemHeader_(cols, withCost) {
-  var head = ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(tallyHeader_(cols));
-  if (withCost) head.push('Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold');
-  return head;
+function itemHeader_(cols) {
+  // The cost columns are always on the factory sheet, costed or not (Brien,
+  // 29 Nov: "cost columns i want it to always show moving forward"). A sheet
+  // whose shape depends on whether anyone typed a cost reads differently from
+  // one export to the next, and a blank cell says "no cost yet" just as well.
+  return ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(tallyHeader_(cols))
+    .concat(['Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold']);
 }
 
 /**
@@ -1013,27 +1020,28 @@ function unitPriceOf_(v) {
   return isFinite(listed) ? listed : 0;
 }
 
-function itemRow_(cols, v, withCost) {
+function itemRow_(cols, v) {
   var unitPrice = unitPriceOf_(v);
   var row = ['', String(v.seller_sku || ''), String(v.variation || ''), round2_(unitPrice)]
     .concat(tallyValues_(cols, v));
-  if (withCost) {
-    var has = v.cost_each || v.cost_each === 0;
-    row.push(has ? String(v.cost_currency || 'SGD') : '',
-             has ? round2_(v.cost_each) : '',
-             has ? round2_(v.cost_each * Number(v.sold_units || 0)) : '');
-  }
+  // Always the three cost cells, blank where no cost was typed, so every row
+  // stays the header's width (29 Nov).
+  var has = v.cost_each || v.cost_each === 0;
+  row.push(has ? String(v.cost_currency || 'SGD') : '',
+           has ? round2_(v.cost_each) : '',
+           has ? round2_(v.cost_each * Number(v.sold_units || 0)) : '');
   return row;
 }
 
-function itemTotalRow_(cols, totals, rows, withCost) {
+function itemTotalRow_(cols, totals, rows) {
   // Every figure here is the sum of the column above it, taken from the same
   // spec that wrote the column. Adding a column can no longer leave a TOTAL
   // that does not match it — and nor can the cost column, which is summed from
   // the rounded per-row figures rather than re-derived from the grand total.
   var row = ['', 'TOTAL', '', ''].concat(tallyValues_(cols, totals));
-  if (withCost) row = row.concat(costTotal_(rows));
-  return row;
+  // costTotal_ answers three blanks when nothing is costed, so the TOTAL is
+  // the header's width either way.
+  return row.concat(costTotal_(rows));
 }
 
 function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, actor) {
@@ -1147,17 +1155,17 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
       // listing's rows — a factory with no refunds is not shown a refund
       // column just because another factory in the same export had one.
       var itemCols = tallyColumns_(detail.variations);
-      // The cost typed when each variation was added, if any were. A listing
-      // with none gets no cost columns rather than three empty ones.
+      // The cost typed when each variation was added, if any were. The cost
+      // columns are always written (Brien, 29 Nov: "cost columns i want it to
+      // always show moving forward"); a variation with none gets blank cells.
       var costs = costIndex_(l.listing_id);
-      var withCost = false;
       detail.variations.forEach(function (v) {
         var c = costs[String(v.seller_sku || '')];
-        if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; withCost = true; }
+        if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; }
       });
-      var itemHeader = itemHeader_(itemCols, withCost);
+      var itemHeader = itemHeader_(itemCols);
       var itemRows = detail.variations.map(function (v) {
-        return itemRow_(itemCols, v, withCost);
+        return itemRow_(itemCols, v);
       });
 
       var top = listingTopRows_(l, window, itemCols);
@@ -1170,7 +1178,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
         s2.getRange(h0 + 1, 1, itemRows.length, itemHeader.length).setValues(itemRows);
       }
 
-      var tot = itemTotalRow_(itemCols, detail.totals, detail.variations, withCost);
+      var tot = itemTotalRow_(itemCols, detail.totals, detail.variations);
       s2.getRange(h0 + 1 + itemRows.length, 1, 1, tot.length)
         .setValues([tot]).setFontWeight('bold');
 

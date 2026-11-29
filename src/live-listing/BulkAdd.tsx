@@ -10,12 +10,47 @@ import {
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
   VALUE_NAME_MAX,
+  type CostCurrency,
+  type Violation,
 } from '../lib/tiktok-rules'
 import { enqueue } from '../offline/queue'
 import { api } from '../lib/api'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
 import CostField, { useCost } from './CostField'
+
+/**
+ * The shared details of a batch: everything Bulk Add asks for once.
+ *
+ * Kept by the screen that opens Bulk Add, not by Bulk Add itself, because the
+ * sheet unmounts it on close and the next batch is usually the same piece in
+ * more designs (29 Nov, for India).
+ */
+export interface BulkDetails {
+  name: string
+  price: string
+  stock: string
+  cost: string
+  currency?: CostCurrency
+}
+
+/** One picked photo: the full image to upload, a small one to look at. */
+interface BulkPhoto {
+  id: number
+  /** The full square JPEG. This is what goes to IndexedDB and on to TikTok. */
+  blob: Blob
+  /** Object URL of the small preview, for the tile and the draft. */
+  url: string
+  /** Optional words that tell this piece from the others, e.g. "peacock". */
+  design: string
+}
+
+/**
+ * Edge of the grid preview. A tile is under 100 px on a phone, so 300 px is
+ * already sharp on a 3x screen, and it is IMAGE_MIN_PX, which toSquareJpeg
+ * never goes below anyway.
+ */
+const PREVIEW_PX = 300
 
 /**
  * Bulk add: one set of details, many photos.
@@ -31,7 +66,13 @@ import CostField, { useCost } from './CostField'
  * Sharing one variant name across all twelve is safe even though TikTok
  * forbids duplicate values under an attribute: the identifier is prepended, so
  * "A5 Ceramic Bowl" and "A6 Ceramic Bowl" are distinct. Refine them
- * individually afterwards if a finish deserves its own name.
+ * individually afterwards if a finish deserves its own name — or give a photo
+ * its design here, under its tile, and it is added to that one's name.
+ *
+ * India (2–8 Dec) is the extreme case: forty one-piece items, same size, same
+ * cost, stock 1, differing only by design. Hence stock defaulting to 1, the
+ * details surviving from one batch to the next, and photos kept small in
+ * memory until they are queued.
  */
 export default function BulkAdd({
   shop,
@@ -39,6 +80,12 @@ export default function BulkAdd({
   startIdentifier,
   onSaved,
   costSupported = false,
+  embedded = false,
+  initial,
+  onDetailsChange,
+  roomLeft,
+  heldSeq,
+  onStateChange,
 }: {
   shop: Shop
   listing: Listing
@@ -46,16 +93,39 @@ export default function BulkAdd({
   startIdentifier: string
   /** The backend says it stores costs. Without it, no cost box. */
   costSupported?: boolean
-  /** After a save, with how many SKUs it numbered. */
-  onSaved: (count: number, renumbered: boolean) => Promise<void>
+  /**
+   * After a save, with how many SKUs it numbered. `partial` when the run
+   * stopped part way: the rest are still on screen, so do not close it.
+   */
+  onSaved: (count: number, renumbered: boolean, info: { partial: boolean }) => Promise<void>
+  /**
+   * Rendered inside a sheet that was opened to do exactly this: open straight
+   * away, and leave closing to the sheet's own X.
+   */
+  embedded?: boolean
+  /** The shared details the last batch left, read once on mount. */
+  initial?: BulkDetails
+  /** The shared details as they change, so the next batch can start from them. */
+  onDetailsChange?: (details: BulkDetails) => void
+  /** Variations this listing still has room for, when known. */
+  roomLeft?: number
+  /**
+   * The number this phone already holds for the listing (the screen's claim),
+   * when it is the first one shown. Bulk Add then reserves only the rest.
+   */
+  heldSeq?: number
+  /** Whether a save is running and how many photos are picked, for the close guard. */
+  onStateChange?: (state: { busy: boolean; photos: number }) => void
 }) {
-  const [open, setOpen] = useState(false)
-  const [photos, setPhotos] = useState<{ blob: Blob; url: string }[]>([])
-  const [name, setName] = useState('')
-  const [price, setPrice] = useState('')
+  const [open, setOpen] = useState(embedded)
+  const [photos, setPhotos] = useState<BulkPhoto[]>([])
+  const [name, setName] = useState(initial?.name ?? '')
+  const [price, setPrice] = useState(initial?.price ?? '')
   const unitCost = useCost()
-  const [stock, setStock] = useState('')
+  // One-piece items are the common case now (India, 29 Nov). Still editable.
+  const [stock, setStock] = useState(initial?.stock ?? '1')
   const [busy, setBusy] = useState(false)
+  const [reading, setReading] = useState<{ done: number; total: number } | null>(null)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
   // The batch was numbered from a later number than shown. Kept on screen.
@@ -63,144 +133,309 @@ export default function BulkAdd({
   const fileRef = useRef<HTMLInputElement | null>(null)
   const shootRef = useRef<HTMLInputElement | null>(null)
   const urls = useRef<string[]>([])
+  const nextId = useRef(0)
+  // State is a render behind: two taps in one frame both see busy === false.
+  // The ref is set synchronously, so the second tap finds it and does nothing.
+  const saving = useRef(false)
+  const alive = useRef(true)
 
-  // Object URLs are only freed on unmount, not per render — revoking one still
-  // shown in the grid would blank the thumbnail.
-  useEffect(
-    () => () => {
+  // Object URLs are freed on unmount, or when their photo is removed — never
+  // per render, since revoking one still shown in the grid would blank the
+  // thumbnail. A saved photo's URL is kept: its draft carries it as the
+  // preview for as long as this screen is up.
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
       urls.current.forEach((u) => URL.revokeObjectURL(u))
-    },
-    [],
-  )
+      urls.current = []
+    }
+  }, [])
+
+  // useCost starts empty, so the last batch's cost is put back once.
+  useEffect(() => {
+    if (initial?.cost) unitCost.setCost(initial.cost)
+    if (initial?.currency && initial.currency !== unitCost.currency) unitCost.setCurrency(initial.currency)
+    // Mount only: `initial` is a starting point, not a value to follow.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    onDetailsChange?.({ name, price, stock, cost: unitCost.cost, currency: unitCost.currency })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name, price, stock, unitCost.cost, unitCost.currency])
+
+  useEffect(() => {
+    onStateChange?.({ busy, photos: photos.length })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, photos.length])
 
   const parsed = parseIdentifier(startIdentifier)
   const prefix = parsed?.prefix ?? 'A'
   const firstSeq = parsed?.seq ?? 1
+  const idAt = (index: number) => formatIdentifier(prefix, firstSeq + index)
+  const range = (from: number, count: number) =>
+    count > 1
+      ? `${formatIdentifier(prefix, from)}–${formatIdentifier(prefix, from + count - 1)}`
+      : formatIdentifier(prefix, from)
 
-  // Preview against the first identifier: if the name is too long it will be
-  // too long for every photo, so it is worth seeing before adding twelve.
-  const sampleValueName = variantValueName(formatIdentifier(prefix, firstSeq), name)
+  // Preview against the first identifier: if the shared name is too long it
+  // will be too long for every photo, so it is worth seeing before adding
+  // twelve. Clipped as before — every tile loses the same words.
+  const sampleValueName = variantValueName(idAt(0), name)
   const variantProblems = name ? validateVariantName(sampleValueName) : []
+
+  // Each photo's own name. A design is checked unclipped: it is the only
+  // thing telling two pieces apart, and clipping it off would list two
+  // designs under one name.
+  const tiles = photos.map((photo, index) => {
+    const identifier = idAt(index)
+    const words = `${name} ${photo.design}`.trim()
+    const full = words ? `${identifier} ${words.replace(/\s+/g, ' ')}` : identifier
+    const valueName = variantValueName(identifier, words)
+    const tileProblems: Violation[] =
+      name.trim() && photo.design.trim()
+        ? validateVariantName(full).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
+        : []
+    return { identifier, words, full, valueName, problems: tileProblems }
+  })
+
+  // The preview shows the longest name, the one most likely to be too long.
+  const longest = tiles.reduce<(typeof tiles)[number] | null>(
+    (a, t) => (a === null || t.full.length > a.full.length ? t : a),
+    null,
+  )
+  const shownValueName = longest
+    ? longest.problems.length > 0
+      ? longest.full
+      : longest.valueName
+    : sampleValueName
+  const shownProblems = longest && longest.problems.length > 0 ? longest.problems : variantProblems
 
   async function addFiles(files: FileList | null) {
     if (!files?.length) return
     setError('')
-    const accepted: { blob: Blob; url: string }[] = []
-    for (const file of Array.from(files)) {
-      try {
-        // Same square-crop path as a live capture, so a gallery photo and a
-        // camera shot reach TikTok identically.
-        const blob = await toSquareJpeg(file)
-        const url = URL.createObjectURL(blob)
-        urls.current.push(url)
-        accepted.push({ blob, url })
-      } catch {
-        setError(`Could not read ${file.name}. Skipped it.`)
+    const list = Array.from(files)
+    const skipped: string[] = []
+    setReading({ done: 0, total: list.length })
+    try {
+      for (const [index, file] of list.entries()) {
+        setReading({ done: index + 1, total: list.length })
+        try {
+          // Same square-crop path as a live capture, so a gallery photo and a
+          // camera shot reach TikTok identically.
+          const blob = await toSquareJpeg(file)
+          // Forty full-size images decoded in a grid is what makes a phone
+          // reload the page mid-batch. The tile gets a small copy; the full
+          // one waits, encoded, for the queue.
+          let small: Blob = blob
+          try {
+            small = await toSquareJpeg(blob, { target: PREVIEW_PX, quality: 0.7 })
+          } catch {
+            /* the full one will do for the tile */
+          }
+          const url = URL.createObjectURL(small)
+          if (!alive.current) {
+            URL.revokeObjectURL(url)
+            return
+          }
+          urls.current.push(url)
+          const photo: BulkPhoto = { id: nextId.current++, blob, url, design: '' }
+          // Added as each one finishes, so forty photos show up one by one
+          // rather than all at once after a long blank wait.
+          setPhotos((prev) => [...prev, photo])
+        } catch {
+          skipped.push(file.name)
+        }
       }
+    } finally {
+      if (alive.current) setReading(null)
     }
-    setPhotos((prev) => [...prev, ...accepted])
+    // One message for all of them: one per file would leave only the last.
+    if (skipped.length > 0 && alive.current) {
+      setError(`Could not read ${skipped.join(', ')}. Skipped ${skipped.length === 1 ? 'it' : 'them'}.`)
+    }
   }
 
-  function removePhoto(index: number) {
-    setPhotos((prev) => prev.filter((_, i) => i !== index))
+  function removePhoto(id: number) {
+    const gone = photos.find((p) => p.id === id)
+    if (gone) {
+      URL.revokeObjectURL(gone.url)
+      urls.current = urls.current.filter((u) => u !== gone.url)
+    }
+    setPhotos((prev) => prev.filter((p) => p.id !== id))
   }
 
-  const problems = [
+  function setDesign(id: number, design: string) {
+    setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, design } : p)))
+  }
+
+  function clearDetails() {
+    setName('')
+    setPrice('')
+    setStock('1')
+    // The currency is kept, as on the single form.
+    unitCost.setCost('')
+  }
+
+  const problems: Violation[] = [
     ...variantProblems,
     ...(name.trim() ? [] : [{ field: 'variant_name', message: 'Variant name is required.' }]),
+    ...tiles.flatMap((t) => t.problems),
     ...validatePrice(price),
     ...(costSupported ? validateCost(unitCost.cost) : []),
     ...validateStock(Number.parseInt(stock, 10)),
     ...(photos.length === 0 ? [{ field: 'photos', message: 'Add at least one photo.' }] : []),
   ]
+  // Every reason List is greyed out, beside it. The empty grid is left out:
+  // the buttons above already say what to do. Messages the preview box shows
+  // are not repeated.
+  const listProblems = [
+    ...new Set(
+      problems
+        .filter((p) => p.field !== 'photos')
+        .map((p) => p.message)
+        .filter((m) => !shownProblems.some((s) => s.message === m)),
+    ),
+  ]
 
   async function saveAll() {
+    if (saving.current) return
     if (problems.length > 0) {
       setError(problems[0]!.message)
       return
     }
+    saving.current = true
     setBusy(true)
     setError('')
     setNotice('')
 
-    // The whole run, reserved together, so the other phone cannot be given a
-    // number inside it. With no answer (no signal, an older backend that
-    // reserves one number), the numbers shown are used, as before.
-    let start = firstSeq
-    if (listing.listing_id && photos.length > 0) {
-      try {
-        const r = await api.reserveIdentifier(listing.listing_id, prefix, firstSeq, photos.length)
-        if (r.prefix === prefix && typeof r.last === 'number' && r.last - r.seq + 1 >= photos.length) {
-          start = r.seq
-        }
-      } catch {
-        /* the numbers shown stand */
-      }
-    }
-    const renumbered = start !== firstSeq
-    if (renumbered) {
-      setNotice(
-        `${formatIdentifier(prefix, firstSeq)} was taken by the other phone, so these are ` +
-          `${formatIdentifier(prefix, start)} to ${formatIdentifier(prefix, start + photos.length - 1)}. Label the boxes with these.`,
-      )
-    }
-
+    // What is on screen now is the batch, even if state moves on under it.
+    const batch = photos.map((photo, index) => ({ photo, words: tiles[index]!.words }))
     let saved = 0
-    for (const [index, photo] of photos.entries()) {
-      const identifier = formatIdentifier(prefix, start + index)
-      setProgress(`Saving ${identifier} — ${index + 1} of ${photos.length}`)
+    let start = firstSeq
+    let renumbered = false
+    let failure = ''
 
-      // Upload each photo as we go rather than all at once: on a factory
-      // connection a dozen parallel uploads is how you get a dozen timeouts.
-      // Nothing is uploaded here. The blob goes to IndexedDB with the draft and
-      // is encoded at push time, so a gallery added with no signal is not a
-      // failure — it is just work waiting.
+    try {
+      try {
+        // The whole run, reserved together, so the other phone cannot be
+        // given a number inside it. With no answer (no signal, an older
+        // backend that reserves one number), the numbers shown are used, as
+        // before.
+        if (listing.listing_id && batch.length > 0) {
+          // The reservation can take up to its 30 s timeout on a poor
+          // connection. Without this the button just says "Listing…".
+          setProgress(`Reserving ${range(firstSeq, batch.length)}…`)
+          try {
+            const fits = (r: { prefix: string; seq: number; last?: number }, n: number) =>
+              r.prefix === prefix && typeof r.last === 'number' && r.last - r.seq + 1 >= n
+            // The screen already holds the first number: the listing screen
+            // reserved it for this phone (useIdentifierClaim). Asking for the
+            // whole run from that number again was answered from the NEXT one,
+            // so every batch came out one later than its tiles and blamed the
+            // other phone (review, 29 Nov). So only the rest is reserved, and
+            // a batch of one needs nothing more.
+            const holdsFirst = heldSeq === firstSeq
+            if (holdsFirst && batch.length === 1) {
+              start = firstSeq
+            } else if (holdsFirst) {
+              const rest = await api.reserveIdentifier(listing.listing_id, prefix, firstSeq + 1, batch.length - 1)
+              if (fits(rest, batch.length - 1) && rest.seq === firstSeq + 1) {
+                start = firstSeq
+              } else {
+                // The other phone took a number straight after ours: the run
+                // cannot follow on, so it is reserved whole, further up.
+                const whole = await api.reserveIdentifier(listing.listing_id, prefix, firstSeq, batch.length)
+                if (fits(whole, batch.length)) start = whole.seq
+              }
+            } else {
+              const r = await api.reserveIdentifier(listing.listing_id, prefix, firstSeq, batch.length)
+              if (fits(r, batch.length)) start = r.seq
+            }
+          } catch {
+            /* the numbers shown stand */
+          }
+        }
+        renumbered = start !== firstSeq
+        if (renumbered) {
+          setNotice(
+            `${formatIdentifier(prefix, firstSeq)} was taken by the other phone, so these are ` +
+              `${formatIdentifier(prefix, start)} to ${formatIdentifier(prefix, start + batch.length - 1)}. Label the boxes with these.`,
+          )
+        }
 
-      const draft: Draft = {
-        draft_id: crypto.randomUUID(),
-        listing_id: listing.listing_id,
-        stream_id: listing.listing_id,
-        // Only set when a listing has filled up and its work moves to a new one.
-        continues_from: null,
-        shop_id: shop.shop_id,
-        identifier,
-        // The listing's product title, carried for the record. It is the
-        // listing's to set, not this form's.
-        title: listing.product_name ?? shop.brand,
-        variant_name: name.trim(),
-        price,
-        ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
-        stock: Number.parseInt(stock, 10),
-        weight_kg: DEFAULT_WEIGHT_KG,
-        dimensions: { ...DEFAULT_DIMENSIONS },
-        include_dims_in_title: false,
-        image_preview: photo.url,
-        tiktok_image_uri: null,
-        tiktok_attribute_image_uri: null,
-        status: 'queued',
-        error: null,
-        idempotency_key: crypto.randomUUID(),
-        created_at: new Date(Date.now() + index).toISOString(),
+        for (const [index, { photo, words }] of batch.entries()) {
+          const identifier = formatIdentifier(prefix, start + index)
+          setProgress(`Saving ${identifier} — ${index + 1} of ${batch.length}`)
+
+          // Upload each photo as we go rather than all at once: on a factory
+          // connection a dozen parallel uploads is how you get a dozen timeouts.
+          // Nothing is uploaded here. The blob goes to IndexedDB with the draft and
+          // is encoded at push time, so a gallery added with no signal is not a
+          // failure — it is just work waiting.
+
+          const draft: Draft = {
+            draft_id: crypto.randomUUID(),
+            listing_id: listing.listing_id,
+            stream_id: listing.listing_id,
+            // Only set when a listing has filled up and its work moves to a new one.
+            continues_from: null,
+            shop_id: shop.shop_id,
+            identifier,
+            // The listing's product title, carried for the record. It is the
+            // listing's to set, not this form's.
+            title: listing.product_name ?? shop.brand,
+            // The shared name, plus this photo's design when it has one.
+            variant_name: words,
+            price,
+            ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
+            stock: Number.parseInt(stock, 10),
+            weight_kg: DEFAULT_WEIGHT_KG,
+            dimensions: { ...DEFAULT_DIMENSIONS },
+            include_dims_in_title: false,
+            // The small preview: the queue shows a thumbnail, never the full image.
+            image_preview: photo.url,
+            tiktok_image_uri: null,
+            tiktok_attribute_image_uri: null,
+            status: 'queued',
+            error: null,
+            idempotency_key: crypto.randomUUID(),
+            created_at: new Date(Date.now() + index).toISOString(),
+          }
+          await enqueue(draft, photo.blob)
+          saved += 1
+        }
+      } catch (cause) {
+        // Most likely the phone's storage is full. What was queued stays
+        // queued; the rest stay on screen so List saves only them.
+        failure = cause instanceof Error ? cause.message : String(cause)
+      } finally {
+        setProgress('')
       }
-      await enqueue(draft, photo.blob)
-      saved += 1
-    }
 
-    setProgress('')
-    setBusy(false)
-    await onSaved(saved, renumbered)
+      const savedIds = new Set(batch.slice(0, saved).map((b) => b.photo.id))
+      if (alive.current) {
+        // Only the photos. The details are kept for the next batch: in India
+        // it is the same piece in another forty designs (29 Nov). "Clear
+        // details" is there for when it is not.
+        setPhotos((prev) => prev.filter((p) => !savedIds.has(p.id)))
+        if (failure) {
+          setError(
+            `Saved ${saved} of ${batch.length}. ${formatIdentifier(prefix, start + saved)} and later were not saved: ${failure}`,
+          )
+        }
+      }
 
-    if (saved === photos.length) {
-      setPhotos([])
-      setName('')
-      setPrice('')
-      setStock('')
-      // The next batch is another product: its cost is not this one's.
-      // The currency is kept, as on the single form.
-      unitCost.setCost('')
+      const partial = saved < batch.length
+      if (saved > 0) await onSaved(saved, renumbered, { partial })
+
       // Renumbered: stay open, so the new numbers are read before the boxes
       // are labelled.
-      if (!renumbered) setOpen(false)
+      if (!partial && !renumbered && !embedded && alive.current) setOpen(false)
+    } finally {
+      saving.current = false
+      if (alive.current) setBusy(false)
     }
   }
 
@@ -215,15 +450,30 @@ export default function BulkAdd({
     )
   }
 
+  const pickDisabled = busy || reading !== null
+  const overflow = roomLeft !== undefined && photos.length > roomLeft
+
   return (
     <div className="bg-raised border border-line2 rounded-xl p-4 space-y-4">
       <div className="flex items-center gap-2">
-        <p className="text-xs text-muted font-medium uppercase tracking-wide flex-1">
+        <p className="text-xs text-muted font-medium uppercase tracking-wide flex-1 min-w-0">
           Bulk add — {photos.length === 0 ? 'pick photos' : `${photos.length} photos`}
         </p>
-        <button onClick={() => setOpen(false)} className="text-xs text-faint hover:text-fg">
-          Close
+        {/* The details are kept between batches, so there needs to be a way
+            to start the next product from blank. */}
+        <button
+          onClick={clearDetails}
+          disabled={busy}
+          className="min-h-11 shrink-0 text-xs text-muted underline underline-offset-3 hover:text-fg disabled:opacity-40"
+        >
+          Clear details
         </button>
+        {/* Inside a sheet the sheet's own X closes it; two closes is one too many. */}
+        {!embedded && (
+          <button onClick={() => setOpen(false)} disabled={busy} className="min-h-11 shrink-0 text-xs text-faint hover:text-fg">
+            Close
+          </button>
+        )}
       </div>
 
       {/* Two buttons, because one picker cannot be both. A multi-select
@@ -234,13 +484,15 @@ export default function BulkAdd({
       <div className="grid grid-cols-2 gap-2">
         <button
           onClick={() => shootRef.current?.click()}
-          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors"
+          disabled={pickDisabled}
+          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
         >
           Take photo
         </button>
         <button
           onClick={() => fileRef.current?.click()}
-          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors"
+          disabled={pickDisabled}
+          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
         >
           Choose photos
         </button>
@@ -269,27 +521,67 @@ export default function BulkAdd({
         }}
       />
 
+      {reading && (
+        <p role="status" className="text-xs text-info">
+          Reading photos {reading.done} of {reading.total}…
+        </p>
+      )}
+
       {photos.length > 0 && (
-        <div className="grid grid-cols-4 gap-2">
-          {photos.map((photo, index) => (
-            <div key={photo.url} className="relative">
-              <img src={photo.url} alt="" className="w-full aspect-square object-cover rounded-lg" />
-              {/* The identifier each photo will get, so the mapping is visible
-                  before committing a dozen SKUs. */}
-              <span className="absolute bottom-0 left-0 right-0 text-[10px] text-center bg-scrim text-identifier font-mono rounded-b-lg">
-                {formatIdentifier(prefix, firstSeq + index)}
-              </span>
-              <button
-                onClick={() => removePhoto(index)}
-                disabled={busy}
-                className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-scrim text-fg2 hover:text-bad text-xs leading-none"
-                aria-label="Remove photo"
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-          ))}
+        // Three across on a phone, so the design box under each is wide
+        // enough to type in at 320 px.
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+          {photos.map((photo, index) => {
+            const tile = tiles[index]!
+            const flagged = tile.problems.length > 0
+            return (
+              <div key={photo.id} className="flex flex-col gap-1 min-w-0">
+                <div className="relative">
+                  <img
+                    src={photo.url}
+                    alt=""
+                    decoding="async"
+                    className={`w-full aspect-square object-cover rounded-lg ${flagged ? 'ring-2 ring-warn' : ''}`}
+                  />
+                  {/* The identifier each photo will get, so the mapping is visible
+                      before committing a dozen SKUs. */}
+                  <span className="absolute bottom-0 left-0 right-0 text-[10px] text-center bg-scrim text-identifier font-mono rounded-b-lg">
+                    {tile.identifier}
+                  </span>
+                  <button
+                    onClick={() => removePhoto(photo.id)}
+                    disabled={busy}
+                    className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-scrim text-fg2 hover:text-bad text-xs leading-none"
+                    aria-label={`Remove photo ${tile.identifier}`}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+                {/* What tells this piece from the others, added to its name.
+                    Optional: the identifier already makes every name unique. */}
+                <input
+                  value={photo.design}
+                  onChange={(e) => setDesign(photo.id, e.target.value)}
+                  disabled={busy}
+                  placeholder="design (optional)"
+                  aria-label={`Design for ${tile.identifier}`}
+                  aria-invalid={flagged || undefined}
+                  className={`w-full min-w-0 h-8 bg-sunken border rounded-md px-1.5 text-[11px] text-fg outline-none focus:border-accent ${
+                    flagged ? 'border-warn-line text-warn' : 'border-line'
+                  }`}
+                />
+              </div>
+            )
+          })}
         </div>
+      )}
+
+      {overflow && (
+        <p className="text-xs text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2">
+          Only {Math.max(0, roomLeft!)} fit on this listing. The other{' '}
+          {photos.length - Math.max(0, roomLeft!)} will wait in the queue until you tap “Start continuation
+          listing” there.
+        </p>
       )}
 
       <div className="flex flex-col gap-1">
@@ -340,10 +632,10 @@ export default function BulkAdd({
 
       <div className="bg-sunken rounded-lg px-3 py-2">
         <p className="text-xs text-faint mb-0.5">
-          Buyer sees, first of them — {sampleValueName.length}/{VALUE_NAME_MAX} max
+          Buyer sees, {longest ? 'longest of them' : 'first of them'} — {shownValueName.length}/{VALUE_NAME_MAX} max
         </p>
-        <p className="text-sm font-mono text-fg break-words no-inflate">{sampleValueName}</p>
-        {variantProblems.map((p) => (
+        <p className="text-sm font-mono text-fg break-words no-inflate">{shownValueName}</p>
+        {shownProblems.map((p) => (
           <p key={p.message} className="text-xs text-warn mt-1">
             {p.message}
           </p>
@@ -358,16 +650,22 @@ export default function BulkAdd({
         </p>
       )}
 
+      {listProblems.length > 0 && (
+        <ul className="space-y-0.5" aria-label="Why List is not ready">
+          {listProblems.map((m) => (
+            <li key={m} className="text-xs text-warn">
+              {m}
+            </li>
+          ))}
+        </ul>
+      )}
+
       <button
         onClick={saveAll}
-        disabled={busy || problems.length > 0}
-        className="w-full text-sm px-4 py-2.5 bg-accent hover:bg-accent-hover disabled:opacity-40 text-fg rounded-lg transition-colors"
+        disabled={busy || reading !== null || problems.length > 0}
+        className="w-full min-h-11 text-sm px-4 py-2.5 bg-accent hover:bg-accent-hover disabled:opacity-40 text-fg rounded-lg transition-colors"
       >
-        {busy
-          ? 'Listing…'
-          : photos.length > 0
-            ? `List ${photos.length} SKUs — ${formatIdentifier(prefix, firstSeq)} to ${formatIdentifier(prefix, firstSeq + photos.length - 1)}`
-            : 'List'}
+        {busy ? 'Listing…' : photos.length > 0 ? `List ${photos.length} — ${range(firstSeq, photos.length)}` : 'List'}
       </button>
     </div>
   )

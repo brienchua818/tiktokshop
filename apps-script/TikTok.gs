@@ -319,6 +319,28 @@ function ttThrottled_(res, parsed) {
   return res.getResponseCode() === 429 || parsed.code === 36009002;
 }
 
+/**
+ * An answer that says "not now" rather than "no": a server error behind
+ * TikTok's gateway (HTTP 5xx), no JSON at all (code -1, an HTML error page or
+ * an empty body), or throttling that outlasted ttFetch_'s one backoff (HTTP
+ * 429 or 36009002).
+ *
+ * Asked of a PARSED answer, so it works on what ttFetch_ and ttFetchAll_
+ * return; the HTTP status rides on it out of sight (see ttParse_). A refusal
+ * with a real TikTok code — a title, a warehouse, a duplicate value — is a
+ * decision and is never transient: resending it is refused identically and
+ * costs part of the shop's daily allowance.
+ *
+ * Why it matters (India, 2-8 Dec): Bulk Add queues dozens of pushes back to
+ * back, and one bad minute at TikTok's gateway used to park every one of
+ * them as "refused" for a person to retry by hand mid-broadcast.
+ */
+function ttTransient_(r) {
+  if (!r) return true;
+  var status = Number(r.httpStatus) || 0;
+  return r.code === -1 || status >= 500 || status === 429 || r.code === 36009002;
+}
+
 function ttFetch_(prefix, method, path, extraQuery, payload) {
   var req = ttRequest_(prefix, method, path, extraQuery, payload);
   var res = UrlFetchApp.fetch(req.url, req.opts);

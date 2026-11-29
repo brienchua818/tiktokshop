@@ -6,8 +6,10 @@
  * the rules the sender has to keep whatever drives it.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { drainQueue, isDraining, kickQueue, onQueueChange, startQueueRunner, type RunnerDeps } from './runner'
-import { afterAttempt, type QueuedDraft } from './queue'
+import {
+  drainQueue, isDraining, kickQueue, onQueueChange, screenKeeper, startQueueRunner, stillMoving, type RunnerDeps,
+} from './runner'
+import { afterAttempt, MAX_AUTO_ATTEMPTS, PARKED, type QueuedDraft } from './queue'
 
 function draft(i: number, over: Partial<QueuedDraft> = {}): QueuedDraft {
   return {
@@ -240,5 +242,142 @@ describe('with Web Locks', () => {
       if (had) Object.defineProperty(nav, 'locks', had)
       else delete nav.locks
     }
+  })
+})
+
+/** A Wake Lock API that records what it was asked, and can refuse. */
+function fakeLocker(opts: { refuse?: boolean } = {}) {
+  const state = { requests: 0, active: 0, sentinels: [] as Array<{ released: boolean; release: () => Promise<void>; fire: () => void }> }
+  const locker = {
+    request: vi.fn(async (_type: 'screen') => {
+      state.requests++
+      if (opts.refuse) throw new DOMException('Battery low', 'NotAllowedError')
+      let onRelease: (() => void) | null = null
+      const s = {
+        released: false,
+        release: async () => {
+          if (s.released) return
+          s.released = true
+          state.active--
+          onRelease?.()
+        },
+        addEventListener: (_t: 'release', l: () => void) => { onRelease = l },
+        // What the browser does by itself when the app is hidden.
+        fire: () => { void s.release() },
+      }
+      state.active++
+      state.sentinels.push(s)
+      return s
+    }),
+  }
+  return { locker, state }
+}
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+describe('keeping the screen on while a burst uploads (India, 2-8 Dec)', () => {
+  it('counts as moving what is queued, uploading or waiting out a retry, not what waits for a person', () => {
+    expect(stillMoving([
+      draft(1), draft(2, { status: 'uploading' }), draft(3, { status: 'failed', attempts: 1, retryAfter: 1 }),
+      draft(4, { status: 'pushed', settled: true }),
+      draft(5, { status: 'failed', attempts: MAX_AUTO_ATTEMPTS }),
+      draft(6, { status: 'failed', attempts: 1, retryAfter: PARKED }),
+    ])).toBe(3)
+  })
+
+  it('holds one lock while there is work and lets go when the queue empties', async () => {
+    const { locker, state } = fakeLocker()
+    const k = screenKeeper(() => locker)
+    k.want(true)
+    k.want(true)
+    await tick()
+    expect([state.requests, state.active, k.held()]).toEqual([1, 1, true])
+    k.want(false)
+    await tick()
+    expect([state.active, k.held()]).toEqual([0, false])
+  })
+
+  it('takes it again on return, after the browser dropped it on hiding', async () => {
+    const { locker, state } = fakeLocker()
+    const k = screenKeeper(() => locker)
+    k.want(true)
+    await tick()
+    state.sentinels[0]!.fire()
+    expect(k.held()).toBe(false)
+    k.resume()
+    await tick()
+    expect([state.requests, state.active, k.held()]).toEqual([2, 1, true])
+  })
+
+  it('lets go of a lock granted after the queue had already emptied', async () => {
+    const { locker, state } = fakeLocker()
+    const k = screenKeeper(() => locker)
+    k.want(true)
+    k.want(false)                                     // before the browser answered
+    await tick()
+    expect([state.active, k.held()]).toEqual([0, false])
+  })
+
+  it('without the API, or refused, does nothing and throws nothing', async () => {
+    const none = screenKeeper(() => undefined)
+    expect(() => { none.want(true); none.resume(); none.stop() }).not.toThrow()
+    const { locker, state } = fakeLocker({ refuse: true })
+    const k = screenKeeper(() => locker)
+    k.want(true)
+    await tick()
+    expect([state.requests, k.held()]).toEqual([1, false])
+    const broken = screenKeeper(() => { throw new Error('policy') })
+    expect(() => broken.want(true)).not.toThrow()
+  })
+
+  it('the runner holds it through a burst, whoever kicked the pass, and lets go after the last push', async () => {
+    const { locker, state } = fakeLocker()
+    const w = world(Array.from({ length: 6 }, (_, i) => draft(i + 1)), 5)
+    const held: boolean[] = []
+    const keeper = screenKeeper(() => locker)
+    const stop = startQueueRunner({ ...w.deps, push: async (d) => { held.push(keeper.held()); await w.deps.push(d) } }, keeper)
+    await idle()
+    // A pass started by a screen, with its own deps, still reports to it.
+    w.store.set('d7', draft(7))
+    await drainQueue({ ...w.deps, push: async (d) => { held.push(keeper.held()); await w.deps.push(d) } })
+    await tick()
+    expect(w.state.pushed).toHaveLength(7)
+    // Granted while the first push set out, held for the rest of the burst.
+    expect(held.slice(1, 6).every(Boolean)).toBe(true)
+    // Let go between the bursts, asked for again by the screen-kicked pass.
+    expect(state.requests).toBe(2)
+    expect([state.active, keeper.held()]).toEqual([0, false])
+    stop()
+  })
+
+  it('lets go while the phone is offline, and takes it again when the signal is back', async () => {
+    const { locker } = fakeLocker()
+    const w = world([draft(1, { status: 'failed', attempts: 1, retryAfter: Date.now() + 60_000 })])
+    const keeper = screenKeeper(() => locker)
+    const stop = startQueueRunner(w.deps, keeper)
+    await idle()
+    await tick()
+    expect(keeper.held()).toBe(true)
+    w.state.online = false
+    await drainQueue(w.deps)
+    await tick()
+    expect(keeper.held()).toBe(false)                  // nothing can move offline
+    w.state.online = true
+    await drainQueue(w.deps)
+    await tick()
+    expect(keeper.held()).toBe(true)
+    stop()
+  })
+
+  it('lets go when the runner stops (sign-out)', async () => {
+    const { locker, state } = fakeLocker()
+    const w = world([draft(1, { status: 'failed', attempts: 1, retryAfter: Date.now() + 60_000 })])
+    const keeper = screenKeeper(() => locker)
+    const stop = startQueueRunner(w.deps, keeper)
+    await idle()
+    await tick()
+    expect(keeper.held()).toBe(true)                   // a retry is still to come
+    stop()
+    await tick()
+    expect([state.active, keeper.held()]).toEqual([0, false])
   })
 })

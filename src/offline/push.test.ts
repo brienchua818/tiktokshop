@@ -257,3 +257,155 @@ describe('cost per variation (29 Nov)', () => {
     expect('cost' in body || 'cost_currency' in body).toBe(false)
   })
 })
+
+describe('a Bulk Add burst (India, 2-8 Dec)', () => {
+  it('saves each draft and its photo together: the sender never reads a draft without its photo', async () => {
+    // One snapshot of both stores at a time, as often as the database will
+    // answer, while sixty saves go in. A draft committed before its photo
+    // shows up here as an orphan; with the two in one write it cannot.
+    const snapshot = () =>
+      new Promise<{ drafts: string[]; photos: string[] }>((resolve, reject) => {
+        const open = indexedDB.open('tikshop')
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const db = open.result
+          const t = db.transaction(['drafts', 'photos'], 'readonly')
+          const d = t.objectStore('drafts').getAllKeys()
+          const p = t.objectStore('photos').getAllKeys()
+          t.oncomplete = () => {
+            db.close()
+            resolve({ drafts: d.result.map(String), photos: p.result.map(String) })
+          }
+        }
+      })
+    const orphans = new Set<string>()
+    let looks = 0
+    let done = false
+    const reader = (async () => {
+      while (!done) {
+        const { drafts, photos } = await snapshot()
+        looks++
+        for (const id of drafts) if (!photos.includes(id)) orphans.add(id)
+      }
+    })()
+    const saves = Array.from({ length: 60 }, () => enqueue(draft(), photo()))
+    await Promise.all(saves)
+    done = true
+    await reader
+    expect(looks).toBeGreaterThan(1)
+    expect([...orphans]).toEqual([])
+  })
+
+  it('stores exactly what it stored before', async () => {
+    const { getPhoto } = await import('./queue')
+    const d = draft()
+    const q = await enqueue(d, photo())
+    expect(await row(q.draft_id)).toEqual({ ...d, attempts: 0, retryAfter: 0, settled: false })
+    expect((await getPhoto(q.draft_id))?.size).toBe(4)
+    const bare = await enqueue(draft(), null)
+    expect(await getPhoto(bare.draft_id)).toBeUndefined()
+  })
+
+  it('asks the browser to keep its storage, once', async () => {
+    const { keepStorage, resetKeepStorageForTests } = await import('./queue')
+    resetKeepStorageForTests()
+    const persist = vi.fn(async () => true)
+    Object.defineProperty(navigator, 'storage', { configurable: true, value: { persist, persisted: async () => false } })
+    try {
+      await enqueue(draft(), photo())
+      await enqueue(draft(), photo())
+      expect(await keepStorage()).toBe(true)
+      expect(persist).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined })
+      resetKeepStorageForTests()
+    }
+  })
+
+  it('without the storage API, or refused, saving still works', async () => {
+    const { keepStorage, resetKeepStorageForTests } = await import('./queue')
+    resetKeepStorageForTests()
+    Object.defineProperty(navigator, 'storage', {
+      configurable: true,
+      value: { persist: () => Promise.reject(new Error('denied')) },
+    })
+    try {
+      const q = await enqueue(draft(), photo())
+      expect(await keepStorage()).toBe(false)
+      expect((await row(q.draft_id)).status).toBe('queued')
+    } finally {
+      Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined })
+      resetKeepStorageForTests()
+    }
+  })
+
+  const full = () => Promise.reject(new ApiError(409, 'This listing has 100 variations, the most TikTok allows.', 'LISTING_FULL'))
+
+  it('crossing 100 parks every draft behind it with one backend push, not one each', async () => {
+    const qs = []
+    for (let i = 0; i < 40; i++) qs.push(await enqueue(draft(), photo()))
+    ctl.push = full
+    await drainQueue()
+    expect(api.pushDraft).toHaveBeenCalledTimes(1)
+    for (const q of qs) {
+      const r = await row(q.draft_id)
+      expect(isStuck(r)).toBe(true)
+      expect(r.error).toMatch(/^\[listing-full\] This listing has 100/)
+      expect([r.status, r.attempts, r.retryAfter]).toEqual(['failed', MAX_AUTO_ATTEMPTS, Number.MAX_SAFE_INTEGER])
+    }
+  })
+
+  it('leaves alone what is not waiting on that listing', async () => {
+    const first = await enqueue(draft(), photo())
+    const sent = await enqueue(draft(), photo())
+    await updateDraft(sent.draft_id, { status: 'pushed', settled: true })
+    const refused = await enqueue(draft(), photo())
+    await updateDraft(refused.draft_id, { status: 'failed', error: 'Title too short', attempts: 1, retryAfter: PARKED })
+    const other = await enqueue({ ...draft(), listing_id: 'L2', stream_id: 'L2' }, photo())
+    // Tried once and timed out: it may already be on TikTok as the 100th, so
+    // it goes through its own push rather than to the continuation listing.
+    const unclear = await enqueue(draft(), photo())
+    await updateDraft(unclear.draft_id, { status: 'failed', error: 'Timed out', attempts: 1, retryAfter: Date.now() + 5000 })
+    const waiting = await enqueue(draft(), photo())
+    ctl.push = full
+    await pushOne(await row(first.draft_id))
+    expect(isStuck(await row(unclear.draft_id))).toBe(false)
+    expect((await row(unclear.draft_id)).error).toBe('Timed out')
+    expect((await row(sent.draft_id)).status).toBe('pushed')
+    expect((await row(refused.draft_id)).error).toBe('Title too short')
+    expect((await row(other.draft_id)).status).toBe('queued')
+    expect(isStuck(await row(waiting.draft_id))).toBe(true)
+  })
+
+  it('"Start continuation listing" then moves them all, and the first creates it as before', async () => {
+    const { startContinuationListing } = await import('../live-listing/DraftQueue')
+    const { needsAttention } = await import('./queue')
+    const { LISTING_FULL_MARKER } = await import('./push')
+    const qs = []
+    for (let i = 0; i < 5; i++) qs.push(await enqueue(draft(), photo()))
+    ctl.push = full
+    await drainQueue()
+
+    // What the banner's button does, on what the banner counts.
+    const parked = needsAttention((await allDrafts()).filter((d) => d.listing_id === 'L1'))
+      .filter((d) => d.error?.includes(LISTING_FULL_MARKER))
+    expect(parked.map((d) => d.draft_id)).toEqual(qs.map((q) => q.draft_id))
+    for (const d of parked) await startContinuationListing(d, 'S2')
+
+    vi.mocked(api.pushDraft).mockClear()
+    ctl.push = () => Promise.resolve({ mode: 'listing_created', listing_id: 'L9', product_id: 'L9' })
+    let first = true
+    vi.mocked(api.pushDraft).mockImplementation((() => {
+      const mode = first ? 'listing_created' : 'variation_added'
+      first = false
+      return Promise.resolve({ mode, listing_id: 'L9', product_id: 'L9' })
+    }) as never)
+    await drainQueue()
+    const bodies = vi.mocked(api.pushDraft).mock.calls.map((c) => c[0] as Record<string, unknown>)
+    expect(bodies).toHaveLength(5)
+    expect([bodies[0]!.listing_id, bodies[0]!.continues_from]).toEqual([undefined, 'L1'])
+    expect(bodies.slice(1).every((b) => b.listing_id === 'L9')).toBe(true)
+    for (const q of qs) expect((await row(q.draft_id)).status).toBe('pushed')
+    vi.mocked(api.pushDraft).mockImplementation((() => ctl.push!()) as never)
+  })
+})

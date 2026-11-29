@@ -4,7 +4,8 @@
  *
  * Shown only when the backend says it stores costs: the app deploys on push,
  * the backend waits for a hand paste, and an older backend would drop a cost
- * without a word. And a cost belongs to one batch, not the next.
+ * without a word. The cost is kept for the next batch, which in India is the
+ * same piece in more designs, until "Clear details" (29 Nov).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act } from 'react'
@@ -14,7 +15,7 @@ import { createRoot } from 'react-dom/client'
 
 const { enqueue, onSaved, reserve } = vi.hoisted(() => ({
   enqueue: vi.fn(async (..._a: unknown[]) => {}),
-  onSaved: vi.fn(async (_n: number, _r: boolean) => {}),
+  onSaved: vi.fn(async (_n: number, _r: boolean, _i: { partial: boolean }) => {}),
   reserve: vi.fn(async (..._a: unknown[]): Promise<unknown> => { throw new Error('no backend in this test') }),
 }))
 vi.mock('../lib/api', async (orig) => {
@@ -69,7 +70,7 @@ describe('Bulk Add cost', () => {
     expect(byPlaceholder(el, 'Cost each')).not.toBeNull()
   })
 
-  it('saves the cost on every variation, then clears it for the next batch', async () => {
+  it('saves the cost on every variation, and keeps it for the next batch', async () => {
     const el = await render(true)
     const files = el.querySelector<HTMLInputElement>('input[type=file][multiple]')!
     const file = new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' })
@@ -82,16 +83,19 @@ describe('Bulk Add cost', () => {
       type(byPlaceholder(el, '50')!, '3')
       type(byPlaceholder(el, 'Cost each')!, '4.50')
     })
-    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ SKUs/.test(b.textContent?.trim() || ''))!
+    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ —/.test(b.textContent?.trim() || ''))!
     await act(async () => save.click())
     await flush()
     expect(enqueue).toHaveBeenCalledTimes(2)
     // The screen claims the next number past the whole batch, not past one.
-    expect(onSaved).toHaveBeenLastCalledWith(2, false)
+    expect(onSaved).toHaveBeenLastCalledWith(2, false, { partial: false })
     const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
     expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['4.50', 'SGD'], ['4.50', 'SGD']])
-    // Open again for the next product: the cost box is empty.
+    // Open again for the next batch: the cost is still there.
     await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
+    expect(byPlaceholder(el, 'Cost each')!.value).toBe('4.50')
+    // Until the details are cleared, for a different product.
+    await act(async () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Clear details')!.click())
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
   })
 
@@ -108,13 +112,13 @@ describe('Bulk Add cost', () => {
       type(byPlaceholder(el, '18.90')!, '9.90')
       type(byPlaceholder(el, '50')!, '3')
     })
-    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ SKUs/.test(b.textContent?.trim() || ''))!
+    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ —/.test(b.textContent?.trim() || ''))!
     await act(async () => save.click())
     await flush()
     expect(reserve).toHaveBeenCalledWith('L1', 'A', 1, 2)
     const ids = (enqueue.mock.calls as unknown as [{ identifier: string }][]).map((c) => c[0].identifier)
     expect(ids).toEqual(['A7', 'A8'])
     expect(el.querySelector('[role=status]')?.textContent).toMatch(/A1 was taken.*A7 to A8/)
-    expect(onSaved).toHaveBeenLastCalledWith(2, true)
+    expect(onSaved).toHaveBeenLastCalledWith(2, true, { partial: false })
   })
 })

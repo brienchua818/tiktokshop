@@ -16,7 +16,7 @@ import {
   MAX_SKUS_PER_PRODUCT,
 } from '../lib/tiktok-rules'
 import { toBase64 } from '../lib/bytes'
-import { allDrafts, enqueue, removeDraft } from '../offline/queue'
+import { allDrafts, enqueue, isStuck, removeDraft } from '../offline/queue'
 import type { QueuedDraft } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
@@ -27,7 +27,7 @@ import { useSkin } from '../lib/skin'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
-import BulkAdd from './BulkAdd'
+import BulkAdd, { type BulkDetails } from './BulkAdd'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 
@@ -59,6 +59,14 @@ export default function ListingDetail({
   const [drafts, setDrafts] = useState<QueuedDraft[]>([])
   const [editingPrefix, setEditingPrefix] = useState(false)
   const [bulkOpen, setBulkOpen] = useState(false)
+  /**
+   * Bulk Add's shared details, kept here because the sheet unmounts it on
+   * close. In India the next batch is the same piece in more designs, so the
+   * name, price, stock and cost carry over (29 Nov).
+   */
+  const [bulkDefaults, setBulkDefaults] = useState<BulkDetails | undefined>(undefined)
+  /** Whether Bulk Add is saving, and how many photos it holds, for closing it. */
+  const [bulkState, setBulkState] = useState({ busy: false, photos: 0 })
   /**
    * What the queue learned from its last look at TikTok.
    *
@@ -179,6 +187,30 @@ export default function ListingDetail({
 
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
+  // Room on this listing, counted as the bar counts it plus what is still
+  // waiting to go. Only for Bulk Add's warning: a batch past it is not
+  // refused, its overflow moves to a continuation listing.
+  const roomLeft =
+    MAX_SKUS_PER_PRODUCT -
+    (onTikTok === null
+      ? drafts.length
+      : // Stuck drafts are not counted: they will not take a slot unless retried.
+        onTikTok + drafts.filter((d) => d.status !== 'pushed' && !isStuck(d)).length)
+
+  /**
+   * Closing Bulk Add, from the X, the scrim or Escape.
+   *
+   * Not while it saves: unmounting mid-run would leave the batch half queued
+   * with nothing on screen saying so. And not silently with photos picked:
+   * forty photos are ten minutes of shooting, and the scrim is easy to brush.
+   */
+  const closeBulk = () => {
+    if (bulkState.busy) return
+    const n = bulkState.photos
+    if (n > 0 && !window.confirm(`Discard ${n} photo${n === 1 ? '' : 's'}?`)) return
+    setBulkState({ busy: false, photos: 0 })
+    setBulkOpen(false)
+  }
 
   return (
     <div className="space-y-2.5">
@@ -277,17 +309,27 @@ export default function ListingDetail({
       )}
 
       {bulkOpen && (
-        <Sheet title="Bulk add" onClose={() => setBulkOpen(false)}>
+        <Sheet title="Bulk add" onClose={closeBulk} closeDisabled={bulkState.busy}>
           <BulkAdd
+            embedded
             shop={shop}
             listing={current}
             startIdentifier={formatIdentifier(next.prefix, next.seq)}
             costSupported={costSupported}
-            onSaved={async (count, renumbered) => {
+            initial={bulkDefaults}
+            onDetailsChange={setBulkDefaults}
+            roomLeft={roomLeft}
+            heldSeq={claimed && claimed.prefix === next.prefix ? claimed.seq : undefined}
+            onStateChange={setBulkState}
+            onSaved={async (count, renumbered, { partial }) => {
               await refreshDrafts()
               await claim(next.seq + Math.max(1, count))
-              // Renumbered batches stay open so the new numbers are read.
-              if (!renumbered) setBulkOpen(false)
+              // Renumbered batches stay open so the new numbers are read, and
+              // a partial one so the photos left over can be listed again.
+              if (!renumbered && !partial) {
+                setBulkState({ busy: false, photos: 0 })
+                setBulkOpen(false)
+              }
             }}
           />
         </Sheet>
@@ -408,22 +450,26 @@ function PrefixSheet({
 function Sheet({
   title,
   onClose,
+  closeDisabled = false,
   children,
 }: {
   title: string
   onClose: () => void
+  /** Work in progress that closing would cut short. Escape is ignored by `onClose` itself. */
+  closeDisabled?: boolean
   children: React.ReactNode
 }) {
   useDismiss(onClose)
   return (
     <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center">
-      <button className="absolute inset-0 bg-scrim" onClick={onClose} aria-label="Close" />
+      <button className="absolute inset-0 bg-scrim" onClick={onClose} disabled={closeDisabled} aria-label="Close" />
       <div className="relative w-full sm:max-w-md max-h-[85dvh] overflow-y-auto bg-surface border-t sm:border border-line rounded-t-2xl sm:rounded-2xl p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center gap-2 mb-2.5">
           <h2 className="text-sm font-semibold text-fg flex-1">{title}</h2>
           <button
             onClick={onClose}
-            className="min-h-11 min-w-11 -mr-1 inline-flex items-center justify-center text-muted"
+            disabled={closeDisabled}
+            className="min-h-11 min-w-11 -mr-1 inline-flex items-center justify-center text-muted disabled:opacity-40"
             aria-label="Close"
           >
             <Icon name="close" size={20} />

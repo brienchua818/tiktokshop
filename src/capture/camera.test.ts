@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { squareCropRect, isTooSmall, describeMediaError } from './camera'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { squareCropRect, isTooSmall, describeMediaError, toSquareJpeg } from './camera'
 
 describe('squareCropRect', () => {
   it('centres the crop on a landscape photo', () => {
@@ -86,5 +86,54 @@ describe('describeMediaError', () => {
 
   it('falls back to the underlying message rather than an empty string', () => {
     expect(describeMediaError(new Error('boom'), 'camera')).toMatch(/boom/)
+  })
+})
+
+describe('toSquareJpeg', () => {
+  // No canvas in node: a stand-in that records its size and what it drew.
+  function fakeCanvas(encodes = true) {
+    const canvas = {
+      width: 0,
+      height: 0,
+      sizes: [] as number[],
+      getContext: () => ({ drawImage: () => canvas.sizes.push(canvas.width) }),
+      toBlob: (cb: (b: Blob | null) => void) => cb(encodes ? new Blob(['jpeg']) : null),
+    }
+    return canvas
+  }
+  function stub(canvases: ReturnType<typeof fakeCanvas>[]) {
+    const bitmap = { width: 2000, height: 1500, close: vi.fn() }
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => bitmap))
+    let i = 0
+    vi.stubGlobal('document', { createElement: () => canvases[i++] })
+    return bitmap
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('releases the canvas pixels once encoded', async () => {
+    // iOS frees a canvas lazily and caps the total, so forty photos in a
+    // Bulk Add batch reloaded the page (India, 29 Nov).
+    const canvas = fakeCanvas()
+    const bitmap = stub([canvas])
+    await toSquareJpeg(new Blob())
+    expect(canvas.sizes).toEqual([1500])
+    expect([canvas.width, canvas.height]).toEqual([0, 0])
+    expect(bitmap.close).toHaveBeenCalled()
+  })
+
+  it('releases it when encoding fails too', async () => {
+    const canvas = fakeCanvas(false)
+    stub([canvas])
+    await expect(toSquareJpeg(new Blob())).rejects.toThrow(/encode/)
+    expect([canvas.width, canvas.height]).toEqual([0, 0])
+  })
+
+  it('uses a canvas of its own each call, sized to the target asked for', async () => {
+    const a = fakeCanvas()
+    const b = fakeCanvas()
+    stub([a, b])
+    await Promise.all([toSquareJpeg(new Blob()), toSquareJpeg(new Blob(), { target: 300, quality: 0.7 })])
+    expect(a.sizes).toEqual([1500])
+    expect(b.sizes).toEqual([300])
   })
 })

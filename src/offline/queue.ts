@@ -95,13 +95,69 @@ function tx<T>(
   )
 }
 
+/**
+ * Save a new draft and its photo, both or neither.
+ *
+ * One transaction over both stores, photo first. They were two, draft first,
+ * and the sender reads the queue every two seconds: in the gap it could pick
+ * the draft up, find no photo, and spend one of the five attempts on "the
+ * photo for this SKU is missing". One SKU at a time that gap was rare; a Bulk
+ * Add of sixty photos (India, 2-8 Dec) opens sixty of them back to back. Now
+ * nothing can read the draft before its photo is there, and a write that
+ * fails leaves neither behind. What is stored is exactly what it was.
+ */
 export async function enqueue(draft: Draft, photo: Blob | null): Promise<QueuedDraft> {
   const queued: QueuedDraft = { ...draft, attempts: 0, retryAfter: 0, settled: false }
-  await tx(STORE, 'readwrite', (store) => store.put(queued))
-  if (photo) {
-    await tx(PHOTOS, 'readwrite', (store) => store.put(photo, draft.draft_id))
-  }
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction([PHOTOS, STORE], 'readwrite')
+    if (photo) transaction.objectStore(PHOTOS).put(photo, draft.draft_id)
+    transaction.objectStore(STORE).put(queued)
+    transaction.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+    const fail = () => {
+      db.close()
+      reject(transaction.error ?? new Error('Local database write failed.'))
+    }
+    transaction.onerror = fail
+    transaction.onabort = fail
+  })
+  void keepStorage()
   return queued
+}
+
+/**
+ * Ask the browser not to clear this app's storage when the phone runs low.
+ *
+ * The queue is the only copy of a SKU until it reaches TikTok, and a burst of
+ * sixty photos is the largest thing this app ever holds. Without this, Safari
+ * and Chrome may evict "best-effort" storage under pressure — the drafts and
+ * their photos with it. Asked once, on the first save (or at start-up): a
+ * browser that has no such API, or says no, changes nothing, because the queue
+ * still works exactly as before.
+ */
+let persistAsked: Promise<boolean> | null = null
+export function keepStorage(): Promise<boolean> {
+  if (!persistAsked) {
+    persistAsked = (async () => {
+      try {
+        const storage = typeof navigator === 'undefined' ? undefined : navigator.storage
+        if (!storage?.persist) return false
+        if (storage.persisted && (await storage.persisted())) return true
+        return await storage.persist()
+      } catch {
+        return false
+      }
+    })()
+  }
+  return persistAsked
+}
+
+/** For tests: forget that the browser was asked. */
+export function resetKeepStorageForTests(): void {
+  persistAsked = null
 }
 
 export function getPhoto(draftId: string): Promise<Blob | undefined> {
@@ -258,6 +314,46 @@ export async function resetDevice(): Promise<{ cleared: number }> {
   return { cleared: all.length }
 }
 
+/**
+ * Apply one patch to several drafts in a single write, skipping any that has
+ * settled or gone since it was read.
+ *
+ * For parking a whole stream at once (push.ts, listing full): forty drafts as
+ * forty `updateDraft`s is eighty transactions, and a SKU that another attempt
+ * has put live meanwhile must not be turned back into a parked one.
+ */
+export async function updateUnsettledDrafts(
+  draftIds: readonly string[],
+  patch: Partial<QueuedDraft>,
+): Promise<number> {
+  if (!draftIds.length) return 0
+  const db = await openDb()
+  return new Promise<number>((resolve, reject) => {
+    const transaction = db.transaction(STORE, 'readwrite')
+    const store = transaction.objectStore(STORE)
+    let changed = 0
+    for (const id of draftIds) {
+      const request = store.get(id)
+      request.onsuccess = () => {
+        const existing = request.result as QueuedDraft | undefined
+        if (!existing || existing.settled || existing.status === 'pushed') return
+        store.put({ ...existing, ...patch })
+        changed++
+      }
+    }
+    transaction.oncomplete = () => {
+      db.close()
+      resolve(changed)
+    }
+    const fail = () => {
+      db.close()
+      reject(transaction.error ?? new Error('Local database write failed.'))
+    }
+    transaction.onerror = fail
+    transaction.onabort = fail
+  })
+}
+
 export async function removeDraft(draftId: string): Promise<void> {
   await tx(STORE, 'readwrite', (store) => store.delete(draftId))
   await tx(PHOTOS, 'readwrite', (store) => store.delete(draftId))
@@ -386,6 +482,43 @@ export async function retryDraft(draftId: string): Promise<void> {
 export function isStuck(draft: QueuedDraft): boolean {
   if (draft.settled || draft.status !== 'failed') return false
   return draft.attempts >= MAX_AUTO_ATTEMPTS || draft.retryAfter === PARKED
+}
+
+/**
+ * The other drafts a full listing will refuse too: same stream, same listing,
+ * still due to be pushed.
+ *
+ * When one push comes back LISTING_FULL every later draft of that stream will,
+ * one backend push each — forty of them for a Bulk Add that crosses the 100
+ * limit. Parking them all at once spares those pushes and lands them in the
+ * exact state each would have reached alone, so "Start continuation listing"
+ * moves them together, as it always moved everything parked full.
+ *
+ * Same listing as well as same stream, because the screen shows a listing's
+ * drafts by `listing_id`: a draft parked here must appear under the banner
+ * whose button moves it. Left alone: drafts already in flight (one per stream,
+ * so only an orphan the reviver will hand back) and drafts already stopped for
+ * a reason of their own — that reason is what a person needs to read, and
+ * Retry still sends them, to be parked full by their own push if so.
+ */
+export function waitingOnSameListing(
+  drafts: readonly QueuedDraft[],
+  full: QueuedDraft,
+): QueuedDraft[] {
+  return drafts.filter(
+    (d) =>
+      d.draft_id !== full.draft_id &&
+      d.stream_id === full.stream_id &&
+      d.listing_id === full.listing_id &&
+      !d.settled &&
+      // Never tried: it cannot be on TikTok already. A failed one may have
+      // landed with its answer lost (a timeout on the 100th), so it goes
+      // through its own push, which dedupes it or parks it full itself
+      // (review, 29 Nov).
+      d.status === 'queued' &&
+      d.attempts === 0 &&
+      !isStuck(d),
+  )
 }
 
 export function needsAttention(drafts: readonly QueuedDraft[]): QueuedDraft[] {

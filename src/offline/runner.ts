@@ -1,4 +1,4 @@
-import { allDrafts, nextBatch, reviveOrphanedUploads, type QueuedDraft } from './queue'
+import { allDrafts, isStuck, nextBatch, reviveOrphanedUploads, type QueuedDraft } from './queue'
 import { PREP_DEADLINE_MS, pushOne, withDeadline } from './push'
 
 /**
@@ -123,6 +123,127 @@ function notify(): void {
   }
 }
 
+/**
+ * Keeping the screen on while the queue has work.
+ *
+ * A Bulk Add of sixty photos takes minutes to send, one at a time, and a phone
+ * left on the table locks itself after thirty seconds. iOS then suspends the
+ * app and the sender stops mid-burst — the drafts are safe, but they sit until
+ * somebody wakes the phone, which mid-stream is nobody (India, 2-8 Dec). A
+ * screen wake lock is what a video player holds for the same reason.
+ *
+ * Held while any draft is still moving — queued, uploading, or waiting out a
+ * retry — and let go once none is. Not for a draft stopped for a person: that
+ * needs a tap, not a lit screen. The browser drops the lock by itself when the
+ * app is hidden, so it is asked for again on return. Where there is no Wake
+ * Lock API (older Safari, some Android browsers) or it refuses — low battery,
+ * a permissions policy — the queue behaves exactly as before.
+ */
+interface ScreenLock {
+  released?: boolean
+  release: () => Promise<void>
+  addEventListener?: (type: 'release', listener: () => void) => void
+}
+interface ScreenLocker {
+  request: (type: 'screen') => Promise<ScreenLock>
+}
+
+export interface ScreenKeeper {
+  /** Is there work in the queue? Holds or lets go to match. */
+  want: (busy: boolean) => void
+  /** The app is visible again: re-take a lock the browser dropped. */
+  resume: () => void
+  /** Let go for good (sign-out). */
+  stop: () => void
+  /** For tests and the indicator. */
+  held: () => boolean
+}
+
+function browserLocker(): ScreenLocker | undefined {
+  if (typeof navigator === 'undefined') return undefined
+  return (navigator as Navigator & { wakeLock?: ScreenLocker }).wakeLock
+}
+
+function pageVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden'
+}
+
+export function screenKeeper(locker: () => ScreenLocker | undefined = browserLocker): ScreenKeeper {
+  let wanted = false
+  let lock: ScreenLock | null = null
+  let asking = false
+
+  const letGo = () => {
+    const l = lock
+    lock = null
+    if (l && !l.released) void l.release().catch(() => {})
+  }
+
+  const take = () => {
+    if (!wanted || lock || asking || !pageVisible()) return
+    let api: ScreenLocker | undefined
+    try {
+      api = locker()
+    } catch {
+      return
+    }
+    if (!api?.request) return
+    asking = true
+    let pending: Promise<ScreenLock>
+    try {
+      pending = api.request('screen')
+    } catch {
+      asking = false
+      return
+    }
+    void pending
+      .then((l) => {
+        asking = false
+        // The queue emptied while the browser was answering.
+        if (!wanted) {
+          void l.release().catch(() => {})
+          return
+        }
+        lock = l
+        l.addEventListener?.('release', () => {
+          if (lock === l) lock = null
+        })
+      })
+      .catch(() => {
+        asking = false
+      })
+  }
+
+  return {
+    want(busy) {
+      wanted = busy
+      if (busy) take()
+      else letGo()
+    },
+    resume() {
+      if (lock?.released) lock = null
+      take()
+    },
+    stop() {
+      wanted = false
+      letGo()
+    },
+    held: () => lock !== null,
+  }
+}
+
+/** Drafts still on their way: not settled, not stopped for a person. */
+export function stillMoving(drafts: readonly QueuedDraft[]): number {
+  return drafts.filter((d) => !d.settled && d.status !== 'pushed' && !isStuck(d)).length
+}
+
+/**
+ * Told what each pass read, whoever started the pass. Module-level, like the
+ * pass itself: a pass kicked by a screen runs with the default deps and must
+ * still keep the screen on.
+ */
+let observer: ((all: readonly QueuedDraft[]) => void) | null = null
+
 /** True while a pass is pushing. For tests and the indicator. */
 export function isDraining(): boolean {
   return running
@@ -152,10 +273,18 @@ export async function drainQueue(deps: RunnerDeps = defaults): Promise<number> {
   try {
     do {
       again = false
-      if (!live()) break
+      if (!live()) {
+        // Offline (or signed out): nothing will move until the signal is
+        // back, so the screen is let go rather than held lit on the factory
+        // floor. The next pass that can read the queue takes it again
+        // (review, 29 Nov).
+        if (!deps.online()) observer?.([])
+        break
+      }
       revived += await withDeadline(deps.revive(deps.now()), readMs, 'Checking for stalled uploads').catch(() => 0)
       for (let round = 0; round < MAX_ROUNDS && live(); round++) {
         const all = await withDeadline(deps.drafts(), readMs, 'Reading the queue')
+        observer?.(all)
         const batch = nextBatch(all.filter((d) => !abandoned.has(d.stream_id)), deps.now())
         if (!batch.length) break
         for (const draft of batch) {
@@ -216,11 +345,25 @@ export function kickQueue(deps: RunnerDeps = defaults): void {
  * Started once by the app shell for a signed-in person, so it is never torn
  * down by a screen changing.
  */
-export function startQueueRunner(deps: RunnerDeps = defaults): () => void {
+export function startQueueRunner(
+  deps: RunnerDeps = defaults,
+  keeper: ScreenKeeper = screenKeeper(),
+): () => void {
   const kick = () => kickQueue(deps)
   const onVisible = () => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') kick()
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      keeper.resume()
+      kick()
+    }
   }
+  const watch = (all: readonly QueuedDraft[]) => {
+    try {
+      keeper.want(stillMoving(all) > 0)
+    } catch {
+      /* the screen staying on must never stop the sender */
+    }
+  }
+  observer = watch
   kick()
   const timer = setInterval(kick, HEARTBEAT_MS)
   window.addEventListener('online', kick)
@@ -232,5 +375,7 @@ export function startQueueRunner(deps: RunnerDeps = defaults): () => void {
     window.removeEventListener('online', kick)
     window.removeEventListener('focus', kick)
     document.removeEventListener('visibilitychange', onVisible)
+    if (observer === watch) observer = null
+    keeper.stop()
   }
 }

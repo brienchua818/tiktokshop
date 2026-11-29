@@ -609,10 +609,42 @@ function codeOf_(err) {
 function warn_(code, detail, shop) {
   try {
     console.warn('[' + code + '] ' + detail);
+    if (warnedRecently_(code, detail, shop)) return;
     logEvent_('system', 'warn', shop || '', '[' + code + '] ' + String(detail || '').slice(0, 450), 'warn');
   } catch (e) {
     // Logging must never be the thing that fails.
   }
+}
+
+/**
+ * The same warning, word for word, is written to the Log tab once per ten
+ * minutes (29 Nov audit).
+ *
+ * A listing never yet approved has no live version, so TS-PRD-33 fired on
+ * every 20 s listingState poll from every phone: about 360 identical Log rows
+ * an hour for two phones, each costing a Sheet open and an append inside a
+ * read. A repeat carries no new information. The console still gets every
+ * one, and anything that differs — another listing, another reason — is a
+ * different warning and is logged at once. Without a cache, every warning is
+ * logged, as before.
+ */
+var WARN_REPEAT_S = 600;
+
+function warnedRecently_(code, detail, shop) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var key = 'warn:' + code + ':' + textHash_(String(shop || '') + '|' + String(detail || ''));
+    if (cache.get(key)) return true;
+    cache.put(key, '1', WARN_REPEAT_S);
+  } catch (e) { /* no cache: log it */ }
+  return false;
+}
+
+/** A short, stable hash of a string (djb2), for a cache key under 250 chars. */
+function textHash_(text) {
+  var h = 5381;
+  for (var i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36) + ':' + text.length;
 }
 
 /**
@@ -886,9 +918,14 @@ function sheet_(name) {
  * to repeat the right subset themselves, and the one that forgot was always
  * the one nobody was looking at.
  */
-function tabChanged_(name) {
+function tabChanged_(name, skuListings) {
   invalidateRead_(name);
-  if (name === TAB_SKUS) bumpSkuVersion_();
+  // A write that names the listings whose rows it touched retires only their
+  // slices (29 Nov audit); any other write to the tab retires them all.
+  if (name === TAB_SKUS) {
+    if (skuListings && skuListings.length) bumpListingSkuVersions_(skuListings);
+    else bumpSkuVersion_();
+  }
   // A refund changes a sold count as surely as an order does.
   if (name === TAB_ORDER_ITEMS || name === TAB_RETURNS) bumpOrdersVersion_();
   if (name === TAB_USERS) invalidateUsersCache_();
@@ -1051,7 +1088,7 @@ function setupSheets() {
  * this is almost always called from inside a write action that already holds
  * it — see Lock.gs for why nesting the lock is a trap.
  */
-function appendRows_(name, rows) {
+function appendRows_(name, rows, skuListings) {
   if (!rows.length) return;
   withScriptLock_(30000, function () {
     var sh = sheet_(name);
@@ -1060,7 +1097,8 @@ function appendRows_(name, rows) {
   });
   // Anyone registered, including the seeded owner: sign-in's cached copy of
   // the Users tab must see them on the next request. See usersForAuth_.
-  tabChanged_(name);
+  // `skuListings`: the listings the new SKU rows belong to (recordSku_).
+  tabChanged_(name, skuListings);
 }
 
 /**
@@ -1426,16 +1464,100 @@ var SKU_CACHE_TTL_S = 21600; // Six hours, CacheService's maximum.
 var SKU_CACHE_CHUNK = 90000; // Under the 100 KB per-value cap, with headroom.
 var SKU_TAB_VERSION_KEY = 'SKUS_VERSION';
 
-/** Bumped by every write to the SKUs tab, which retires every cached slice. */
+/**
+ * A version per listing, as well as the one for the whole tab (29 Nov audit).
+ *
+ * With one counter, every push and every confirmed_at stamp on one phone's
+ * listing retired the other phone's slice too, so during a two-phone stream
+ * both re-read the whole SKUs tab on nearly every poll and push. Now a slice
+ * is keyed on two numbers:
+ *
+ *   - SKUS_SLICES_VERSION, bumped by any write that cannot say which
+ *     listings it touched (a header migration, a raw append) — every slice
+ *     goes, exactly as before;
+ *   - SKUS_VERSION:<listing>, bumped by a write that can: recordSku_ (the new
+ *     row's own listing) and markSkus_ (the listing_id it reads off each row
+ *     it changes, and the new one if a patch moves it — so a row moved
+ *     between listings retires both slices, and can never be read twice).
+ *
+ * SKUS_VERSION itself still moves on EVERY write, scoped or not: pushedToday_
+ * counts across the whole shop and is keyed on it.
+ */
+var SKU_SLICES_VERSION_KEY = 'SKUS_SLICES_VERSION';
+/**
+ * Every listing's own counter, in ONE property as JSON, not one property per
+ * listing: Script Properties past fifty made the editor read-only for Brien
+ * (29 Nov), and a property per listing ever pushed would grow without end.
+ * Trimmed to the most recently bumped LISTING_VERSIONS_KEEP; a listing that
+ * falls off reads as 0, and the slices version moving on the trim retires its
+ * old slice, so it is read afresh rather than served stale.
+ */
+var SKU_LISTING_VERSIONS_KEY = 'SKUS_LISTING_VERSIONS';
+var LISTING_VERSIONS_KEEP = 150;
+/**
+ * The SKUS_VERSION the scoped counters were last brought up to. A write by
+ * code that predates them (a push still running on the old deployment when
+ * the new one is saved, or a rollback) moves only SKUS_VERSION; the mismatch
+ * then puts SKUS_VERSION into every slice key, so nothing cached before it is
+ * served after it (review, 29 Nov audit).
+ */
+var SKU_SCOPED_AT_KEY = 'SKUS_SCOPED_AT';
+
+function listingVersions_(props) {
+  try {
+    var m = JSON.parse(props.getProperty(SKU_LISTING_VERSIONS_KEY) || '{}');
+    return m && typeof m === 'object' ? m : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+/** Bumped by a write to the SKUs tab that names no listing: retires every cached slice. */
 function bumpSkuVersion_() {
   var props = PropertiesService.getScriptProperties();
   var next = Number(props.getProperty(SKU_TAB_VERSION_KEY) || 0) + 1;
   props.setProperty(SKU_TAB_VERSION_KEY, String(next));
+  props.setProperty(SKU_SLICES_VERSION_KEY, String(Number(props.getProperty(SKU_SLICES_VERSION_KEY) || 0) + 1));
+  props.setProperty(SKU_SCOPED_AT_KEY, String(next));
+  return next;
+}
+
+/** Bumped by a write that touched only these listings' rows: retires only their slices. */
+function bumpListingSkuVersions_(listingIds) {
+  var props = PropertiesService.getScriptProperties();
+  var next = Number(props.getProperty(SKU_TAB_VERSION_KEY) || 0) + 1;
+  props.setProperty(SKU_TAB_VERSION_KEY, String(next));
+  var map = listingVersions_(props);
+  var stamp = Date.now();
+  listingIds.forEach(function (id) {
+    var k = String(id);
+    var was = map[k] || { v: 0 };
+    map[k] = { v: Number(was.v || 0) + 1, t: stamp };
+  });
+  var keys = Object.keys(map);
+  if (keys.length > LISTING_VERSIONS_KEEP) {
+    keys.sort(function (x, y) { return (map[y].t || 0) - (map[x].t || 0); });
+    keys.slice(LISTING_VERSIONS_KEEP).forEach(function (k) { delete map[k]; });
+    // A dropped listing would read 0 again: retire every slice once instead.
+    props.setProperty(SKU_SLICES_VERSION_KEY, String(Number(props.getProperty(SKU_SLICES_VERSION_KEY) || 0) + 1));
+  }
+  props.setProperty(SKU_LISTING_VERSIONS_KEY, JSON.stringify(map));
+  props.setProperty(SKU_SCOPED_AT_KEY, String(next));
   return next;
 }
 
 function skuVersion_() {
   return Number(PropertiesService.getScriptProperties().getProperty(SKU_TAB_VERSION_KEY) || 0);
+}
+
+/** The version a listing's cached slice is keyed on. */
+function skuSliceVersion_(listingId) {
+  var props = PropertiesService.getScriptProperties();
+  var all = Number(props.getProperty(SKU_TAB_VERSION_KEY) || 0);
+  var scoped = Number(props.getProperty(SKU_SCOPED_AT_KEY) || 0);
+  var own = listingVersions_(props)[String(listingId)];
+  return Number(props.getProperty(SKU_SLICES_VERSION_KEY) || 0) + '.' +
+    Number(own ? own.v : 0) + (all === scoped ? '' : '.g' + all);
 }
 
 /**
@@ -1456,7 +1578,7 @@ function ordersVersion_() {
 }
 
 function listSkus_(listingId) {
-  var key = 'skus:v' + skuVersion_() + ':' + String(listingId);
+  var key = 'skus:v' + skuSliceVersion_(listingId) + ':' + String(listingId);
   var cache = null;
   try {
     cache = CacheService.getScriptCache();
@@ -1718,14 +1840,21 @@ function markSkus_(updates) {
 
     var last = sheet.getLastRow();
     if (last < 2) return 0;
-    var keys = sheet.getRange(2, keyCol, last - 1, 1).getValues();
+    // The key and the listing in one read (adjacent columns), so the write
+    // can retire only the slices it touched (see bumpListingSkuVersions_).
+    var listCol = headers.indexOf('listing_id') + 1;
+    var from = listCol > 0 ? Math.min(keyCol, listCol) : keyCol;
+    var span = listCol > 0 ? Math.abs(listCol - keyCol) + 1 : 1;
+    var keys = sheet.getRange(2, from, last - 1, span).getValues();
 
     var byKey = {};
     updates.forEach(function (u) { byKey[String(u.sku_id)] = u; });
 
     var written = 0;
+    // Null once any touched row's listing cannot be told: then every slice goes.
+    var touched = [];
     for (var i = 0; i < keys.length; i++) {
-      var u = byKey[String(keys[i][0])];
+      var u = byKey[String(keys[i][keyCol - from])];
       if (!u) continue;
       Object.keys(u).forEach(function (field) {
         if (field === 'sku_id') return;
@@ -1733,10 +1862,21 @@ function markSkus_(updates) {
         if (col > 0) sheet.getRange(i + 2, col).setValue(u[field]);
       });
       written++;
+      if (touched) {
+        var was = listCol > 0 ? keys[i][listCol - from] : undefined;
+        // Only a value whose text is exactly what listSkus_ filters on: a
+        // string, or a whole number Sheets made of one. Anything else (a long
+        // id Sheets rounded, a Date) cannot name the slice for sure.
+        if (!(typeof was === 'string' || (typeof was === 'number' && Number.isSafeInteger(was)))) touched = null;
+        else {
+          touched.push(String(was));
+          if (u.listing_id !== undefined) touched.push(String(u.listing_id));
+        }
+      }
     }
     if (written) {
       SpreadsheetApp.flush();
-      tabChanged_(TAB_SKUS);
+      tabChanged_(TAB_SKUS, touched);
     }
     return written;
   });
@@ -1751,7 +1891,8 @@ function findByIdempotencyKey_(key) {
 
 function recordSku_(sku) {
   var row = HEADERS[TAB_SKUS].map(function (h) { return sku[h] === undefined ? '' : sku[h]; });
-  appendRows_(TAB_SKUS, [row]);
+  // Only this row's listing changes; a row with no listing retires them all.
+  appendRows_(TAB_SKUS, [row], sku.listing_id ? [String(sku.listing_id)] : null);
   // One property write, so the background order sync can decide whether this
   // shop is worth syncing without reading a whole tab to find out.
   if (sku.shop_id) noteShopActivity_(String(sku.shop_id));
@@ -3473,6 +3614,23 @@ function skuRowUpdates_(rows, liveSkus, nowIso, nowMs) {
 }
 
 /**
+ * Rows with markSkus_'s patches applied, as the Sheet now holds them. New
+ * objects, so a row shared with the request's read memo is never changed.
+ */
+function withRowUpdates_(rows, updates) {
+  var byId = {};
+  (updates || []).forEach(function (u) { byId[String(u.sku_id)] = u; });
+  return (rows || []).map(function (r) {
+    var u = byId[String(r.sku_id)];
+    if (!u) return r;
+    var out = {};
+    Object.keys(r).forEach(function (k) { out[k] = r[k]; });
+    Object.keys(u).forEach(function (k) { if (k !== 'sku_id') out[k] = u[k]; });
+    return out;
+  });
+}
+
+/**
  * What a variation actually IS, from both versions of the product.
  *
  * Pure, because this is the fact the whole screen is built on and Brien named
@@ -3687,8 +3845,27 @@ function listingState_(listingId) {
    * had. So the row is marked removed and takes itself out of consideration.
    */
   var updates = skuRowUpdates_(rows, live.skus, new Date().toISOString(), Date.now());
-  if (updates.length) markSkus_(updates);
-  if (updates.length) rows = listSkus_(listingId);
+  /**
+   * Best effort, and never a wait behind a push (29 Nov audit).
+   *
+   * This is a read, polled every 20 s, so it holds no lock of its own, and
+   * markSkus_ queued for the script lock for up to 30 s behind every push
+   * from either phone — during a Bulk Add that is most polls, each holding
+   * one of the shared executions and then holding the lock itself while the
+   * next push waited; past 30 s the whole refresh failed LISTING_BUSY after
+   * both TikTok reads were spent. Now it waits two seconds at most and, if
+   * the lock is still busy, skips the stamp: the screen is drawn from what
+   * TikTok just said either way, and the next poll works the stamp out again
+   * (markSkus_ re-enters the lock taken here).
+   *
+   * And the rows are patched in memory rather than re-read: markSkus_ has
+   * just retired the slice, so listSkus_ was a guaranteed second read of the
+   * whole tab in the same request.
+   */
+  if (updates.length) {
+    var stamped = withScriptLockOptional_(2000, function () { return markSkus_(updates); });
+    if (stamped) rows = withRowUpdates_(rows, updates);
+  }
 
   /**
    * Units sold per variation, from the orders already synced for this listing.
@@ -4922,6 +5099,29 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
    */
   for (var i = 0; i < snapshot.skus.length; i++) {
     if (snapshot.skus[i].sellerSku === addition.identifier) {
+      /**
+       * Already on TikTok, but is it on our tab? (29 Nov audit.)
+       *
+       * An edit can land with its row never written: the fetch timed out
+       * after TikTok applied it, the unclear-answer read could not see it yet,
+       * or the Sheet failed after the edit. All three go back retryable, and
+       * the retry ends here. Answered "already added" and nothing more, the
+       * variation was live with no row — no cost for the purchase order, no
+       * Drive photo, no lister, and drawn as an external. So the row this
+       * push should have written is written now, once: a later retry finds it
+       * by its key before it gets this far.
+       */
+      var recorded = listSkus_(listingId).some(function (r) {
+        return String(r.identifier) === addition.identifier && String(r.status) === 'pushed';
+      });
+      var photoUrl0 = '';
+      if (!recorded) {
+        photoUrl0 = archivePhotos_(prefix, body, user);
+        recordSku_(skuRow_(body, user, prefix, shop, addition, photoUrl0, '', snapshot.productId,
+          snapshot.skus[i].id || ''));
+        logEvent_(user.name, 'add_variation', shop.brand,
+          addition.identifier + ' -> ' + listingId + ' (already on TikTok; its row written on the retry)', 'ok');
+      }
       return {
         mode: 'variation_added', deduplicated: true,
         listing_id: listingId, product_id: snapshot.productId,
@@ -5588,14 +5788,29 @@ function setVariationStock_(listingId, identifier, tiktokSkuId, delta, absolute,
       '. Nothing was changed — check and set again.');
   }
 
-  var want = setting ? Number(absolute) : before + Number(delta || 0);
+  /**
+   * A step is added to the LIVE stock when there is one (29 Nov audit).
+   *
+   * Inventory skips review, so a sale lands on the live copy at once while the
+   * copy under review can still show the stock from before it — the reason a
+   * push echoes live quantities (pricedFromLive_). Worked out from the copy
+   * under review, +1 on a sold one-piece item (live 0, review 1) wrote 2 and
+   * one buyer was oversold; -1 on live 2 / review 3 wrote 2 and changed
+   * nothing while the phone reported success. The same warehouse rule as
+   * pricedFromLive_: a quantity read off another warehouse is not this one's.
+   * No live copy, or a SKU not live yet, keeps the figure under review.
+   */
+  var base = (shownSku && !!shownSku.warehouseId &&
+    String(shownSku.warehouseId) === String(sku.warehouseId) &&
+    isFinite(Number(shownSku.quantity))) ? shown : before;
+  var want = setting ? Number(absolute) : base + Number(delta || 0);
 
   // The phone greys out a step that would go below 1 on the number it shows;
   // sales since can still take TikTok's figure there first. Said in terms of
   // what was asked, rather than as "-2 is out of range".
   if (!setting && Number(delta) < 0 && want < 1) {
     throw fail_('TS-STK-14',
-      'Only ' + before + ' left of ' + label + ' on TikTok now, so taking ' + (-Number(delta)) +
+      'Only ' + base + ' left of ' + label + ' on TikTok now, so taking ' + (-Number(delta)) +
       ' off would leave ' + want + '. Nothing was changed. TikTok cannot set a variation to zero ' +
       'from here — remove the variation instead.');
   }
@@ -5634,8 +5849,11 @@ function setVariationStock_(listingId, identifier, tiktokSkuId, delta, absolute,
       'updated: ' + (e && e.message ? e.message : e));
   }
 
+  // What the step was worked out from, so "0 -> 1" reads as it happened rather
+  // than as the lagging copy's "1 -> 1".
+  var from = setting ? before : base;
   logEvent_(actor && actor.name, 'set_stock', String(listingId),
-    label + ': ' + before + ' -> ' + after, 'ok');
+    label + ': ' + from + ' -> ' + after, 'ok');
   // Someone is working this shop: keep its orders syncing every minute, so the
   // sales the change was made for show as quickly as the change itself.
   noteShopActivity_(shopId);
@@ -5643,7 +5861,7 @@ function setVariationStock_(listingId, identifier, tiktokSkuId, delta, absolute,
   var result = {
     identifier: String(identifier || sku.valueName || ''),
     tiktok_sku_id: String(sku.id || ''),
-    before: before,
+    before: from,
     after: after,
     requested: want
   };
@@ -6368,11 +6586,32 @@ var SOLD_IS_BEFORE_REFUNDS = true;
  * reports only the one being asked about — which is the whole point of having
  * a date filter rather than a listing total.
  */
+var ORDER_SUMMARY_CACHE_TTL_S = 60;
+
 function orderSummary_(shopId, fromDate, fromTime, toDate, toTime) {
   // Somebody is watching this shop's orders: keep them syncing every minute.
   noteShopActivityIfStale_(shopId);
   var fromEpoch = sgtEpoch_(fromDate, fromTime || '00:00');
   var toEpoch = sgtEndEpoch_(toDate, toTime);
+
+  /**
+   * Cached for a minute (29 Nov audit). The Orders screen polls this every
+   * 60 s on each phone that has it open, and every poll read the whole Order
+   * Items tab. Keyed on everything the answer is built from: the orders
+   * version (Order Items and Returns), the SKUs tab's version (the costs),
+   * the shop and the window — so a sync that writes, or a cost typed on a
+   * push, is seen on the next poll, and the same question twice in a minute
+   * costs nothing. An answer too large for one cache entry is simply not
+   * cached.
+   */
+  var key = 'osum:v' + ordersVersion_() + '.' + skuVersion_() + ':' + String(shopId || '') + ':' +
+    fromEpoch + ':' + toEpoch + ':' + [fromDate, fromTime, toDate, toTime].join('|');
+  var cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    var hit = cache.get(key);
+    if (hit) return JSON.parse(hit);
+  } catch (e) { cache = null; /* no cache: read it, as before */ }
 
   var items = readAll_(TAB_ORDER_ITEMS).filter(function (r) {
     if (shopId && String(r.shop_id) !== String(shopId)) return false;
@@ -6414,6 +6653,9 @@ function orderSummary_(shopId, fromDate, fromTime, toDate, toTime) {
   }
   out.from = fromDate + ' ' + (fromTime || '00:00');
   out.to = toDate + ' ' + (toTime || '23:59');
+  try {
+    if (cache) cache.put(key, JSON.stringify(out), ORDER_SUMMARY_CACHE_TTL_S);
+  } catch (e) { /* too large for one entry, or no cache: served fresh next time */ }
   return out;
 }
 
@@ -6649,12 +6891,22 @@ function liveSales_(shopId, listingId, hours, nowMs) {
   // with nobody streaming. The Listing and Orders screens still stamp.
   var h = liveSalesHours_(hours);
   var lid = String(listingId || '');
-  var key = 'live:v' + ordersVersion_() + ':' + shop + ':' + lid + ':' + h;
+  /**
+   * One entry per shop, not per listing (29 Nov audit).
+   *
+   * Keyed on the listing too, two phones on two listings of one shop each
+   * missed on every order sync and each re-read the whole Order Items tab —
+   * the rooms are the same shop's either way. So a miss works out the figure
+   * for EVERY listing in the window in the same pass, and either phone's
+   * listing is then a hit. A listing with nothing in the window is zero, as
+   * it always was.
+   */
+  var key = 'live:v' + ordersVersion_() + ':' + shop + ':' + h;
   var cache = null;
   try {
     cache = CacheService.getScriptCache();
     var hit = cache.get(key);
-    if (hit) return JSON.parse(hit);
+    if (hit) return liveSalesView_(JSON.parse(hit), lid);
   } catch (e) {
     warn_('TS-ORD-40', 'Live sales cache unavailable: ' + e, shop);
   }
@@ -6672,7 +6924,7 @@ function liveSales_(shopId, listingId, hours, nowMs) {
     return String(r.shop_id) === shop;
   })) : {};
 
-  var out = liveSalesOf_(items, refunds, listSkus_, lid);
+  var out = liveSalesOf_(items, refunds, listSkus_, '', true);
   out.checked_at = new Date(now).toISOString();
 
   try {
@@ -6680,7 +6932,28 @@ function liveSales_(shopId, listingId, hours, nowMs) {
   } catch (e) {
     warn_('TS-ORD-41', 'Could not cache live sales for ' + shop + ': ' + e, shop);
   }
+  return liveSalesView_(out, lid);
+}
+
+/** The shop's figure as one phone asks for it: its listing's, or none. */
+function liveSalesView_(all, lid) {
+  var out = { rooms: all.rooms, room_ids_seen: all.room_ids_seen };
+  if (lid) out.listing = (all.by_listing && all.by_listing[lid]) || liveFocusOut_(lid, null);
+  out.checked_at = all.checked_at;
   return out;
+}
+
+/** One listing's figure over the window; zero when nothing of it is in there. */
+function liveFocusOut_(lid, focus) {
+  var f = focus || { tally: emptyTally_(), orders: {}, first: 0 };
+  return {
+    listing_id: lid,
+    sales: round2_(f.tally.sold_value),
+    units: f.tally.sold_units,
+    orders: Object.keys(f.orders).length,
+    cancelled: f.tally.cancelled_units,
+    first_at: f.first ? sgtStampFromEpoch_(f.first) : ''
+  };
 }
 
 /**
@@ -6688,11 +6961,17 @@ function liveSales_(shopId, listingId, hours, nowMs) {
  * which answers a listing's SKU rows (called at most once per listing), so it
  * is tested without a Sheet.
  */
-function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
+function liveSalesOf_(items, refunds, skuRowsFor, listingId, everyListing) {
   var rooms = {};
   var seen = false;
   var lid = String(listingId || '');
-  var focus = lid ? { tally: emptyTally_(), orders: {}, first: 0 } : null;
+  // listing -> its figure over the window: the one asked for, or, with
+  // `everyListing`, each listing in the window (`by_listing`, see liveSales_).
+  var foci = {};
+  var focusFor = function (listing) {
+    if (!(everyListing ? listing : (lid && listing === lid))) return null;
+    return foci[listing] || (foci[listing] = { tally: emptyTally_(), orders: {}, first: 0 });
+  };
 
   // identifier / TikTok sku id -> names of who listed it, per listing.
   var listers = {};
@@ -6735,7 +7014,8 @@ function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
       }
     }
 
-    if (focus && listing === lid) {
+    var focus = focusFor(listing);
+    if (focus) {
       var fb = focus.tally.sold_units;
       addLine_(focus.tally, r, refunds);
       if (focus.tally.sold_units > fb) focus.orders[String(r.order_id)] = 1;
@@ -6763,15 +7043,10 @@ function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
   list.forEach(function (x) { delete x._last; });
 
   var out = { rooms: list, room_ids_seen: seen };
-  if (focus) {
-    out.listing = {
-      listing_id: lid,
-      sales: round2_(focus.tally.sold_value),
-      units: focus.tally.sold_units,
-      orders: Object.keys(focus.orders).length,
-      cancelled: focus.tally.cancelled_units,
-      first_at: focus.first ? sgtStampFromEpoch_(focus.first) : ''
-    };
+  if (lid) out.listing = liveFocusOut_(lid, foci[lid]);
+  if (everyListing) {
+    out.by_listing = {};
+    Object.keys(foci).forEach(function (l) { out.by_listing[l] = liveFocusOut_(l, foci[l]); });
   }
   return out;
 }
@@ -10455,4 +10730,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '7e23e76 2026-11-29';
+var BACKEND_BUILD = '59061c1 2026-11-29';

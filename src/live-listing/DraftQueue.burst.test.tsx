@@ -28,6 +28,7 @@ vi.mock('../offline/queue', async (orig) => ({
   updateDraft: vi.fn(async () => {}),
   removeDraft: vi.fn(async () => {}),
   getPhoto: vi.fn(async () => new Blob([new Uint8Array([1])], { type: 'image/jpeg' })),
+  getThumb: vi.fn(async () => new Blob([new Uint8Array([1])], { type: 'image/jpeg' })),
 }))
 vi.mock('../offline/runner', () => ({ kickQueue: vi.fn() }))
 

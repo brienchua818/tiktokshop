@@ -1,4 +1,4 @@
-import { allDrafts, isStuck, nextBatch, reviveOrphanedUploads, type QueuedDraft } from './queue'
+import { allDrafts, forgetConnection, isStuck, nextBatch, reviveOrphanedUploads, type QueuedDraft } from './queue'
 import { PREP_DEADLINE_MS, pushOne, withDeadline } from './push'
 
 /**
@@ -48,10 +48,20 @@ export interface RunnerDeps {
   readDeadlineMs?: number
   drafts: () => Promise<QueuedDraft[]>
   push: (draft: QueuedDraft) => Promise<void>
-  revive: (now: number) => Promise<number>
+  /** `pageStart` only while this tab holds the one-sender lock: see `revivable`. */
+  revive: (now: number, pageStart?: number) => Promise<number>
   online: () => boolean
   now: () => number
+  /** When this page loaded, epoch ms. Overridable for tests. */
+  pageStart?: () => number
 }
+
+/**
+ * When this module loaded: the fallback for a browser with no
+ * performance.timeOrigin. Never "now" — every push this page makes is stamped
+ * after this, and none of those may be taken for an orphan.
+ */
+const LOADED_AT = Date.now()
 
 const defaults: RunnerDeps = {
   drafts: allDrafts,
@@ -59,6 +69,7 @@ const defaults: RunnerDeps = {
   revive: reviveOrphanedUploads,
   online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
   now: () => Date.now(),
+  pageStart: () => (typeof performance !== 'undefined' && performance.timeOrigin ? performance.timeOrigin : LOADED_AT),
 }
 
 /** How often the runner looks for due work when nothing has prompted it. */
@@ -255,7 +266,15 @@ export function isDraining(): boolean {
  * anywhere, any number of times: a call during a pass makes the pass go round
  * again instead of starting a second one.
  */
-export async function drainQueue(deps: RunnerDeps = defaults): Promise<number> {
+export async function drainQueue(
+  deps: RunnerDeps = defaults,
+  /**
+   * True when this pass holds the 'tikshop-queue-sender' Web Lock, so no
+   * other tab can be pushing. Only then may a row stamped before this page
+   * loaded be taken back at once, instead of after 150 s (29 Nov audit).
+   */
+  exclusive = false,
+): Promise<number> {
   if (running) {
     again = true
     return 0
@@ -281,9 +300,19 @@ export async function drainQueue(deps: RunnerDeps = defaults): Promise<number> {
         if (!deps.online()) observer?.([])
         break
       }
-      revived += await withDeadline(deps.revive(deps.now()), readMs, 'Checking for stalled uploads').catch(() => 0)
+      const pageStart = exclusive ? deps.pageStart?.() : undefined
+      revived += await withDeadline(deps.revive(deps.now(), pageStart), readMs, 'Checking for stalled uploads').catch(() => {
+        // The database connection is kept between reads now (queue.ts): a
+        // read that never answered may have stalled on it, so the next one
+        // opens a fresh connection, as every read used to.
+        forgetConnection()
+        return 0
+      })
       for (let round = 0; round < MAX_ROUNDS && live(); round++) {
-        const all = await withDeadline(deps.drafts(), readMs, 'Reading the queue')
+        const all = await withDeadline(deps.drafts(), readMs, 'Reading the queue').catch((e: unknown) => {
+          forgetConnection()
+          throw e
+        })
         observer?.(all)
         const batch = nextBatch(all.filter((d) => !abandoned.has(d.stream_id)), deps.now())
         if (!batch.length) break
@@ -321,14 +350,14 @@ function settleWithin(work: Promise<void>, ms: number): Promise<boolean> {
 
 /** Ask for a pass soon. Never throws, never waits. */
 export function kickQueue(deps: RunnerDeps = defaults): void {
-  const pass = () => drainQueue(deps).catch(() => 0)
+  const pass = (exclusive = false) => drainQueue(deps, exclusive).catch(() => 0)
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
   if (locks?.request) {
     // One sending tab per phone. `ifAvailable`: if another tab holds it, that
     // tab is already sending and this one has nothing to add.
     void locks
       .request('tikshop-queue-sender', { ifAvailable: true }, (lock) => {
-        if (lock) return pass()
+        if (lock) return pass(true)
         // Held. If this tab holds it, the pass must go round again for what
         // prompted this kick; if another tab does, there is nothing to add.
         if (running) again = true

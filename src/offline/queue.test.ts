@@ -13,8 +13,11 @@ import {
   PARKED,
   STALE_UPLOAD_MS,
   MAX_AUTO_ATTEMPTS,
+  continuationTarget,
+  FULL_MARKER,
   type QueuedDraft,
 } from './queue'
+import { LISTING_FULL_MARKER } from './push'
 
 /**
  * These rules decide whether a livestream's SKUs survive a dropped connection,
@@ -511,5 +514,109 @@ describe('one rule for whether a draft has stopped', () => {
       rows.filter(isStuck).map((r) => r.draft_id),
     )
     expect(rows.filter(isStuck).map((r) => r.draft_id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('a continuation stream (29 Nov audit)', () => {
+  // Every draft moved by "Start continuation listing" has listing_id null on
+  // one new stream; the first one's push creates the product.
+  const now = 5_000_000
+  const moved = (over: Partial<QueuedDraft> = {}) =>
+    draft({ stream_id: 'C', listing_id: null, continues_from: 'L1', ...over })
+
+  it('sends nothing else while the creating draft is backed off after a timeout that may have landed', () => {
+    const creator = afterAttempt(moved({ draft_id: 'c1', created_at: '2026-11-29T10:00:00Z' }),
+      { ok: false, error: 'Timed out', retryable: true }, now)
+    const sibling = moved({ draft_id: 'c2', created_at: '2026-11-29T10:00:01Z' })
+    // It used to return the sibling, which created a second product.
+    expect(nextBatch([creator, sibling], now + 2_000)).toEqual([])
+    expect(nextBatch([creator, sibling], now + 60_000).map((d) => d.draft_id)).toEqual(['c1'])
+  })
+
+  it('an older draft that joins later never overtakes the draft already creating the listing', () => {
+    const creator = afterAttempt(moved({ draft_id: 'c1', created_at: '2026-11-29T20:00:00Z' }),
+      { ok: false, error: 'Timed out', retryable: true }, now)
+    const joiner = moved({ draft_id: 'b0', created_at: '2026-11-29T19:00:00Z' })
+    expect(nextBatch([creator, joiner], now + 2_000)).toEqual([])
+    expect(nextBatch([creator, joiner], now + 60_000).map((d) => d.draft_id)).toEqual(['c1'])
+  })
+
+  it('stays stopped while the creator waits for a person, and moves once its id is back-filled', () => {
+    const creator = moved({ draft_id: 'c1', status: 'failed', attempts: 1, retryAfter: PARKED, created_at: '2026-11-29T10:00:00Z' })
+    const sibling = moved({ draft_id: 'c2', created_at: '2026-11-29T10:00:01Z' })
+    expect(nextBatch([creator, sibling], now)).toEqual([])
+    const done = { ...creator, status: 'pushed' as const, settled: true, listing_id: 'L2' }
+    expect(nextBatch([done, { ...sibling, listing_id: 'L2' }], now).map((d) => d.draft_id)).toEqual(['c2'])
+  })
+
+  it('a stream with a listing still lets a due draft past a backed-off one', () => {
+    const a = draft({ draft_id: 'a', stream_id: 'S', status: 'failed', attempts: 1, retryAfter: now + 60_000, created_at: '2026-11-29T10:00:00Z' })
+    const b = draft({ draft_id: 'b', stream_id: 'S', created_at: '2026-11-29T10:00:01Z' })
+    expect(nextBatch([a, b], now).map((d) => d.draft_id)).toEqual(['b'])
+  })
+})
+
+describe('a piece listed live goes ahead of a Bulk Add backlog (29 Nov audit)', () => {
+  it('on a listing that exists, the live capture is sent next, not 31st', () => {
+    const bulk = Array.from({ length: 30 }, (_, i) =>
+      draft({ draft_id: `b${i}`, bulk: true, created_at: `2026-11-29T10:00:${String(i).padStart(2, '0')}Z` }))
+    const liveOne = draft({ draft_id: 'live', created_at: '2026-11-29T10:02:00Z' })
+    expect(nextBatch([...bulk, liveOne]).map((d) => d.draft_id)).toEqual(['live'])
+    expect(dueForPush([...bulk, liveOne]).map((d) => d.draft_id).slice(0, 3)).toEqual(['live', 'b0', 'b1'])
+  })
+
+  it('the Bulk Add itself keeps its own order', () => {
+    const a = draft({ draft_id: 'a', bulk: true, created_at: '2026-11-29T10:00:00Z' })
+    const b = draft({ draft_id: 'b', bulk: true, created_at: '2026-11-29T10:00:01Z' })
+    expect(dueForPush([b, a]).map((d) => d.draft_id)).toEqual(['a', 'b'])
+  })
+
+  it('a stream with no listing yet keeps strict order: its first draft creates the product', () => {
+    const first = draft({ draft_id: 'first', stream_id: 'N', listing_id: null, bulk: true, created_at: '2026-11-29T10:00:00Z' })
+    const liveOne = draft({ draft_id: 'live', stream_id: 'N', listing_id: null, created_at: '2026-11-29T10:01:00Z' })
+    expect(nextBatch([first, liveOne]).map((d) => d.draft_id)).toEqual(['first'])
+  })
+})
+
+describe('an upload orphaned by a killed app (29 Nov audit)', () => {
+  const PAGE = 10_000_000
+  it('is freed at once when it was stamped before this page loaded, and only then', () => {
+    const before = draft({ draft_id: 'old', status: 'uploading', uploading_at: PAGE - 20_000 })
+    const mine = draft({ draft_id: 'mine', status: 'uploading', uploading_at: PAGE + 1_000 })
+    expect(revivable([before, mine], PAGE + 5_000, PAGE).map((d) => d.draft_id)).toEqual(['old'])
+    // Without the page's start (another tab may be pushing), the 150 s rule.
+    expect(revivable([before, mine], PAGE + 5_000)).toEqual([])
+    expect(revivable([mine], PAGE + 1_000 + STALE_UPLOAD_MS + 1, PAGE).map((d) => d.draft_id)).toEqual(['mine'])
+  })
+})
+
+describe('continuationTarget (29 Nov audit)', () => {
+  const fresh = () => 'NEW'
+  it('makes a new stream when there is no continuation yet', () => {
+    expect(continuationTarget([], 'L1', null, fresh)).toEqual({ stream_id: 'NEW', listing_id: null })
+  })
+
+  it('joins a continuation that exists rather than making another product', () => {
+    const inB = draft({ stream_id: 'C', listing_id: 'L2', continues_from: 'L1', status: 'pushed', settled: true })
+    expect(continuationTarget([inB], 'L1', null, fresh)).toEqual({ stream_id: 'C', listing_id: 'L2' })
+  })
+
+  it('joins one still being created, so its first draft creates one product for all', () => {
+    const pending = draft({ stream_id: 'C', listing_id: null, continues_from: 'L1' })
+    expect(continuationTarget([pending], 'L1', null, fresh)).toEqual({ stream_id: 'C', listing_id: null })
+  })
+
+  it('uses the remembered one once its drafts have been handed to the backend', () => {
+    expect(continuationTarget([], 'L1', 'L2', fresh)).toEqual({ stream_id: 'L2', listing_id: 'L2' })
+  })
+
+  it('passes over a continuation that is itself full', () => {
+    const fullB = draft({ stream_id: 'C', listing_id: 'L2', continues_from: 'L1', status: 'failed',
+      attempts: MAX_AUTO_ATTEMPTS, retryAfter: PARKED, error: `${LISTING_FULL_MARKER} full` })
+    expect(continuationTarget([fullB], 'L1', 'L2', fresh)).toEqual({ stream_id: 'NEW', listing_id: null })
+  })
+
+  it('spells the full marker as push.ts does', () => {
+    expect(FULL_MARKER).toBe(LISTING_FULL_MARKER)
   })
 })

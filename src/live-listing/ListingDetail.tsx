@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type ListingState } from '../lib/api'
+import { api, retryRead, type ListingState } from '../lib/api'
 import { activePrefixFrom, formatIdentifier, nextIdentifier, pickNext } from '../lib/identifiers'
 import {
   validateVariantName,
@@ -24,6 +24,7 @@ import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
 import CostField, { useCost, useCostSupported } from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
+import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { rememberLiveListing } from '../live-sales/liveListing'
 import { useSkin } from '../lib/skin'
 import DraftQueue from './DraftQueue'
@@ -58,6 +59,8 @@ export default function ListingDetail({
   const [prefix, setPrefix] = useState('A')
   const [prefixSeeded, setPrefixSeeded] = useState(false)
   const [listedSkus, setListedSkus] = useState<string[]>([])
+  /** The listed-SKU read answered, so an empty `listedSkus` is a fact, not a failure. */
+  const [listedKnown, setListedKnown] = useState(false)
   const [drafts, setDrafts] = useState<QueuedDraft[]>([])
   const [editingPrefix, setEditingPrefix] = useState(false)
   const [bulkOpen, setBulkOpen] = useState(false)
@@ -112,11 +115,23 @@ export default function ListingDetail({
 
   // Variations already live on TikTok. Needed so the counter continues the
   // sequence instead of restarting at A1 on a fresh device.
+  //
+  // Retried like the other reads the screen opens on: one timeout on weak 4G
+  // used to leave this empty, the prefix unseeded, and the form offering A1 on
+  // a BRI listing (audit, 29 Nov).
   useEffect(() => {
-    api
-      .listedSkus(shop.shop_id, listing.listing_id)
-      .then((rows) => setListedSkus(rows.map((r) => r.seller_sku ?? r.title ?? '')))
-      .catch(() => setListedSkus([]))
+    let alive = true
+    setListedKnown(false)
+    retryRead(() => api.listedSkus(shop.shop_id, listing.listing_id))
+      .then((rows) => {
+        if (!alive) return
+        setListedSkus(rows.map((r) => r.seller_sku ?? r.title ?? ''))
+        setListedKnown(true)
+      })
+      .catch(() => alive && setListedSkus([]))
+    return () => {
+      alive = false
+    }
   }, [shop.shop_id, listing.listing_id])
 
   useEffect(() => {
@@ -131,12 +146,24 @@ export default function ListingDetail({
   // Seed the prefix once, from whatever is already in play. Only once: after
   // that the input is the operator's and must not be overwritten by data
   // arriving late, which would silently change the prefix under their hands.
+  //
+  // The live read counts too. Drafts are deleted once the backend takes them,
+  // so on a reopened listing the drafts are usually empty, and when the
+  // listed-SKU read also failed the prefix stayed 'A' on a BRI listing even
+  // after the live read had answered with BRI1-BRI40 (audit, 29 Nov). With
+  // nothing in play, the prefix counts as seeded only once a read has said
+  // the listing really is empty.
+  const liveIdentifiers = useMemo(() => (live?.variants ?? []).map((v) => v.identifier), [live])
   useEffect(() => {
     if (prefixSeeded) return
-    if (listedSkus.length === 0 && draftIdentifiers.length === 0) return
-    setPrefix(activePrefixFrom(listedSkus, draftIdentifiers))
+    const listed = [...listedSkus, ...liveIdentifiers]
+    if (listed.length === 0 && draftIdentifiers.length === 0) {
+      if (listedKnown || live) setPrefixSeeded(true)
+      return
+    }
+    setPrefix(activePrefixFrom(listed, draftIdentifiers))
     setPrefixSeeded(true)
-  }, [prefixSeeded, listedSkus, draftIdentifiers])
+  }, [prefixSeeded, listedSkus, liveIdentifiers, draftIdentifiers, listedKnown, live])
 
   /**
    * The next identifier, claimed from the backend rather than guessed here.
@@ -182,15 +209,18 @@ export default function ListingDetail({
   useEffect(() => {
     if (listing.listing_id) rememberLiveListing(shop.shop_id, listing.listing_id)
   }, [shop.shop_id, listing.listing_id])
-  const { claimed, claim } = useIdentifierClaim(listing.listing_id, prefix, local.seq)
+  const { claimed, claim, pending: claimPending } = useIdentifierClaim(listing.listing_id, prefix, local.seq)
   const next = pickNext(claimed, local)
   // A read says so; until one comes back, what the last one said.
   const costSupported = useCostSupported(live ? live.cost_supported === true : undefined)
 
   // One claim per listing and prefix, and a fresh one after each SKU is saved.
+  // Not before the prefix is seeded: a claim for the default 'A' on a BRI
+  // listing took the backend's lock to hand out a number in the wrong series
+  // (audit, 29 Nov).
   useEffect(() => {
-    void claim()
-  }, [claim])
+    if (prefixSeeded) void claim()
+  }, [claim, prefixSeeded])
 
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
@@ -281,13 +311,19 @@ export default function ListingDetail({
             shop={shop}
             listing={current}
             identifier={formatIdentifier(next.prefix, next.seq)}
+            reserving={claimPending}
             prefix={next.prefix}
             onEditPrefix={() => setEditingPrefix(true)}
             onBulkAdd={() => setBulkOpen(true)}
             costSupported={costSupported}
+            // The claim is not awaited. It is one Apps Script round trip (up
+            // to 30 s on weak 4G), and holding the form on 'Listing…' for it
+            // meant the next item's photo and fields, entered meanwhile, were
+            // wiped when it answered (audit, 29 Nov). The draft is already
+            // saved; the number catches up on its own.
             onSaved={async () => {
               await refreshDrafts()
-              await claim(next.seq + 1)
+              void claim(next.seq + 1)
             }}
           />
         </div>
@@ -310,7 +346,11 @@ export default function ListingDetail({
         <PrefixSheet
           prefix={prefix}
           nextIdentifier={formatIdentifier(next.prefix, next.seq)}
-          onPrefix={setPrefix}
+          onPrefix={(p) => {
+            // Typed by the operator: late data must not re-seed over it.
+            setPrefix(p)
+            setPrefixSeeded(true)
+          }}
           onClose={() => setEditingPrefix(false)}
         />
       )}
@@ -330,7 +370,8 @@ export default function ListingDetail({
             onStateChange={setBulkState}
             onSaved={async (count, renumbered, { partial }) => {
               await refreshDrafts()
-              await claim(next.seq + Math.max(1, count))
+              // Not awaited, for the same reason as the single form's.
+              void claim(next.seq + Math.max(1, count))
               // Renumbered batches stay open so the new numbers are read, and
               // a partial one so the photos left over can be listed again.
               if (!renumbered && !partial) {
@@ -492,6 +533,7 @@ function SkuForm({
   shop,
   listing,
   identifier,
+  reserving = false,
   prefix,
   onEditPrefix,
   onBulkAdd,
@@ -501,6 +543,8 @@ function SkuForm({
   shop: Shop
   listing: Listing
   identifier: string
+  /** The backend has not yet confirmed this number for this phone; List waits. */
+  reserving?: boolean
   prefix: string
   /** The backend says it stores costs. Without it, no cost box. */
   costSupported: boolean
@@ -524,6 +568,7 @@ function SkuForm({
   // than at push time means the cost is paid while the operator is still
   // framing the next product, not while they are waiting for a queue to drain.
   const [photoBase64, setPhotoBase64] = useState<string | null>(null)
+  const online = useOnlineStatus()
   const [busy, setBusy] = useState<'' | 'uploading' | 'naming' | 'saving'>('')
   /** Voice's feedback, rendered under the button grid rather than inside it. */
   const [voiceStatus, setVoiceStatus] = useState({ heard: '', notice: '', error: '' })
@@ -557,13 +602,16 @@ function SkuForm({
     // Encoded immediately, not uploaded. Nothing leaves the device until the
     // SKU is saved, so a photo taken with no signal is not a failure — it is
     // just a photo, waiting with the rest of the draft.
-    setBusy('uploading')
+    //
+    // Never over a save in flight: setting busy back to '' here turned List on
+    // again in the middle of the previous item's save (audit, 29 Nov).
+    setBusy((b) => (b === 'saving' ? b : 'uploading'))
     try {
       setPhotoBase64(await toBase64(blob))
     } catch (e: unknown) {
       setError(`Could not read the photo from this device: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
-      setBusy('')
+      setBusy((b) => (b === 'uploading' ? '' : b))
     }
   }
 
@@ -641,6 +689,8 @@ function SkuForm({
   const listLabel =
     busy === 'saving'
       ? 'Listing…'
+      : reserving && online
+        ? `Reserving ${identifier}…`
       : !studio
         ? `List ${identifier}`
         : empty.length > 0
@@ -689,10 +739,13 @@ function SkuForm({
         created_at: new Date().toISOString(),
       }
       await enqueue(draft, photo)
-      await onSaved()
 
       // Clear everything that varies per product. Weight and dimensions are
       // constants now, so there is nothing to preserve between SKUs.
+      //
+      // Cleared as soon as the draft is safe, before onSaved: anything the
+      // operator enters while onSaved runs is the NEXT item, and clearing
+      // after it wiped that item's photo and fields (audit, 29 Nov).
       setPhoto(null)
       setPhotoUrl(null)
       setPhotoBase64(null)
@@ -700,6 +753,7 @@ function SkuForm({
       setPrice('')
       setStock('')
       unitCost.setCost('')
+      await onSaved()
     } catch (e: unknown) {
       setError(`Could not save: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
@@ -882,7 +936,7 @@ function SkuForm({
             phone the bar fixed above the tab bar, always in reach. */}
         <button
           onClick={save}
-          disabled={busy !== '' || problems.length > 0}
+          disabled={busy !== '' || problems.length > 0 || (reserving && online)}
           className={`hidden md:flex w-full min-h-11 items-center justify-center rounded-lg bg-accent hover:bg-accent-hover ${listDisabledStyle} text-sm font-semibold text-white transition-colors`}
         >
           {listLabel}
@@ -895,7 +949,7 @@ function SkuForm({
           <div className="max-w-5xl mx-auto">
             <button
               onClick={save}
-              disabled={busy !== '' || problems.length > 0}
+              disabled={busy !== '' || problems.length > 0 || (reserving && online)}
               className={`w-full min-h-11 flex items-center justify-center rounded-xl bg-accent hover:bg-accent-hover ${listDisabledStyle} text-[15px] font-semibold text-white transition-colors`}
             >
               {listLabel}
@@ -1025,7 +1079,7 @@ function SkuForm({
           the only one. Same handler either way. */}
       <button
         onClick={save}
-        disabled={busy !== '' || problems.length > 0}
+        disabled={busy !== '' || problems.length > 0 || (reserving && online)}
         className={`hidden md:flex w-full min-h-11 items-center justify-center rounded-lg bg-accent hover:bg-accent-hover ${listDisabledStyle} text-sm font-semibold text-white transition-colors`}
       >
         {listLabel}
@@ -1046,7 +1100,7 @@ function SkuForm({
         <div className="max-w-5xl mx-auto">
           <button
             onClick={save}
-            disabled={busy !== '' || problems.length > 0}
+            disabled={busy !== '' || problems.length > 0 || (reserving && online)}
             className={`w-full min-h-11 flex items-center justify-center rounded-xl bg-accent hover:bg-accent-hover ${listDisabledStyle} text-[15px] font-semibold text-white transition-colors`}
           >
             {listLabel}

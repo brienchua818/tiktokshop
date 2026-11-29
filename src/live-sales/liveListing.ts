@@ -65,3 +65,37 @@ export function useLiveListing(shopId: string): string {
 export function resetLiveListingCache(): void {
   cache.clear()
 }
+
+/**
+ * The listings `listingId` continues, nearest first (29 Nov audit).
+ *
+ * A full listing's continuation is the same stream, so the live pill counts
+ * the two together. This phone remembers which continuation it created for a
+ * full listing under `tikshop.continuation.<full id>` (rememberContinuation in
+ * src/offline/queue.ts, which owns that key); this reads it backwards. Bounded,
+ * so a loop in stored data cannot hang the header.
+ */
+const CONTINUATION_PREFIX = 'tikshop.continuation.'
+
+export function continuedFrom(listingId: string): string[] {
+  const chain: string[] = []
+  let at = listingId
+  try {
+    while (at && chain.length < 10) {
+      let parent = ''
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i)
+        if (key?.startsWith(CONTINUATION_PREFIX) && localStorage.getItem(key) === at) {
+          parent = key.slice(CONTINUATION_PREFIX.length)
+          break
+        }
+      }
+      if (!parent || parent === listingId || chain.includes(parent)) break
+      chain.push(parent)
+      at = parent
+    }
+  } catch {
+    // Blocked storage: no chain, the listing alone.
+  }
+  return chain
+}

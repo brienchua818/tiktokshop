@@ -29,6 +29,14 @@ import {
  */
 const CONFIG_FAULTS = new Set(['BACKEND_NOT_CONFIGURED', 'CLIENT_ID_MISMATCH'])
 
+/**
+ * How often a signed-in account waiting for approval asks again (29 Nov
+ * audit). The screen said "Nothing else is needed" and then never checked:
+ * Ela, approved from Brien's phone in India, would have waited on it into
+ * the stream. `me` is one small read.
+ */
+export const APPROVAL_RECHECK_MS = 15_000
+
 export default function SignIn({ onSignedIn }: { onSignedIn: (user: Me) => void }) {
   const [error, setError] = useState('')
   /**
@@ -40,7 +48,46 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (user: Me) => void 
   const [fatal, setFatal] = useState(false)
   const [pendingApproval, setPendingApproval] = useState('')
   const [busy, setBusy] = useState(false)
+  /** The recheck could not go on (the Google token lapsed): say to tap the button. */
+  const [recheckStopped, setRecheckStopped] = useState(false)
   const buttonRef = useRef<HTMLDivElement>(null)
+
+  // While waiting for approval, ask again by itself, so approval lets the
+  // person in without them doing anything (29 Nov audit). Not while the page
+  // is hidden; a failure that is not the credential is tried again next time.
+  useEffect(() => {
+    if (!pendingApproval) return
+    setRecheckStopped(false)
+    let stopped = false
+    let inFlight = false
+    const timer = setInterval(() => {
+      if (stopped || inFlight || document.visibilityState === 'hidden') return
+      inFlight = true
+      api
+        .me()
+        .then((me) => {
+          if (stopped || !me.approved) return
+          stopped = true
+          clearInterval(timer)
+          onSignedIn(me)
+        })
+        .catch((e: unknown) => {
+          if (stopped) return
+          if (e instanceof SignedOutMeanwhile || (e instanceof ApiError && e.isCredentialDead)) {
+            stopped = true
+            clearInterval(timer)
+            setRecheckStopped(true)
+          }
+        })
+        .finally(() => {
+          inFlight = false
+        })
+    }, APPROVAL_RECHECK_MS)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }, [pendingApproval, onSignedIn])
 
   useEffect(() => {
     if (!isConfigured()) {
@@ -156,7 +203,10 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (user: Me) => void 
             </p>
             <p className="text-warn/70">
               Ask Brien to set this account to <span className="font-mono">lister</span> in the
-              Users tab. Nothing else is needed.
+              Users tab.{' '}
+              {recheckStopped
+                ? 'Once he has, tap the Google button below again.'
+                : 'This screen checks every few seconds and lets you in once he has.'}
             </p>
           </div>
         )}

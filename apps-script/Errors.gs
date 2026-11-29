@@ -52,10 +52,42 @@ function codeOf_(err) {
 function warn_(code, detail, shop) {
   try {
     console.warn('[' + code + '] ' + detail);
+    if (warnedRecently_(code, detail, shop)) return;
     logEvent_('system', 'warn', shop || '', '[' + code + '] ' + String(detail || '').slice(0, 450), 'warn');
   } catch (e) {
     // Logging must never be the thing that fails.
   }
+}
+
+/**
+ * The same warning, word for word, is written to the Log tab once per ten
+ * minutes (29 Nov audit).
+ *
+ * A listing never yet approved has no live version, so TS-PRD-33 fired on
+ * every 20 s listingState poll from every phone: about 360 identical Log rows
+ * an hour for two phones, each costing a Sheet open and an append inside a
+ * read. A repeat carries no new information. The console still gets every
+ * one, and anything that differs — another listing, another reason — is a
+ * different warning and is logged at once. Without a cache, every warning is
+ * logged, as before.
+ */
+var WARN_REPEAT_S = 600;
+
+function warnedRecently_(code, detail, shop) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var key = 'warn:' + code + ':' + textHash_(String(shop || '') + '|' + String(detail || ''));
+    if (cache.get(key)) return true;
+    cache.put(key, '1', WARN_REPEAT_S);
+  } catch (e) { /* no cache: log it */ }
+  return false;
+}
+
+/** A short, stable hash of a string (djb2), for a cache key under 250 chars. */
+function textHash_(text) {
+  var h = 5381;
+  for (var i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36) + ':' + text.length;
 }
 
 /**

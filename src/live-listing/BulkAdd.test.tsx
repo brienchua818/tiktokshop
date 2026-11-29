@@ -152,6 +152,20 @@ describe('Bulk Add', () => {
     expect(draft.stock).toBe(1)
   })
 
+  it('saves the small copy with each draft and marks it as Bulk Add (29 Nov audit)', async () => {
+    // The queue row draws the small copy instead of decoding the 1600 px
+    // photo, and a piece captured live goes ahead of these.
+    const { el } = await render()
+    await pick(el, ['a.jpg'])
+    await fill(el)
+    await act(async () => listButton(el).click())
+    await flush()
+    const [draft, blob, small] = enqueue.mock.calls[0] as unknown as [{ bulk?: boolean }, Blob, Blob | null]
+    expect(await blob.text()).toBe('full:a.jpg')
+    expect(await small!.text()).toBe('small:full:a.jpg')
+    expect(draft.bulk).toBe(true)
+  })
+
   it('frees a photo’s image when it is removed', async () => {
     const { el } = await render()
     await pick(el, ['a.jpg', 'b.jpg'])

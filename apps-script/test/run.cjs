@@ -2340,8 +2340,9 @@ function describe_skucache() {
   })
 
   check('the version survives across listings', () => {
-    // One counter for the tab, so a write anywhere retires every slice. A
-    // per-listing counter would let a row moved between listings be read twice.
+    // A write that does not say which listings it touched (a raw append, a
+    // header migration) retires every slice. Scoped writes are pinned in
+    // describe_skuscope below, including a row moved between listings.
     install()
     rows = [{ listing_id: 'L1', identifier: 'B1' }, { listing_id: 'L2', identifier: 'A1' }]
     gs.listSkus_('L1')
@@ -2366,6 +2367,129 @@ function describe_skucache() {
   })
 }
 describe_skucache()
+
+/**
+ * A version per listing (29 Nov audit). One phone's push or confirmed_at
+ * stamp used to retire the other phone's slice too, so during a two-phone
+ * stream both re-read the whole SKUs tab on nearly every poll. A write that
+ * knows its listings now retires only theirs, and nothing a slice depends on
+ * can change without its own key moving.
+ */
+function describe_skuscope() {
+  console.log('\nSKU slices, versioned per listing')
+  const HEAD = ['sku_id', 'listing_id', 'identifier', 'status']
+  let rows = []
+  let fullReads = 0
+  const realHeaders = gs.__headers('SKUs')
+  const realSheet = gs.__getSheetImpl()
+  const install = (list) => {
+    rows = list.map((r) => HEAD.map((h) => (r[h] === undefined ? '' : r[h])))
+    gs.__setHeaders('SKUs', HEAD)
+    gs.__setSheetImpl(() => ({
+      getLastRow: () => rows.length + 1,
+      getLastColumn: () => HEAD.length,
+      getRange: (r, c, nr, nc) => ({
+        getValues: () => {
+          if (r === 1) return [HEAD.slice()]
+          if (c === 1 && nc === HEAD.length) fullReads++
+          return rows.slice(r - 2, r - 2 + (nr || 1)).map((x) => x.slice(c - 1, c - 1 + (nc || 1)))
+        },
+        setValue: (v) => { rows[r - 2][c - 1] = v },
+        setValues(vals) { if (r > 1) vals.forEach((v) => rows.push(v.slice())); return this },
+        setFontWeight() { return this }, clearContent() { return this },
+      }),
+      appendRow: () => {},
+    }))
+    gs.invalidateRead_()
+    CACHE.store = {}
+    fullReads = 0
+  }
+  const fresh = () => { gs.invalidateRead_(); fullReads = 0 }
+  const warm = () => { gs.listSkus_('L1'); gs.listSkus_('L2'); fresh() }
+
+  try {
+    check("a push to one listing leaves the other listing's slice cached", () => {
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' },
+               { sku_id: 's2', listing_id: 'L2', identifier: 'A1', status: 'pushed' }])
+      warm()
+      const before = gs.skuVersion_()
+      gs.recordSku_({ sku_id: 's3', listing_id: 'L2', identifier: 'A2', status: 'pushed' })
+      fresh()
+      eq(gs.listSkus_('L1').map((r) => r.identifier), ['B1'])
+      eq(fullReads, 0, "L1's slice is still good")
+      eq(gs.listSkus_('L2').map((r) => r.identifier), ['A1', 'A2'], 'L2 sees its new row')
+      eq(fullReads, 1)
+      eq(gs.skuVersion_() > before, true, "the tab's own version still moves, for pushedToday_")
+    })
+
+    check('per-listing counters live in ONE script property, not one per listing', () => {
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' }])
+      for (let i = 0; i < 5; i++) gs.recordSku_({ sku_id: 'x' + i, listing_id: 'LX' + i, identifier: 'A' + i, status: 'pushed' })
+      const keys = Object.keys(authState.props)
+      eq(keys.filter((k) => k.startsWith('SKUS_VERSION:')).length, 0, 'no property per listing')
+      eq(keys.includes('SKUS_LISTING_VERSIONS'), true)
+    })
+
+    check('a write by older code (only SKUS_VERSION moves) still retires cached slices', () => {
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' }])
+      warm()
+      // What a push still running on the previous deployment does.
+      authState.props.SKUS_VERSION = String(Number(authState.props.SKUS_VERSION || 0) + 1)
+      rows.push(['s9', 'L1', 'B2', 'pushed'])
+      fresh()
+      eq(gs.listSkus_('L1').map((r) => r.identifier), ['B1', 'B2'], 'the old-code row is seen')
+      // The next new-code write brings the counters back in step.
+      gs.bumpSkuVersion_()
+      eq(authState.props.SKUS_SCOPED_AT, authState.props.SKUS_VERSION)
+    })
+
+    check('a stamp on one listing retires only that listing', () => {
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' },
+               { sku_id: 's2', listing_id: 'L2', identifier: 'A1', status: 'pushed' }])
+      warm()
+      gs.markSkus_([{ sku_id: 's2', status: 'removed' }])
+      fresh()
+      eq(gs.listSkus_('L1').length, 1)
+      eq(fullReads, 0)
+      eq(gs.listSkus_('L2')[0].status, 'removed', 'never the stale row')
+    })
+
+    check('a row moved between listings retires both slices', () => {
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' },
+               { sku_id: 's2', listing_id: 'L2', identifier: 'A1', status: 'pushed' }])
+      warm()
+      gs.markSkus_([{ sku_id: 's1', listing_id: 'L2' }])
+      fresh()
+      eq(gs.listSkus_('L1').length, 0, 'gone from where it was')
+      gs.invalidateRead_()
+      eq(gs.listSkus_('L2').map((r) => r.identifier).sort(), ['A1', 'B1'], 'and seen where it went')
+    })
+
+    check('a row whose listing cannot be read for sure retires every slice', () => {
+      // A 19-digit id Sheets turned into a rounded number names no slice.
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' },
+               { sku_id: 's2', listing_id: 'L2', identifier: 'A1', status: 'pushed' }])
+      warm()
+      rows[1][1] = 1729384756123456800
+      gs.markSkus_([{ sku_id: 's2', status: 'removed' }])
+      fresh()
+      gs.listSkus_('L1')
+      eq(fullReads, 1, 'L1 is re-read as well')
+    })
+
+    check('a failed push with no listing retires every slice, as before', () => {
+      install([{ sku_id: 's1', listing_id: 'L1', identifier: 'B1', status: 'pushed' }])
+      gs.listSkus_('L1'); fresh()
+      gs.recordSku_({ sku_id: 's9', listing_id: '', identifier: 'Z1', status: 'failed' })
+      fresh()
+      gs.listSkus_('L1')
+      eq(fullReads, 1)
+    })
+  } finally {
+    gs.__setHeaders('SKUs', realHeaders); gs.__setSheetImpl(realSheet); gs.invalidateRead_(); CACHE.store = {}
+  }
+}
+describe_skuscope()
 
 console.log('\nLive means a buyer can buy it')
 
@@ -3463,6 +3587,31 @@ function describe_backgroundSync() {
     eq(after.rooms.map((r) => r.room_id), ['R9'])
   })
 
+  // 29 Nov audit: two phones on two listings of one shop each missed and each
+  // re-read the whole Order Items tab after every sync.
+  test("one read serves every listing's pill in the shop", () => {
+    liveSetup()
+    const p1 = withClock(() => gs.liveSales_('HZ', 'P1', 12))
+    // The tab emptied: anything not served from the one entry would show it.
+    const kept = tabs['Order Items']
+    tabs['Order Items'] = []
+    gs.invalidateRead_()
+    const p2 = withClock(() => gs.liveSales_('HZ', 'P2', 12))
+    const none = withClock(() => gs.liveSales_('HZ', 'P404', 12))
+    const shop = withClock(() => gs.liveSales_('HZ', '', 12))
+    eq(Object.keys(cacheState.store).filter((k) => k.indexOf('live:') === 0).length, 1, 'one entry for the shop')
+    eq(p2.rooms, p1.rooms)
+    eq([p2.listing.listing_id, p2.listing.units, p2.listing.sales, p2.listing.orders], ['P2', 1, 7, 1])
+    eq(none.listing, { listing_id: 'P404', sales: 0, units: 0, orders: 0, cancelled: 0, first_at: '' })
+    eq(shop.listing, undefined)
+    eq('by_listing' in p2, false, 'the shape on the wire is unchanged')
+    // And the same figures a fresh read gives.
+    tabs['Order Items'] = kept
+    cacheState.store = {}
+    gs.invalidateRead_()
+    eq(withClock(() => gs.liveSales_('HZ', 'P2', 12)).listing, p2.listing)
+  })
+
   test('before TikTok sends room_id, every sale is "not in a LIVE" and the listing figure stands in', () => {
     install()
     st.orders = [order('o1', T - 30), order('o2', T - 40, { line_items: [lineOf('o2', { product_id: 'P2' })] })]
@@ -3511,6 +3660,32 @@ function describe_backgroundSync() {
     const p1 = out.listings.find((l) => l.listing_id === 'P1')
     eq(p1.cost_total, { amount: 10.5, currency: 'SGD', costed_units: 3, units: 4 })
     eq(p1.sold_units, 4, 'the cost uses the same sold units the screen shows')
+  })
+
+  // 29 Nov audit: the Orders screen polls every 60 s and each poll read the
+  // whole Order Items tab.
+  test('the orders summary is cached for a minute, and any order or SKU write is seen at once', () => {
+    install()
+    st.orders = [order('o1', T - 30), order('o2', T - 40)]
+    run(T)
+    const day = new Date((T + 8 * 3600) * 1000).toISOString().slice(0, 10)
+    const ask = () => withClock(() => gs.orderSummary_('HZ', day, '00:00', day, '23:59'))
+    const first = ask()
+    eq(first.total_orders, 2)
+    const key = Object.keys(cacheState.store).find((k) => k.indexOf('osum:') === 0)
+    eq(cacheState.ttl[key], 60)
+    const kept = tabs['Order Items']
+    tabs['Order Items'] = []
+    gs.invalidateRead_()
+    eq(ask(), first, 'a second poll inside the minute reads nothing')
+    eq(withClock(() => gs.orderSummary_('HZ', day, '12:00', day, '23:59')).total_orders, 0, 'another window is another question')
+    gs.bumpSkuVersion_()
+    eq(ask().total_orders, 0, 'a SKUs write (a cost typed) is seen on the next poll')
+    tabs['Order Items'] = kept
+    gs.invalidateRead_()
+    st.orders = [order('o3', T + 30)]
+    run(T + 60)
+    eq(ask().total_orders, 3, 'so is a sync that wrote an order')
   })
 }
 describe_backgroundSync()
@@ -5779,6 +5954,38 @@ console.log('\nlogging takes no lock')
     eq(appended.length, 1)
   })
 
+  // 29 Nov audit: a listing never approved warned TS-PRD-33 on every 20 s
+  // poll from every phone, one identical Log row each time.
+  check('the same warning, word for word, is logged once per ten minutes', () => {
+    install()
+    CACHE.store = {}
+    CACHE.ttl = {}
+    const noLive = 'No live version for P1 (nothing buyable yet): Error: no live version (TikTok 12052700)'
+    for (let i = 0; i < 5; i++) gs.warn_('TS-PRD-33', noLive)
+    eq(appended.length, 1, 'five polls, one row')
+    const key = Object.keys(CACHE.store).find((k) => k.indexOf('warn:TS-PRD-33:') === 0)
+    eq(CACHE.ttl[key], 600)
+    gs.warn_('TS-PRD-33', noLive.replace('P1', 'P2'))
+    gs.warn_('TS-PRD-33', noLive, 'HZ')
+    gs.warn_('TS-ORD-27', noLive)
+    eq(appended.length, 4, 'another listing, shop or code is a different warning')
+    delete CACHE.store[key]
+    gs.warn_('TS-PRD-33', noLive)
+    eq(appended.length, 5, 'and once the ten minutes are up it is logged again')
+  })
+
+  check('a cache that fails never stops a warning being logged', () => {
+    install()
+    const real = CACHE.failPut
+    CACHE.store = {}
+    CACHE.failPut = () => true
+    try {
+      gs.warn_('TS-PRD-33', 'x')
+      gs.warn_('TS-PRD-33', 'x')
+    } finally { CACHE.failPut = real }
+    eq(appended.length, 2)
+  })
+
   check('two executions that both find the Log tab missing both keep their line', () => {
     // Through the real sheet_. Execution B runs in full in the gap between A
     // looking for the tab and A creating it. Creating it without the lock made
@@ -6224,6 +6431,81 @@ const PRICE_CASES = [
     setup({ v2: [Object.assign({}, A1, { qty: 3 }), B2, SC] })
     const out = call('setStock', Object.assign({ absolute: 6, expected_before: 3 }, A1_STOCK))
     eq(out.ok && out.ok.after, 6, JSON.stringify(out))
+  })
+
+  // 29 Nov audit: a step is worked out from the LIVE stock. A sale lands on
+  // the live copy at once; the copy under review can still show the stock
+  // from before it.
+  check('+1 on a sold one-piece item writes 1, not the lagging copy plus one', () => {
+    setup({ v2: [Object.assign({}, A1, { qty: 1 }), B2, SC], v1: [Object.assign({}, A1, { qty: 0 }), B2, SC] })
+    const out = call('setStock', Object.assign({ delta: 1, idempotency_key: 'tap-sold' }, A1_STOCK))
+    eq(tt.writes.map((w) => w.body.skus[0].inventory[0].quantity), [1], 'never 2: there is one piece')
+    eq(out.ok && [out.ok.before, out.ok.after, out.ok.requested], [0, 1, 1], JSON.stringify(out))
+  })
+
+  check('-1 on live 2 / review 3 writes 1, so the step is not lost', () => {
+    setup({ v2: [Object.assign({}, A1, { qty: 3 }), B2, SC], v1: [Object.assign({}, A1, { qty: 2 }), B2, SC] })
+    const out = call('setStock', Object.assign({ delta: -1 }, A1_STOCK))
+    eq(tt.writes.map((w) => w.body.skus[0].inventory[0].quantity), [1])
+    eq(out.ok && out.ok.after, 1, JSON.stringify(out))
+  })
+
+  check('the cannot-go-below-1 refusal names the live figure', () => {
+    setup({ v2: [Object.assign({}, A1, { qty: 3 }), B2, SC], v1: [Object.assign({}, A1, { qty: 1 }), B2, SC] })
+    const out = call('setStock', Object.assign({ delta: -1 }, A1_STOCK))
+    eq(out.code, 'TS-STK-14', out.message)
+    eq(/^Only 1 left of A1 on TikTok now, so taking 1 off would leave 0/.test(out.message), true, out.message)
+    eq(tt.writes.length, 0)
+  })
+
+  check('a step on a variation not live yet still uses the copy under review', () => {
+    setup({ v1: null })
+    const out = call('setStock', Object.assign({ delta: 2 }, A1_STOCK))
+    eq(out.ok && [out.ok.before, out.ok.after], [10, 12], JSON.stringify(out))
+  })
+
+  // ── listingState never queues behind a push for its stamp (29 Nov audit) ──
+
+  const countFullReads = () => {
+    const inner = tab
+    const counter = { n: 0 }
+    gs.__setSheetImpl((name) => {
+      const t = inner(name)
+      if (name !== 'SKUs') return t
+      return Object.assign({}, t, {
+        getRange: (r, c, nr, nc) => {
+          if (r === 2 && c === 1 && nc === HEAD.length) counter.n++
+          return t.getRange(r, c, nr, nc)
+        },
+      })
+    })
+    return counter
+  }
+  const confirmedOf = (i) => cell(i, 'confirmed_at')
+
+  check('listingState stamps first sightings, reading the SKUs tab once', () => {
+    setup()
+    const reads = countFullReads()
+    lockState.waits = []
+    const st = gs.listingState_('P1')
+    eq(Boolean(confirmedOf(0)) && Boolean(confirmedOf(1)), true, 'both rows stamped')
+    eq(lockState.waits.includes(2000) && !lockState.waits.includes(30000), true,
+      'waits two seconds at most, never thirty: ' + JSON.stringify(lockState.waits))
+    eq(reads.n, 1, 'the stamped rows are patched in memory, not read again')
+    eq(Boolean(st), true)
+  })
+
+  check('listingState answers while a push holds the lock, and the stamp waits for the next poll', () => {
+    setup()
+    lockState.refused = true
+    let st = null, err = null
+    try { st = gs.listingState_('P1') } catch (e) { err = e } finally { lockState.refused = false }
+    eq(err && gs.codeOf_(err), null, err && err.message)
+    eq(Boolean(st), true)
+    eq([confirmedOf(0), confirmedOf(1)], ['', ''], 'nothing written without the lock')
+    gs.invalidateRead_()
+    gs.listingState_('P1')
+    eq(Boolean(confirmedOf(0)), true, 'the next poll stamps it')
   })
 
   check('a stock or price change keeps the shop\'s orders syncing every minute', () => {
@@ -6928,6 +7210,35 @@ const PRICE_CASES = [
     const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'A9')
     eq(Boolean(row), true, 'the row is written')
     eq(row[HEAD.indexOf('tiktok_sku_id')], '9909')
+  })
+
+  // 29 Nov audit: an edit that landed with its row never written (a fetch
+  // timeout, a read that could not see it yet, a Sheet error after the edit)
+  // comes back as a retry that finds the variation on TikTok.
+  check('a retry that finds its variation on TikTok but no row of ours writes the row', () => {
+    setup({ v2: [A1, B2, SC, { id: '9909', seller: 'A9', price: '10', qty: 1 }] })
+    let edits = 0
+    tt.onEdit = () => { edits++; return { code: 0, data: { skus: [] } } }
+    const out = sendA9()
+    eq(out.ok && [out.ok.deduplicated, out.ok.sku_id], [true, '9909'], out.err && out.err.message)
+    eq(edits, 0, 'nothing is sent to TikTok again')
+    const rows = tt.appended.filter((x) => x[HEAD.indexOf('identifier')] === 'A9')
+    eq(rows.length, 1, 'exactly one row')
+    eq([rows[0][HEAD.indexOf('tiktok_sku_id')], rows[0][HEAD.indexOf('status')],
+      rows[0][HEAD.indexOf('idempotency_key')], rows[0][HEAD.indexOf('created_by')]],
+      ['9909', 'pushed', 'push-t1', 'Brien'])
+  })
+
+  check('a repeat whose row is already written writes nothing more', () => {
+    setup({
+      v2: [A1, B2, SC, { id: '9909', seller: 'A9', price: '10', qty: 1 }],
+      rows: ROWS.concat([ours({ sku_id: 's9', identifier: 'A9', tiktok_sku_id: '9909', price: '10', stock: 1 })]),
+    })
+    // No key: the one path that reaches the TikTok check with a row on file.
+    const out = gs.pushSku_({ shop_id: 'HZ', listing_id: 'P1', identifier: 'A9', variant_name: 'Teal', price: '10',
+      stock: 1, tiktok_image_uri: 'img' }, user)
+    eq(out.deduplicated, true)
+    eq(tt.appended.length, 0)
   })
 
   check('the rule, on its own: only a push, only a marked error', () => {

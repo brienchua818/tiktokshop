@@ -41,6 +41,12 @@ interface BulkPhoto {
   blob: Blob
   /** Object URL of the small preview, for the tile and the draft. */
   url: string
+  /**
+   * The small preview itself, null when it could not be made. Saved beside
+   * the draft so the queue's row draws this, not the 1600 px photo (29 Nov
+   * audit).
+   */
+  small: Blob | null
   /** Optional words that tell this piece from the others, e.g. "peacock". */
   design: string
 }
@@ -228,19 +234,19 @@ export default function BulkAdd({
           // Forty full-size images decoded in a grid is what makes a phone
           // reload the page mid-batch. The tile gets a small copy; the full
           // one waits, encoded, for the queue.
-          let small: Blob = blob
+          let small: Blob | null = null
           try {
             small = await toSquareJpeg(blob, { target: PREVIEW_PX, quality: 0.7 })
           } catch {
             /* the full one will do for the tile */
           }
-          const url = URL.createObjectURL(small)
+          const url = URL.createObjectURL(small ?? blob)
           if (!alive.current) {
             URL.revokeObjectURL(url)
             return
           }
           urls.current.push(url)
-          const photo: BulkPhoto = { id: nextId.current++, blob, url, design: '' }
+          const photo: BulkPhoto = { id: nextId.current++, blob, url, small, design: '' }
           // Added as each one finishes, so forty photos show up one by one
           // rather than all at once after a long blank wait.
           setPhotos((prev) => [...prev, photo])
@@ -381,6 +387,10 @@ export default function BulkAdd({
             stream_id: listing.listing_id,
             // Only set when a listing has filled up and its work moves to a new one.
             continues_from: null,
+            // Sent after anything captured live on this listing meanwhile: a
+            // piece the host is calling out now must not wait behind forty of
+            // these (29 Nov audit).
+            bulk: true,
             shop_id: shop.shop_id,
             identifier,
             // The listing's product title, carried for the record. It is the
@@ -403,7 +413,7 @@ export default function BulkAdd({
             idempotency_key: crypto.randomUUID(),
             created_at: new Date(Date.now() + index).toISOString(),
           }
-          await enqueue(draft, photo.blob)
+          await enqueue(draft, photo.blob, photo.small)
           saved += 1
         }
       } catch (cause) {

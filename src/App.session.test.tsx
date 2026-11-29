@@ -34,7 +34,7 @@ vi.mock('./lib/script-api', async (orig) => {
 })
 vi.mock('./auth/google', () => ({ forgetAccount: () => Promise.resolve() }))
 vi.mock('./lib/pwa', () => ({ useAppUpdate: () => ({ available: false, apply: () => {} }) }))
-vi.mock('./offline/queue', () => ({ allDrafts: async () => [], pendingCount: () => 0, needsAttention: () => [], reviveOrphanedUploads: async () => 0 }))
+vi.mock('./offline/queue', () => ({ onDraftsWritten: () => () => {}, allDrafts: async () => [], pendingCount: () => 0, needsAttention: () => [], reviveOrphanedUploads: async () => 0 }))
 vi.mock('./offline/runner', () => ({ onQueueChange: () => () => {}, startQueueRunner: () => () => {} }))
 vi.mock('./auth/SignIn', () => ({ default: () => <div id="signin">SIGNIN</div> }))
 vi.mock('./live-listing/LiveListing', () => ({ default: () => <div>LIVE</div> }))

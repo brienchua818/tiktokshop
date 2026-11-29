@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ApiError, api, SignedOutMeanwhile, type Me } from './lib/api'
 import { getSessionToken, hasCredential, hasLiveSession, sessionMsLeft, setIdToken, setSessionToken } from './lib/script-api'
 import { forgetBoot, readBoot, rememberMe, rememberShops } from './lib/boot-cache'
 import { forgetAccount } from './auth/google'
 import { useOnlineStatus } from './hooks/useOnlineStatus'
-import { allDrafts, needsAttention, pendingCount, reviveOrphanedUploads } from './offline/queue'
+import { allDrafts, needsAttention, onDraftsWritten, pendingCount, reviveOrphanedUploads } from './offline/queue'
 import { onQueueChange, startQueueRunner } from './offline/runner'
 import type { Shop, SignedInUser } from './types'
 import SignIn from './auth/SignIn'
@@ -16,8 +16,12 @@ import More from './more/More'
 import Users from './more/Users'
 import About from './more/About'
 import Icon, { type IconName } from './ui/Icon'
+import ErrorBoundary from './ui/ErrorBoundary'
 import { apply, readChoice, resolve, store, systemPrefersDark, watchSystem, type ThemeChoice } from './lib/theme'
 import { useAppUpdate } from './lib/pwa'
+
+/** How often the header re-reads the queue when nothing has said it changed. */
+const QUEUE_FALLBACK_POLL_MS = 10_000
 
 /** Check in again once the session has less than this left. */
 const SESSION_RENEW_MS = 2 * 3600_000
@@ -40,6 +44,8 @@ export default function App() {
   const [stuck, setStuck] = useState(0)
   const [theme, setTheme] = useState<ThemeChoice>(readChoice)
   const online = useOnlineStatus()
+  // Leaving a screen that failed to draw tries the next one afresh.
+  const { pathname } = useLocation()
 
   /**
    * Paint the palette, and keep following the phone while the choice is auto.
@@ -247,13 +253,32 @@ export default function App() {
 
   useEffect(() => {
     refreshPending()
-    // Poll rather than subscribe: IndexedDB has no change events, and once a
-    // second is cheap next to what the page is already doing.
-    const timer = setInterval(refreshPending, 1000)
+    /**
+     * Read when the queue changes, not once a second (29 Nov audit).
+     *
+     * It polled every second because IndexedDB has no change events: with
+     * the sender's own reads, about three opens and full scans a second for a
+     * whole stream. Every write in this tab now says so (`onDraftsWritten`),
+     * coalesced so a push's several stamps make one read. The slow timer is
+     * for what this tab cannot hear: another tab's writes, and an orphaned
+     * upload coming due for revival.
+     */
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => {
+      if (soon !== undefined) return
+      soon = setTimeout(() => {
+        soon = undefined
+        refreshPending()
+      }, 250)
+    }
+    const timer = setInterval(refreshPending, QUEUE_FALLBACK_POLL_MS)
     const unsubscribe = onQueueChange(refreshPending)
+    const unwritten = onDraftsWritten(schedule)
     return () => {
       clearInterval(timer)
+      if (soon !== undefined) clearTimeout(soon)
       unsubscribe()
+      unwritten()
     }
   }, [refreshPending])
 
@@ -430,7 +455,13 @@ export default function App() {
 
           {/* What this phone's LIVE has sold (Brien, 29 Nov), beside the
               brand it is for. Renders nothing until there is a sale. */}
-          {shop && <LivePill key={shop.shop_id} shopId={shop.shop_id} />}
+          {/* Fenced off: a pill that fails to draw shows nothing, rather than
+              taking every screen and the queue's sender with it (29 Nov audit). */}
+          {shop && (
+            <ErrorBoundary key={shop.shop_id} fallback={null}>
+              <LivePill shopId={shop.shop_id} />
+            </ErrorBoundary>
+          )}
 
           {/* Desktop and iPad have room for the tabs up here, and no reach
               problem to solve — so the bottom bar is hidden there instead. */}
@@ -496,6 +527,9 @@ export default function App() {
             )}
           </div>
         ) : (
+          // A screen that fails to draw shows a Reload card in its place; the
+          // header, the tabs and the queue's sender carry on (29 Nov audit).
+          <ErrorBoundary resetKey={pathname}>
           <Routes>
             <Route path="/" element={<Navigate to="/live-listing" replace />} />
             <Route
@@ -518,6 +552,7 @@ export default function App() {
             <Route path="/more/about" element={<About />} />
             <Route path="*" element={<Navigate to="/live-listing" replace />} />
           </Routes>
+          </ErrorBoundary>
         )}
       </main>
 

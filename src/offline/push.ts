@@ -14,9 +14,11 @@ import {
   afterAttempt,
   allDrafts,
   backfillListingId,
+  forgetConnection,
   getDraft,
   getPhoto,
   MAX_AUTO_ATTEMPTS,
+  rememberContinuation,
   updateDraft,
   updateUnsettledDrafts,
   waitingOnSameListing,
@@ -133,6 +135,12 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
     // no half-finished state to reconcile when the connection drops between
     // an upload and a push — which on factory Wi-Fi is exactly when it drops.
     const photo = await withDeadline(getPhoto(draft.draft_id), prepTiming.deadlineMs, 'Reading the photo from this phone')
+      // The connection is kept now (queue.ts); one that stalled must not be
+      // the one the next read waits on.
+      .catch((e: unknown) => {
+        forgetConnection()
+        throw e
+      })
     if (!photo) throw new Error('The photo for this SKU is missing from this device.')
     const photoBase64 = await withDeadline(toBase64(photo), prepTiming.deadlineMs, 'Preparing the photo')
 
@@ -184,6 +192,9 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
     // The stream now has a listing. Stamp it onto the siblings still waiting,
     // so the next one adds a variation instead of creating a second product.
     if (result.mode === 'listing_created') {
+      // A continuation's id, kept past its drafts, so the banner on the full
+      // listing joins it rather than making another (29 Nov audit).
+      if (draft.continues_from) rememberContinuation(draft.continues_from, result.listing_id)
       for (const sibling of backfillListingId(await allDrafts(), draft.stream_id, result.listing_id)) {
         await updateDraft(sibling.draft_id, { listing_id: sibling.listing_id })
       }

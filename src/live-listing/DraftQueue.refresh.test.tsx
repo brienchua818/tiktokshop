@@ -40,6 +40,7 @@ vi.mock('../offline/queue', async (orig) => ({
   updateDraft: vi.fn(async () => {}),
   removeDraft: vi.fn(async () => {}),
   getPhoto: vi.fn(async () => null),
+  getThumb: vi.fn(async () => null),
 }))
 vi.mock('../offline/runner', () => ({ kickQueue: vi.fn() }))
 

@@ -26,11 +26,16 @@ export function useIdentifierClaim(listingId: string | null | undefined, prefix:
   const local = useRef(localSeq)
   local.current = localSeq
   const latest = useRef(0)
+  // A claim is out. The number on screen is then this phone's guess, not one
+  // the backend has given it, so List waits (review, 29 Nov audit): the form
+  // stays editable, only the List tap is held until the number is ours.
+  const [pending, setPending] = useState(false)
 
   const claim = useCallback(
     async (atLeast?: number) => {
       if (!listingId) return
       const mine = ++latest.current
+      setPending(true)
       try {
         const floor = Math.max(atLeast ?? 0, local.current || 0)
         const r = await api.reserveIdentifier(listingId, prefix, floor || undefined)
@@ -41,10 +46,13 @@ export function useIdentifierClaim(listingId: string | null | undefined, prefix:
       } catch {
         if (mine !== latest.current) return
         setClaimed(null)
+      } finally {
+        // Offline or refused: the local number stands, as before.
+        if (mine === latest.current) setPending(false)
       }
     },
     [listingId, prefix],
   )
 
-  return { claimed, claim }
+  return { claimed, claim, pending }
 }

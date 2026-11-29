@@ -20,8 +20,8 @@ export function sgtMs(at: string): number {
   return Date.parse(`${at.slice(0, 10)}T${at.slice(11, 16)}:00+08:00`)
 }
 
-const unitsOn = (room: LiveRoom, listingId: string) =>
-  room.listings.find((l) => l.listing_id === listingId)?.units ?? 0
+const unitsOn = (room: LiveRoom, ids: readonly string[]) =>
+  room.listings.reduce((n, l) => (ids.includes(l.listing_id) ? n + (l.units ?? 0) : n), 0)
 
 /** Rooms that are a LIVE at all. A blank room_id is "not bought in a LIVE". */
 export const liveRooms = (rooms: LiveRoom[]) => rooms.filter((r) => (r.room_id ?? '').trim() !== '')
@@ -33,17 +33,40 @@ export const liveRooms = (rooms: LiveRoom[]) => rooms.filter((r) => (r.room_id ?
  * Most units on the listing rather than "any room that sold it", because a
  * viewer in Ashleah's room can still tap our listing in the shop tab, and
  * that one stray order must not make her room ours.
+ *
+ * Two exceptions (29 Nov audit):
+ *  - A room whose last sale came before another candidate room had even
+ *    started is an earlier stream, and is passed over. One listing is often
+ *    streamed twice in the 12 hours the backend reads (an afternoon LIVE that
+ *    sold 40, an evening one that has sold 12 so far), and the pill showed
+ *    the afternoon's figure until the evening passed it. Rooms that overlap in
+ *    time (Ela's and Ashleah's, at once) are still decided by units.
+ *  - `also`: the listings this one continues (a full listing's continuation
+ *    is the same stream). Their units count as this listing's, so opening a
+ *    continuation that has not sold yet keeps the stream's room rather than
+ *    falling back to "1 LIVE" with no figures.
  */
-export function pickMine(rooms: LiveRoom[], listingId: string): LiveRoom | null {
+export function pickMine(rooms: LiveRoom[], listingId: string, also: readonly string[] = []): LiveRoom | null {
   if (!listingId) return null
+  const ids = [listingId, ...also]
+  const sold = liveRooms(rooms).filter((r) => unitsOn(r, ids) > 0)
+  // Only a clear gap marks a room as an earlier stream: an hour with no sale
+  // before the other room's first. A pause in our own LIVE must not hand the
+  // pill to a co-host's room that sold one stray unit of our listing
+  // (review, 29 Nov audit).
+  const GAP_MS = 60 * 60_000
+  const later = sold.filter(
+    (r) => !sold.some((o) => o !== r && sgtMs(r.last_at) + GAP_MS < sgtMs(o.first_at)),
+  )
+  // Never empty for sane times; a room whose first sale is after its last is not.
+  const current = later.length ? later : sold
   let best: LiveRoom | null = null
-  for (const r of liveRooms(rooms)) {
-    const u = unitsOn(r, listingId)
-    if (u <= 0) continue
+  for (const r of current) {
+    const u = unitsOn(r, ids)
     if (
       !best ||
-      u > unitsOn(best, listingId) ||
-      (u === unitsOn(best, listingId) && (sgtMs(r.last_at) || 0) > (sgtMs(best.last_at) || 0))
+      u > unitsOn(best, ids) ||
+      (u === unitsOn(best, ids) && (sgtMs(r.last_at) || 0) > (sgtMs(best.last_at) || 0))
     ) {
       best = r
     }
@@ -60,7 +83,13 @@ export type PillView =
   /** LIVE rooms sold, none of them this listing (or no listing opened yet). */
   | { kind: 'rooms'; count: number }
 
-export function pillView(data: LiveSales | null, listingId: string, now = Date.now()): PillView {
+export function pillView(
+  data: LiveSales | null,
+  listingId: string,
+  now = Date.now(),
+  /** The listings `listingId` continues: the same stream (see pickMine). */
+  also: readonly string[] = [],
+): PillView {
   if (!data) return { kind: 'hidden' }
   if (!data.room_ids_seen) {
     const l = data.listing
@@ -69,7 +98,7 @@ export function pillView(data: LiveSales | null, listingId: string, now = Date.n
     }
     return { kind: 'hidden' }
   }
-  const mine = pickMine(data.rooms, listingId)
+  const mine = pickMine(data.rooms, listingId, also)
   if (mine && (mine.units > 0 || mine.sales > 0)) {
     const last = sgtMs(mine.last_at)
     return {

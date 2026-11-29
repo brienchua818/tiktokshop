@@ -381,3 +381,39 @@ describe('keeping the screen on while a burst uploads (India, 2-8 Dec)', () => {
     expect([state.active, keeper.held()]).toEqual([0, false])
   })
 })
+
+describe('reopening after the app was killed mid-push (29 Nov audit)', () => {
+  it('the pass that holds the sender lock frees uploads stamped before this page loaded', async () => {
+    const w = world([draft(1)])
+    const seen: (number | undefined)[] = []
+    w.deps.pageStart = () => 12_345
+    w.deps.revive = async (_now, pageStart) => {
+      seen.push(pageStart)
+      return 0
+    }
+    await drainQueue(w.deps, true)
+    await drainQueue(w.deps)
+    // Without the lock another tab may be mid-push: the 150 s rule stands.
+    expect(seen).toEqual([12_345, undefined])
+  })
+
+  it('kickQueue passes it only when the Web Lock was granted', async () => {
+    const w = world([])
+    const seen: (number | undefined)[] = []
+    w.deps.pageStart = () => 7
+    w.deps.revive = async (_now, pageStart) => {
+      seen.push(pageStart)
+      return 0
+    }
+    const locks = { request: vi.fn((_n: string, _o: unknown, fn: (lock: unknown) => unknown) => Promise.resolve(fn({}))) }
+    vi.stubGlobal('navigator', { ...navigator, locks })
+    try {
+      kickQueue(w.deps)
+      await idle()
+      await new Promise((r) => setTimeout(r, 0))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(seen).toEqual([7])
+  })
+})

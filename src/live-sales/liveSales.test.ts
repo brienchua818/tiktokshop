@@ -46,6 +46,34 @@ describe('pickMine', () => {
   })
 })
 
+describe('pickMine, two streams on one listing and continuations (29 Nov audit)', () => {
+  it('a room that ended before another began is an earlier stream: the later one is mine', () => {
+    const afternoon = room('R1', { first_at: '2026-12-03 14:00', last_at: '2026-12-03 16:30', listings: [{ listing_id: 'L', units: 40 }] })
+    const evening = room('R2', { first_at: '2026-12-03 20:00', last_at: '2026-12-03 21:00', listings: [{ listing_id: 'L', units: 12 }] })
+    expect(pickMine([afternoon, evening], 'L')).toBe(evening)
+    expect(pickMine([evening, afternoon], 'L')).toBe(evening)
+  })
+
+  it('a pause in our LIVE does not hand the pill to a co-host room that opened in the gap', () => {
+    const ours = room('R1', { first_at: '2026-12-03 19:00', last_at: '2026-12-03 21:00', listings: [{ listing_id: 'L', units: 40 }] })
+    const hers = room('R2', { first_at: '2026-12-03 21:10', last_at: '2026-12-03 21:15', listings: [{ listing_id: 'L', units: 1 }] })
+    expect(pickMine([ours, hers], 'L')).toBe(ours)
+  })
+
+  it('rooms at the same time are still decided by units, so a stray order never makes hers mine', () => {
+    const ours = room('R1', { first_at: '2026-12-03 19:00', last_at: '2026-12-03 20:40', listings: [{ listing_id: 'L', units: 30 }] })
+    const hers = room('R2', { first_at: '2026-12-03 19:30', last_at: '2026-12-03 21:04', listings: [{ listing_id: 'L', units: 1 }] })
+    expect(pickMine([ours, hers], 'L')).toBe(ours)
+  })
+
+  it('a continuation that has not sold yet keeps the stream room of the listing it continues', () => {
+    const r = room('R1', { sales: 900, units: 30, listings: [{ listing_id: 'FULL', units: 30 }] })
+    expect(pillView(data([r]), 'CONT', NOW)).toEqual({ kind: 'rooms', count: 1 })
+    expect(pickMine([r], 'CONT', ['FULL'])).toBe(r)
+    expect(pillView(data([r]), 'CONT', NOW, ['FULL'])).toMatchObject({ kind: 'live', sales: 900, units: 30 })
+  })
+})
+
 describe('pillView', () => {
   it('shows my room, pulsing while the last sale is under ten minutes old', () => {
     const mine = room('R2', { sales: 1388.72, units: 47, last_at: '2026-12-03 21:00', listings: [{ listing_id: 'L', units: 47 }] })

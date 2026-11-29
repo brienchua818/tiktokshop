@@ -10,7 +10,8 @@ import {
 } from '../lib/api'
 import {
   allDrafts,
-  getPhoto,
+  continuationTarget,
+  getThumb,
   MAX_AUTO_ATTEMPTS,
   isStuck,
   PARKED,
@@ -490,6 +491,36 @@ export default function DraftQueue({
     if (online) kickQueue()
   }, [online, drafts])
 
+  /**
+   * SKUs moving to this listing's continuation, before it exists (29 Nov
+   * audit).
+   *
+   * The screen lists drafts by listing id, and these have none until the
+   * continuation's first push creates it. So a continuation whose create was
+   * refused stranded them: the header said "30 need you", no listing showed
+   * a row, and there was no Retry anywhere. They show here, under the
+   * listing they continue, until they have a listing of their own. Re-read
+   * whenever this listing's drafts change, which the screen does on every
+   * push the sender makes.
+   */
+  const [moving, setMoving] = useState<QueuedDraft[]>([])
+  useEffect(() => {
+    if (!listingId) {
+      setMoving([])
+      return
+    }
+    let cancelled = false
+    allDrafts()
+      .then((all) => {
+        if (cancelled) return
+        setMoving(all.filter((d) => d.continues_from === listingId && d.listing_id === null && !d.settled && d.status !== 'pushed'))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [listingId, drafts])
+
   const allStuck = needsAttention(drafts)
   // Parked because the listing filled up, rather than because the SKU is bad.
   const full = allStuck.filter((d) => d.error?.includes(LISTING_FULL_MARKER))
@@ -504,14 +535,18 @@ export default function DraftQueue({
    * this is.
    */
   async function continueInNewListing() {
-    const streamId = crypto.randomUUID()
+    // Join the continuation that already exists, if there is one (29 Nov
+    // audit): each tap used to make another product with the same title.
+    const target = listingId
+      ? continuationTarget(await allDrafts(), listingId)
+      : { stream_id: crypto.randomUUID(), listing_id: null }
     for (const draft of full) {
-      await startContinuationListing(draft, streamId)
+      await startContinuationListing(draft, target.stream_id, target.listing_id)
     }
     await onChanged()
   }
 
-  if (drafts.length === 0 && !(live && live.variants.length > 0)) {
+  if (drafts.length === 0 && moving.length === 0 && !(live && live.variants.length > 0)) {
     // A card rather than bare text, because on an iPad this is a whole column.
     // Floating grey words in an empty half-screen read as something failing to
     // load; a panel reads as a place where SKUs will appear.
@@ -821,6 +856,16 @@ export default function DraftQueue({
         </p>
       )}
 
+      {moving.length > 0 && tab !== 'removed' && (
+        <div className="space-y-1.5">
+          <p className="text-xs text-warn">
+            {moving.length} SKU{moving.length === 1 ? '' : 's'} moving to the continuation listing. The
+            first creates it; they show under it once it exists.
+          </p>
+          <ul className="space-y-1">{moving.map(renderDraft)}</ul>
+        </div>
+      )}
+
       {restoring && (
         <RestoreSheet
           v={restoring}
@@ -1053,7 +1098,9 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
     let cancelled = false
 
     void (async () => {
-      const blob = await getPhoto(draft.draft_id)
+      // The small copy when there is one: a 48 px row decoding the 1600 px
+      // upload is about 10 MB of bitmap a row (29 Nov audit).
+      const blob = await getThumb(draft.draft_id).catch(() => undefined)
       if (cancelled || !blob) return
       revoke = URL.createObjectURL(blob)
       setUrl(revoke)
@@ -2536,13 +2583,16 @@ function StatusBadge({ draft, live }: { draft: QueuedDraft; live: LiveVariant | 
 export async function startContinuationListing(
   draft: QueuedDraft,
   streamId: string,
+  /** The continuation's id when it already exists (`continuationTarget`). */
+  listingId: string | null = null,
 ): Promise<void> {
   await updateDraft(draft.draft_id, {
     // A new stream key, shared by everything moving across, because these
     // drafts now belong to the continuation listing rather than the full one.
-    // Clearing listing_id is what makes the first of them create it.
+    // Clearing listing_id is what makes the first of them create it; an
+    // existing continuation's id makes them variations of it instead.
     stream_id: streamId,
-    listing_id: null,
+    listing_id: listingId,
     // Remembered so the server can read the full listing's own title and
     // derive the continuation's from it — nobody names a product mid-stream.
     continues_from: draft.listing_id,

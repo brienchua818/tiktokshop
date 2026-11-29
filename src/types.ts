@@ -76,6 +76,12 @@ export interface Draft {
    * mid-broadcast.
    */
   continues_from: string | null
+  /**
+   * Saved by Bulk Add rather than captured live (29 Nov audit). The queue
+   * sends a live piece ahead of a Bulk Add backlog on the same listing: the
+   * host is saying its number on air now. Absent on everything else.
+   */
+  bulk?: boolean
   shop_id: string
   /** Sequential identifier — "A1", "A2". Also becomes the TikTok seller_sku. */
   identifier: string

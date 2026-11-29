@@ -35,14 +35,19 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  /** A getUserMedia call is in flight; a second tap must not open a second stream. */
+  const starting = useRef(false)
+  /** Still mounted. A stream that arrives after Back is stopped, not kept. */
+  const alive = useRef(true)
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
       stopStream(streamRef.current)
       streamRef.current = null
-    },
-    [],
-  )
+    }
+  }, [])
 
   useEffect(() => {
     const video = videoRef.current
@@ -68,15 +73,34 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
     }
   }, [live])
 
+  /**
+   * Open the camera, once.
+   *
+   * A double tap opened two streams and only the second was ever stopped, and
+   * a stream that arrived after Back (during the permission prompt) was never
+   * stopped at all: the camera light stayed on through the stream and some
+   * phones then refused the next getUserMedia as busy (audit, 29 Nov).
+   */
   async function start() {
+    if (starting.current) return
+    starting.current = true
     setError('')
     setReady(false)
     try {
-      streamRef.current = await openCamera()
+      const stream = await openCamera()
+      if (!alive.current) {
+        stopStream(stream)
+        return
+      }
+      stopStream(streamRef.current)
+      streamRef.current = stream
       setLive(true)
     } catch (e: unknown) {
+      if (!alive.current) return
       setError(e instanceof Error ? e.message : describeMediaError(e, 'camera'))
       setLive(false)
+    } finally {
+      starting.current = false
     }
   }
 

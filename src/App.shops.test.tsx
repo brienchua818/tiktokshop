@@ -39,7 +39,7 @@ vi.mock('./lib/script-api', async (orig) => {
 })
 vi.mock('./auth/google', () => ({ forgetAccount: () => Promise.resolve() }))
 vi.mock('./lib/pwa', () => ({ useAppUpdate: () => ({ available: false, apply: () => {} }) }))
-vi.mock('./offline/queue', () => ({ allDrafts: async () => [], pendingCount: () => 0, reviveOrphanedUploads: async () => 0 }))
+vi.mock('./offline/queue', () => ({ onDraftsWritten: () => () => {}, allDrafts: async () => [], pendingCount: () => 0, reviveOrphanedUploads: async () => 0 }))
 let signInCb: ((me: unknown) => void) | null = null
 vi.mock('./auth/SignIn', () => ({ default: (p: { onSignedIn: (me: unknown) => void }) => { signInCb = p.onSignedIn; return <div>SIGNIN</div> } }))
 let liveProps: { shop?: { shop_id: string } } | null = null

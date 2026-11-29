@@ -270,11 +270,32 @@ var SOLD_IS_BEFORE_REFUNDS = true;
  * reports only the one being asked about — which is the whole point of having
  * a date filter rather than a listing total.
  */
+var ORDER_SUMMARY_CACHE_TTL_S = 60;
+
 function orderSummary_(shopId, fromDate, fromTime, toDate, toTime) {
   // Somebody is watching this shop's orders: keep them syncing every minute.
   noteShopActivityIfStale_(shopId);
   var fromEpoch = sgtEpoch_(fromDate, fromTime || '00:00');
   var toEpoch = sgtEndEpoch_(toDate, toTime);
+
+  /**
+   * Cached for a minute (29 Nov audit). The Orders screen polls this every
+   * 60 s on each phone that has it open, and every poll read the whole Order
+   * Items tab. Keyed on everything the answer is built from: the orders
+   * version (Order Items and Returns), the SKUs tab's version (the costs),
+   * the shop and the window — so a sync that writes, or a cost typed on a
+   * push, is seen on the next poll, and the same question twice in a minute
+   * costs nothing. An answer too large for one cache entry is simply not
+   * cached.
+   */
+  var key = 'osum:v' + ordersVersion_() + '.' + skuVersion_() + ':' + String(shopId || '') + ':' +
+    fromEpoch + ':' + toEpoch + ':' + [fromDate, fromTime, toDate, toTime].join('|');
+  var cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    var hit = cache.get(key);
+    if (hit) return JSON.parse(hit);
+  } catch (e) { cache = null; /* no cache: read it, as before */ }
 
   var items = readAll_(TAB_ORDER_ITEMS).filter(function (r) {
     if (shopId && String(r.shop_id) !== String(shopId)) return false;
@@ -316,6 +337,9 @@ function orderSummary_(shopId, fromDate, fromTime, toDate, toTime) {
   }
   out.from = fromDate + ' ' + (fromTime || '00:00');
   out.to = toDate + ' ' + (toTime || '23:59');
+  try {
+    if (cache) cache.put(key, JSON.stringify(out), ORDER_SUMMARY_CACHE_TTL_S);
+  } catch (e) { /* too large for one entry, or no cache: served fresh next time */ }
   return out;
 }
 
@@ -551,12 +575,22 @@ function liveSales_(shopId, listingId, hours, nowMs) {
   // with nobody streaming. The Listing and Orders screens still stamp.
   var h = liveSalesHours_(hours);
   var lid = String(listingId || '');
-  var key = 'live:v' + ordersVersion_() + ':' + shop + ':' + lid + ':' + h;
+  /**
+   * One entry per shop, not per listing (29 Nov audit).
+   *
+   * Keyed on the listing too, two phones on two listings of one shop each
+   * missed on every order sync and each re-read the whole Order Items tab —
+   * the rooms are the same shop's either way. So a miss works out the figure
+   * for EVERY listing in the window in the same pass, and either phone's
+   * listing is then a hit. A listing with nothing in the window is zero, as
+   * it always was.
+   */
+  var key = 'live:v' + ordersVersion_() + ':' + shop + ':' + h;
   var cache = null;
   try {
     cache = CacheService.getScriptCache();
     var hit = cache.get(key);
-    if (hit) return JSON.parse(hit);
+    if (hit) return liveSalesView_(JSON.parse(hit), lid);
   } catch (e) {
     warn_('TS-ORD-40', 'Live sales cache unavailable: ' + e, shop);
   }
@@ -574,7 +608,7 @@ function liveSales_(shopId, listingId, hours, nowMs) {
     return String(r.shop_id) === shop;
   })) : {};
 
-  var out = liveSalesOf_(items, refunds, listSkus_, lid);
+  var out = liveSalesOf_(items, refunds, listSkus_, '', true);
   out.checked_at = new Date(now).toISOString();
 
   try {
@@ -582,7 +616,28 @@ function liveSales_(shopId, listingId, hours, nowMs) {
   } catch (e) {
     warn_('TS-ORD-41', 'Could not cache live sales for ' + shop + ': ' + e, shop);
   }
+  return liveSalesView_(out, lid);
+}
+
+/** The shop's figure as one phone asks for it: its listing's, or none. */
+function liveSalesView_(all, lid) {
+  var out = { rooms: all.rooms, room_ids_seen: all.room_ids_seen };
+  if (lid) out.listing = (all.by_listing && all.by_listing[lid]) || liveFocusOut_(lid, null);
+  out.checked_at = all.checked_at;
   return out;
+}
+
+/** One listing's figure over the window; zero when nothing of it is in there. */
+function liveFocusOut_(lid, focus) {
+  var f = focus || { tally: emptyTally_(), orders: {}, first: 0 };
+  return {
+    listing_id: lid,
+    sales: round2_(f.tally.sold_value),
+    units: f.tally.sold_units,
+    orders: Object.keys(f.orders).length,
+    cancelled: f.tally.cancelled_units,
+    first_at: f.first ? sgtStampFromEpoch_(f.first) : ''
+  };
 }
 
 /**
@@ -590,11 +645,17 @@ function liveSales_(shopId, listingId, hours, nowMs) {
  * which answers a listing's SKU rows (called at most once per listing), so it
  * is tested without a Sheet.
  */
-function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
+function liveSalesOf_(items, refunds, skuRowsFor, listingId, everyListing) {
   var rooms = {};
   var seen = false;
   var lid = String(listingId || '');
-  var focus = lid ? { tally: emptyTally_(), orders: {}, first: 0 } : null;
+  // listing -> its figure over the window: the one asked for, or, with
+  // `everyListing`, each listing in the window (`by_listing`, see liveSales_).
+  var foci = {};
+  var focusFor = function (listing) {
+    if (!(everyListing ? listing : (lid && listing === lid))) return null;
+    return foci[listing] || (foci[listing] = { tally: emptyTally_(), orders: {}, first: 0 });
+  };
 
   // identifier / TikTok sku id -> names of who listed it, per listing.
   var listers = {};
@@ -637,7 +698,8 @@ function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
       }
     }
 
-    if (focus && listing === lid) {
+    var focus = focusFor(listing);
+    if (focus) {
       var fb = focus.tally.sold_units;
       addLine_(focus.tally, r, refunds);
       if (focus.tally.sold_units > fb) focus.orders[String(r.order_id)] = 1;
@@ -665,15 +727,10 @@ function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
   list.forEach(function (x) { delete x._last; });
 
   var out = { rooms: list, room_ids_seen: seen };
-  if (focus) {
-    out.listing = {
-      listing_id: lid,
-      sales: round2_(focus.tally.sold_value),
-      units: focus.tally.sold_units,
-      orders: Object.keys(focus.orders).length,
-      cancelled: focus.tally.cancelled_units,
-      first_at: focus.first ? sgtStampFromEpoch_(focus.first) : ''
-    };
+  if (lid) out.listing = liveFocusOut_(lid, foci[lid]);
+  if (everyListing) {
+    out.by_listing = {};
+    Object.keys(foci).forEach(function (l) { out.by_listing[l] = liveFocusOut_(l, foci[l]); });
   }
   return out;
 }

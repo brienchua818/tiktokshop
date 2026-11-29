@@ -303,8 +303,9 @@ describe('a Bulk Add burst (India, 2-8 Dec)', () => {
         for (const id of drafts) if (!photos.includes(id)) orphans.add(id)
       }
     })()
-    const saves = Array.from({ length: 60 }, () => enqueue(draft(), photo()))
-    await Promise.all(saves)
+    // One after another, as Bulk Add saves them. Sixty at once on the kept
+    // connection (29 Nov audit) finish before the reader can look twice.
+    for (let i = 0; i < 60; i++) await enqueue(draft(), photo())
     done = true
     await reader
     expect(looks).toBeGreaterThan(1)
@@ -436,5 +437,66 @@ describe('one photo per product (29 Nov)', () => {
     expect((body.photo_base64 as string).length).toBeGreaterThan(0)
     expect(body.photo_mime).toBe('image/jpeg')
     expect(ctl.squares).toBe(0)
+  })
+})
+
+describe('the local database, kept open (29 Nov audit)', () => {
+  it('opens one connection for many reads and writes, and a write is one transaction', async () => {
+    const { forgetConnection } = await import('./queue')
+    forgetConnection()
+    const open = vi.spyOn(indexedDB, 'open')
+    const q = await enqueue(draft(), photo())
+    for (let i = 0; i < 10; i++) {
+      await allDrafts()
+      await updateDraft(q.draft_id, { uploading_at: i })
+    }
+    expect(open).toHaveBeenCalledTimes(1)
+    expect((await row(q.draft_id)).uploading_at).toBe(9)
+    // A read that stalled forgets it, so the next one opens afresh.
+    forgetConnection()
+    await allDrafts()
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  it('says when this tab wrote to the queue, so the header need not poll', async () => {
+    const { onDraftsWritten, removeDraft } = await import('./queue')
+    let heard = 0
+    const off = onDraftsWritten(() => heard++)
+    const q = await enqueue(draft(), photo())
+    await updateDraft(q.draft_id, { error: 'x' })
+    await removeDraft(q.draft_id)
+    await allDrafts()
+    off()
+    expect(heard).toBe(3)
+  })
+})
+
+describe('queue thumbnails (29 Nov audit)', () => {
+  it('stores the small copy beside the photo, reads it first, and removes both with the draft', async () => {
+    const { getThumb, getPhoto, removeDraft } = await import('./queue')
+    const small = new Blob(['small'], { type: 'image/jpeg' })
+    const q = await enqueue(draft(), photo(), small)
+    expect(await (await getThumb(q.draft_id))!.text()).toBe('small')
+    // The photo that goes to TikTok is still the full one.
+    expect((await getPhoto(q.draft_id))!.size).toBe(4)
+    await removeDraft(q.draft_id)
+    expect(await getThumb(q.draft_id)).toBeUndefined()
+  })
+
+  it('falls back to the full photo for a draft saved without one', async () => {
+    const { getThumb } = await import('./queue')
+    const q = await enqueue(draft(), photo())
+    expect((await getThumb(q.draft_id))!.size).toBe(4)
+  })
+})
+
+describe('a continuation, remembered (29 Nov audit)', () => {
+  it('its first push keeps the new listing id against the one it continues', async () => {
+    const { rememberedContinuation } = await import('./queue')
+    localStorage.clear()
+    const q = await enqueue({ ...draft(), listing_id: null, stream_id: 'C', continues_from: 'L1' }, photo())
+    ctl.push = () => Promise.resolve({ mode: 'listing_created', listing_id: 'L2', product_id: 'L2' })
+    await pushOne(await row(q.draft_id))
+    expect(rememberedContinuation('L1')).toBe('L2')
   })
 })

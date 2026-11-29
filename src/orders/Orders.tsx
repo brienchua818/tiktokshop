@@ -109,7 +109,9 @@ const FIELD_SETTLE_MS = 500
 export default function Orders({ shop }: { shop: Shop }) {
   const today = todaySgt()
   const studio = useSkin() === 'studio'
-  const offsetNote = studio ? offsetFromSgt() : ''
+  // Both skins (29 Nov audit): Classic is the default, and showed bare
+  // Singapore times to a phone in India with nothing to say whose clock they were.
+  const offsetNote = offsetFromSgt()
 
   // Defaults to the whole of today. A stream is normally the evening just
   // gone, and narrowing from a full day is easier than widening from an
@@ -363,6 +365,35 @@ export default function Orders({ shop }: { shop: Shop }) {
     setChosen(null)
   }
 
+  /**
+   * A window that runs to the end of today and is still open when Singapore
+   * midnight passes carries on to the end of the new day (29 Nov audit).
+   *
+   * An India evening stream (20:00–23:30 IST) crosses SGT midnight at 21:30
+   * IST. "Today", opened at the start of it, ended there: the window no longer
+   * included now, so the screen stopped reading and its figures froze with
+   * nothing to say so. Only a window untouched since it was read rolls, and
+   * the preset name is dropped because the window is no longer that preset.
+   */
+  useEffect(() => {
+    if (readWin.to_time !== '23:59' || readWin.to_date !== todaySgt() || !includesNow(readWin)) return
+    const timer = setInterval(() => {
+      const now = todaySgt()
+      if (now <= readWin.to_date) return
+      clearInterval(timer)
+      setWin((w) =>
+        w.from_date === readWin.from_date &&
+        w.from_time === readWin.from_time &&
+        w.to_date === readWin.to_date &&
+        w.to_time === readWin.to_time
+          ? { ...w, to_date: now }
+          : w,
+      )
+      setChosen(null)
+    }, POLL_MS)
+    return () => clearInterval(timer)
+  }, [readWin])
+
   /** Studio: the saved-file card is under the list, so bring it into view once it lands. */
   const savedCard = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -383,28 +414,29 @@ export default function Orders({ shop }: { shop: Shop }) {
    * purchase order is cut the next morning. Typing four fields to say that was
    * the single biggest waste of space on this screen.
    */
-  // Studio adds a rolling window for a stream that is still going, in
-  // Singapore time like everything here.
+  // A rolling window for a stream that is still going, in Singapore time like
+  // everything here. It was Studio's only; Classic has it too since the 29 Nov
+  // audit, because an India evening stream crosses Singapore midnight and no
+  // day-based preset holds all of it.
   const sixHoursAgo = new Date(Date.now() - 6 * 3600000)
     .toLocaleString('sv-SE', { timeZone: 'Asia/Singapore' })
     .slice(0, 16)
   const presets = [
-    ...(studio
-      ? [
-          {
-            label: 'Last 6 hours (to now)',
-            win: {
-              from_date: sixHoursAgo.slice(0, 10),
-              from_time: sixHoursAgo.slice(11, 16),
-              to_date: today,
-              to_time: '23:59',
-            },
-          },
-        ]
-      : []),
     {
-      label: 'Last night 6pm–12am',
-      win: { from_date: sgtDay(1), from_time: '18:00', to_date: sgtDay(1), to_time: '23:59' },
+      label: 'Last 6 hours (to now)',
+      win: {
+        from_date: sixHoursAgo.slice(0, 10),
+        from_time: sixHoursAgo.slice(11, 16),
+        to_date: today,
+        to_time: '23:59',
+      },
+    },
+    // To 06:00 this morning, not midnight (29 Nov audit): a stream from India
+    // (20:00–23:30 IST is 22:30–02:00 SGT) ran past Singapore midnight, and
+    // the purchase order cut from "last night" lost its tail.
+    {
+      label: 'Last night 6pm–6am',
+      win: { from_date: sgtDay(1), from_time: '18:00', to_date: today, to_time: '06:00' },
     },
     {
       label: 'Today',
@@ -421,7 +453,7 @@ export default function Orders({ shop }: { shop: Shop }) {
   ]
 
   /** The window as one line, for the chip. */
-  const rangeLabel = `${shortDate(win.from_date)} ${win.from_time} → ${shortDate(win.to_date)} ${win.to_time}${studio ? ' SGT' : ''}`
+  const rangeLabel = `${shortDate(win.from_date)} ${win.from_time} → ${shortDate(win.to_date)} ${win.to_time} SGT`
 
   if (studio) {
     /*
@@ -774,11 +806,11 @@ export default function Orders({ shop }: { shop: Shop }) {
           ) : (
             // Every read, not only one after Sync: the screen now reads by
             // itself, and a figure needs its time beside it to be trusted.
-            readAt && <span className="text-xs text-faint">read {readAt}{studio ? ' SGT' : ''}</span>
+            readAt && <span className="text-xs text-faint">read {readAt} SGT</span>
           )}
         </div>
       )}
-      {studio && offsetNote && (
+      {offsetNote && (
         <p className="text-xs text-muted px-0.5 -mt-1">Times are Singapore time ({offsetNote})</p>
       )}
 
@@ -1037,7 +1069,11 @@ function RangeSheet({
       <button className="absolute inset-0 bg-scrim" onClick={onClose} aria-label="Close" />
       <div className="relative w-full sm:max-w-md max-h-[85dvh] overflow-y-auto bg-surface border-t sm:border border-line rounded-t-2xl sm:rounded-2xl p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-3">
         <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-fg flex-1">Date and time</h2>
+          {/* Says whose clock (29 Nov audit): the backend reads these fields as
+              Singapore time, and in India 19:00 typed meaning IST is 16:30 IST. */}
+          <h2 className="text-sm font-semibold text-fg flex-1">
+            Date and time <span className="font-normal text-muted">· Singapore time (SGT)</span>
+          </h2>
           <button
             onClick={onClose}
             className="min-h-11 min-w-11 -mr-1 inline-flex items-center justify-center text-muted"
@@ -1137,7 +1173,7 @@ function Tick({ on }: { on: boolean }) {
 /** Studio's big title for a preset: "Tonight" for a stream still going. */
 const STUDIO_TITLES: Record<string, string> = {
   'Last 6 hours (to now)': 'Tonight',
-  'Last night 6pm–12am': 'Last night',
+  'Last night 6pm–6am': 'Last night',
 }
 /** And the words on its range button, as in the design canvas. */
 const STUDIO_CHIPS: Record<string, string> = {

@@ -7,7 +7,7 @@ import { IMAGE_TARGET_PX, IMAGE_MIN_PX, IMAGE_MAX_PX } from '../lib/tiktok-rules
  * means we control its size and format. That matters three times over:
  *
  *   - Netlify Functions cap request payloads at 6 MB and it cannot be raised.
- *     A raw phone photo can exceed that; a 1600px JPEG is a few hundred KB.
+ *     A raw phone photo can exceed that; a 1200px JPEG is a few hundred KB.
  *   - TikTok requires MAIN_IMAGE between 300x300 and 4000x4000.
  *   - Encoding to JPEG ourselves sidesteps iPhone HEIC entirely, so there is
  *     no format negotiation to get wrong on a factory floor.
@@ -100,7 +100,7 @@ export async function toSquareJpeg(
     })
   } finally {
     bitmap.close()
-    // Release the backing store now. A 1600 px canvas is ~10 MB of pixels,
+    // Release the backing store now. A 1200 px canvas is ~6 MB of pixels,
     // and iOS Safari frees it lazily and caps the total: forty in a Bulk Add
     // batch is how a phone ends up reloading the page (India, 29 Nov).
     canvas.width = 0

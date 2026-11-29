@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type LiveRoom, type LiveSales } from '../lib/api'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
-import { useLiveListing } from './liveListing'
+import { continuedFrom, useLiveListing } from './liveListing'
 import {
   compactMoney,
   isUnknownAction,
@@ -120,7 +120,11 @@ export default function LivePill({ shopId }: { shopId: string }) {
     return () => clearInterval(t)
   }, [])
 
-  const view = pillView(data, listingId, now)
+  // The listings this one continues are the same stream (29 Nov audit). Read
+  // again with each answer, since the continuation is remembered when its
+  // first piece is pushed, which may be after it was opened.
+  const also = useMemo(() => continuedFrom(listingId), [listingId, data])
+  const view = pillView(data, listingId, now, also)
   if (!online || unsupported || view.kind === 'hidden' || !data) return null
 
   let full: string
@@ -174,6 +178,7 @@ export default function LivePill({ shopId }: { shopId: string }) {
           <LiveSheet
             data={data}
             listingId={listingId}
+            also={also}
             now={now}
             reading={reading}
             onRefresh={() => void read()}
@@ -195,6 +200,7 @@ export default function LivePill({ shopId }: { shopId: string }) {
 function LiveSheet({
   data,
   listingId,
+  also,
   now,
   reading,
   onRefresh,
@@ -202,13 +208,14 @@ function LiveSheet({
 }: {
   data: LiveSales
   listingId: string
+  also: readonly string[]
   now: number
   reading: boolean
   onRefresh: () => void
   onClose: () => void
 }) {
   useDismiss(onClose)
-  const mine = data.room_ids_seen ? pickMine(data.rooms, listingId) : null
+  const mine = data.room_ids_seen ? pickMine(data.rooms, listingId, also) : null
   const others = liveRooms(data.rooms).filter((r) => r !== mine && (r.units > 0 || r.sales > 0 || r.cancelled > 0))
   const outside = data.rooms.find((r) => !(r.room_id ?? '').trim())
   const fallback = !data.room_ids_seen && data.listing && data.listing.listing_id === listingId ? data.listing : null

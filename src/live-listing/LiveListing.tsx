@@ -21,7 +21,16 @@ export default function LiveListing({
   onQueueChange: () => void
 }) {
   const [listings, setListings] = useState<Listing[]>([])
-  const [selected, setSelected] = useState<Listing | null>(null)
+  // The listing open, with the brand it was picked under (29 Nov audit). The
+  // effect below clears it on a brand change, but a parent's effect runs after
+  // its children's: for one commit ListingDetail had the new shop and the old
+  // listing, and remembered that listing as the new brand's live listing,
+  // which sent that brand's LIVE pill looking in the wrong room. A pick from
+  // another brand is never rendered at all now.
+  const [pick, setPick] = useState<{ shopId: string; listing: Listing } | null>(null)
+  const selected = pick && pick.shopId === shop.shop_id ? pick.listing : null
+  const setSelected = (listing: Listing | null) =>
+    setPick(listing ? { shopId: shop.shop_id, listing } : null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [adding, setAdding] = useState(false)

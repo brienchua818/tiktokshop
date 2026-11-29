@@ -150,9 +150,14 @@ function sheet_(name) {
  * to repeat the right subset themselves, and the one that forgot was always
  * the one nobody was looking at.
  */
-function tabChanged_(name) {
+function tabChanged_(name, skuListings) {
   invalidateRead_(name);
-  if (name === TAB_SKUS) bumpSkuVersion_();
+  // A write that names the listings whose rows it touched retires only their
+  // slices (29 Nov audit); any other write to the tab retires them all.
+  if (name === TAB_SKUS) {
+    if (skuListings && skuListings.length) bumpListingSkuVersions_(skuListings);
+    else bumpSkuVersion_();
+  }
   // A refund changes a sold count as surely as an order does.
   if (name === TAB_ORDER_ITEMS || name === TAB_RETURNS) bumpOrdersVersion_();
   if (name === TAB_USERS) invalidateUsersCache_();
@@ -315,7 +320,7 @@ function setupSheets() {
  * this is almost always called from inside a write action that already holds
  * it — see Lock.gs for why nesting the lock is a trap.
  */
-function appendRows_(name, rows) {
+function appendRows_(name, rows, skuListings) {
   if (!rows.length) return;
   withScriptLock_(30000, function () {
     var sh = sheet_(name);
@@ -324,7 +329,8 @@ function appendRows_(name, rows) {
   });
   // Anyone registered, including the seeded owner: sign-in's cached copy of
   // the Users tab must see them on the next request. See usersForAuth_.
-  tabChanged_(name);
+  // `skuListings`: the listings the new SKU rows belong to (recordSku_).
+  tabChanged_(name, skuListings);
 }
 
 /**
@@ -690,16 +696,100 @@ var SKU_CACHE_TTL_S = 21600; // Six hours, CacheService's maximum.
 var SKU_CACHE_CHUNK = 90000; // Under the 100 KB per-value cap, with headroom.
 var SKU_TAB_VERSION_KEY = 'SKUS_VERSION';
 
-/** Bumped by every write to the SKUs tab, which retires every cached slice. */
+/**
+ * A version per listing, as well as the one for the whole tab (29 Nov audit).
+ *
+ * With one counter, every push and every confirmed_at stamp on one phone's
+ * listing retired the other phone's slice too, so during a two-phone stream
+ * both re-read the whole SKUs tab on nearly every poll and push. Now a slice
+ * is keyed on two numbers:
+ *
+ *   - SKUS_SLICES_VERSION, bumped by any write that cannot say which
+ *     listings it touched (a header migration, a raw append) — every slice
+ *     goes, exactly as before;
+ *   - SKUS_VERSION:<listing>, bumped by a write that can: recordSku_ (the new
+ *     row's own listing) and markSkus_ (the listing_id it reads off each row
+ *     it changes, and the new one if a patch moves it — so a row moved
+ *     between listings retires both slices, and can never be read twice).
+ *
+ * SKUS_VERSION itself still moves on EVERY write, scoped or not: pushedToday_
+ * counts across the whole shop and is keyed on it.
+ */
+var SKU_SLICES_VERSION_KEY = 'SKUS_SLICES_VERSION';
+/**
+ * Every listing's own counter, in ONE property as JSON, not one property per
+ * listing: Script Properties past fifty made the editor read-only for Brien
+ * (29 Nov), and a property per listing ever pushed would grow without end.
+ * Trimmed to the most recently bumped LISTING_VERSIONS_KEEP; a listing that
+ * falls off reads as 0, and the slices version moving on the trim retires its
+ * old slice, so it is read afresh rather than served stale.
+ */
+var SKU_LISTING_VERSIONS_KEY = 'SKUS_LISTING_VERSIONS';
+var LISTING_VERSIONS_KEEP = 150;
+/**
+ * The SKUS_VERSION the scoped counters were last brought up to. A write by
+ * code that predates them (a push still running on the old deployment when
+ * the new one is saved, or a rollback) moves only SKUS_VERSION; the mismatch
+ * then puts SKUS_VERSION into every slice key, so nothing cached before it is
+ * served after it (review, 29 Nov audit).
+ */
+var SKU_SCOPED_AT_KEY = 'SKUS_SCOPED_AT';
+
+function listingVersions_(props) {
+  try {
+    var m = JSON.parse(props.getProperty(SKU_LISTING_VERSIONS_KEY) || '{}');
+    return m && typeof m === 'object' ? m : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+/** Bumped by a write to the SKUs tab that names no listing: retires every cached slice. */
 function bumpSkuVersion_() {
   var props = PropertiesService.getScriptProperties();
   var next = Number(props.getProperty(SKU_TAB_VERSION_KEY) || 0) + 1;
   props.setProperty(SKU_TAB_VERSION_KEY, String(next));
+  props.setProperty(SKU_SLICES_VERSION_KEY, String(Number(props.getProperty(SKU_SLICES_VERSION_KEY) || 0) + 1));
+  props.setProperty(SKU_SCOPED_AT_KEY, String(next));
+  return next;
+}
+
+/** Bumped by a write that touched only these listings' rows: retires only their slices. */
+function bumpListingSkuVersions_(listingIds) {
+  var props = PropertiesService.getScriptProperties();
+  var next = Number(props.getProperty(SKU_TAB_VERSION_KEY) || 0) + 1;
+  props.setProperty(SKU_TAB_VERSION_KEY, String(next));
+  var map = listingVersions_(props);
+  var stamp = Date.now();
+  listingIds.forEach(function (id) {
+    var k = String(id);
+    var was = map[k] || { v: 0 };
+    map[k] = { v: Number(was.v || 0) + 1, t: stamp };
+  });
+  var keys = Object.keys(map);
+  if (keys.length > LISTING_VERSIONS_KEEP) {
+    keys.sort(function (x, y) { return (map[y].t || 0) - (map[x].t || 0); });
+    keys.slice(LISTING_VERSIONS_KEEP).forEach(function (k) { delete map[k]; });
+    // A dropped listing would read 0 again: retire every slice once instead.
+    props.setProperty(SKU_SLICES_VERSION_KEY, String(Number(props.getProperty(SKU_SLICES_VERSION_KEY) || 0) + 1));
+  }
+  props.setProperty(SKU_LISTING_VERSIONS_KEY, JSON.stringify(map));
+  props.setProperty(SKU_SCOPED_AT_KEY, String(next));
   return next;
 }
 
 function skuVersion_() {
   return Number(PropertiesService.getScriptProperties().getProperty(SKU_TAB_VERSION_KEY) || 0);
+}
+
+/** The version a listing's cached slice is keyed on. */
+function skuSliceVersion_(listingId) {
+  var props = PropertiesService.getScriptProperties();
+  var all = Number(props.getProperty(SKU_TAB_VERSION_KEY) || 0);
+  var scoped = Number(props.getProperty(SKU_SCOPED_AT_KEY) || 0);
+  var own = listingVersions_(props)[String(listingId)];
+  return Number(props.getProperty(SKU_SLICES_VERSION_KEY) || 0) + '.' +
+    Number(own ? own.v : 0) + (all === scoped ? '' : '.g' + all);
 }
 
 /**
@@ -720,7 +810,7 @@ function ordersVersion_() {
 }
 
 function listSkus_(listingId) {
-  var key = 'skus:v' + skuVersion_() + ':' + String(listingId);
+  var key = 'skus:v' + skuSliceVersion_(listingId) + ':' + String(listingId);
   var cache = null;
   try {
     cache = CacheService.getScriptCache();
@@ -982,14 +1072,21 @@ function markSkus_(updates) {
 
     var last = sheet.getLastRow();
     if (last < 2) return 0;
-    var keys = sheet.getRange(2, keyCol, last - 1, 1).getValues();
+    // The key and the listing in one read (adjacent columns), so the write
+    // can retire only the slices it touched (see bumpListingSkuVersions_).
+    var listCol = headers.indexOf('listing_id') + 1;
+    var from = listCol > 0 ? Math.min(keyCol, listCol) : keyCol;
+    var span = listCol > 0 ? Math.abs(listCol - keyCol) + 1 : 1;
+    var keys = sheet.getRange(2, from, last - 1, span).getValues();
 
     var byKey = {};
     updates.forEach(function (u) { byKey[String(u.sku_id)] = u; });
 
     var written = 0;
+    // Null once any touched row's listing cannot be told: then every slice goes.
+    var touched = [];
     for (var i = 0; i < keys.length; i++) {
-      var u = byKey[String(keys[i][0])];
+      var u = byKey[String(keys[i][keyCol - from])];
       if (!u) continue;
       Object.keys(u).forEach(function (field) {
         if (field === 'sku_id') return;
@@ -997,10 +1094,21 @@ function markSkus_(updates) {
         if (col > 0) sheet.getRange(i + 2, col).setValue(u[field]);
       });
       written++;
+      if (touched) {
+        var was = listCol > 0 ? keys[i][listCol - from] : undefined;
+        // Only a value whose text is exactly what listSkus_ filters on: a
+        // string, or a whole number Sheets made of one. Anything else (a long
+        // id Sheets rounded, a Date) cannot name the slice for sure.
+        if (!(typeof was === 'string' || (typeof was === 'number' && Number.isSafeInteger(was)))) touched = null;
+        else {
+          touched.push(String(was));
+          if (u.listing_id !== undefined) touched.push(String(u.listing_id));
+        }
+      }
     }
     if (written) {
       SpreadsheetApp.flush();
-      tabChanged_(TAB_SKUS);
+      tabChanged_(TAB_SKUS, touched);
     }
     return written;
   });
@@ -1015,7 +1123,8 @@ function findByIdempotencyKey_(key) {
 
 function recordSku_(sku) {
   var row = HEADERS[TAB_SKUS].map(function (h) { return sku[h] === undefined ? '' : sku[h]; });
-  appendRows_(TAB_SKUS, [row]);
+  // Only this row's listing changes; a row with no listing retires them all.
+  appendRows_(TAB_SKUS, [row], sku.listing_id ? [String(sku.listing_id)] : null);
   // One property write, so the background order sync can decide whether this
   // shop is worth syncing without reading a whole tab to find out.
   if (sku.shop_id) noteShopActivity_(String(sku.shop_id));

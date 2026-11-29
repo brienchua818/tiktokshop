@@ -32,6 +32,9 @@ const FN = '/api'
  * Apps Script client — there are only two of these functions, and two
  * different conventions would be two things to remember.
  */
+/** A Google token with less than this left is treated as expired: it would lapse in transit. */
+const STILL_GOOD_S = 30
+
 /**
  * A Google ID token good enough to send, renewing it first if it is not.
  *
@@ -76,13 +79,38 @@ async function freshIdToken(): Promise<string> {
     return renewed
   }
 
+  // Never send a token that has expired, or will before it arrives (29 Nov
+  // audit): the function would only spend a Google round trip finding that
+  // out and refuse anyway.
   const existing = getIdToken()
-  if (existing) return existing
+  if (existing && !tokenNeedsRenewal(STILL_GOOD_S)) return existing
   throw new ScriptError(
     401,
     'Google needs to check your sign-in again before AI name and Voice will work. Everything else is fine. Open More and sign out, then back in.',
     'GOOGLE_TOKEN_STALE',
   )
+}
+
+/**
+ * How long an AI call may take before the phone gives up on it.
+ *
+ * It had no deadline at all (29 Nov audit): on weak 4G a stalled photo upload
+ * held "Reading…" for a minute or more, and List with it. Above Netlify's own
+ * function limit (26 s at most), so a slow model still gets its full turn and
+ * only a stalled network is cut off. The AI name is optional; a timeout here
+ * changes nothing, so it is always safe to try again.
+ */
+export const AI_TIMEOUT_MS = 30_000
+
+/** One background renewal at a time, however many taps ask for it. */
+let renewing: Promise<unknown> | null = null
+function renewInBackground(): void {
+  if (renewing) return
+  renewing = freshIdToken()
+    .catch(() => {})
+    .finally(() => {
+      renewing = null
+    })
 }
 
 async function fn<T>(name: string, body: Record<string, unknown>): Promise<T> {
@@ -91,24 +119,46 @@ async function fn<T>(name: string, body: Record<string, unknown>): Promise<T> {
   // which stopped AI name and Voice an hour into every stream (29 Nov).
   const session = hasLiveSession() ? getSessionToken() : null
   let token: string | undefined
-  try {
+  if (session) {
+    // With a live session the request never waits on Google (29 Nov audit).
+    // Waiting cost a fixed 4 s on every tap after the first hour — Safari
+    // declines the silent renewal, and nothing remembered that — for a token
+    // the function did not need. The renewal is still tried, behind the call,
+    // and the Google token goes along only while it is unexpired.
+    if (tokenNeedsRenewal()) renewInBackground()
+    const current = getIdToken()
+    if (current && !tokenNeedsRenewal(STILL_GOOD_S)) token = current
+  } else {
     token = await freshIdToken()
-  } catch (e) {
-    if (!session) throw e
   }
 
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS)
   let response: Response
+  let text: string
   try {
     response = await fetch(`${FN}/${name}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...body, ...(token ? { id_token: token } : {}), ...(session ? { session_token: session } : {}) }),
+      signal: controller.signal,
     })
+    // The body is read inside the deadline too: a reply whose headers arrive
+    // and whose body then stalls is as stuck as one that never started.
+    text = await response.text()
   } catch (cause) {
+    if (controller.signal.aborted) {
+      throw new ScriptError(
+        0,
+        `The AI gave no reply after ${Math.round(AI_TIMEOUT_MS / 1000)}s. Nothing was changed, so it is safe to try again.`,
+        'TIMEOUT',
+      )
+    }
     throw new ScriptError(0, `No connection: ${(cause as Error).message}`)
+  } finally {
+    clearTimeout(timer)
   }
 
-  const text = await response.text()
   let payload: Record<string, unknown>
   try {
     payload = text ? (JSON.parse(text) as Record<string, unknown>) : {}

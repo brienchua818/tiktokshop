@@ -133,8 +133,17 @@ export const CURRENCY = 'SGD'
 export const DEFAULT_WEIGHT_KG = '1'
 export const DEFAULT_DIMENSIONS = { length: '10', width: '10', height: '10' } as const
 
-/** MAIN_IMAGE must land between 300x300 and 4000x4000. We target the middle. */
-export const IMAGE_TARGET_PX = 1600
+/**
+ * MAIN_IMAGE must land between 300x300 and 4000x4000.
+ *
+ * 1200, not the 1600 the scaffold picked as "the middle" (29 Nov audit). Every
+ * push uploads this photo as base64 and resends it whole on a retry, and on
+ * India's weak 4G uplink 1600 px cost several seconds a push. 1200 px is 56%
+ * of the pixels, roughly half the bytes, still four times TikTok's minimum and
+ * above its 600-800 px recommendation. Nothing downstream needs more: the
+ * export reads photos through Drive thumbnails at 400 px.
+ */
+export const IMAGE_TARGET_PX = 1200
 export const IMAGE_MIN_PX = 300
 export const IMAGE_MAX_PX = 4000
 

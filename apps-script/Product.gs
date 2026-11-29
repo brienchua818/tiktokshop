@@ -708,6 +708,23 @@ function skuRowUpdates_(rows, liveSkus, nowIso, nowMs) {
 }
 
 /**
+ * Rows with markSkus_'s patches applied, as the Sheet now holds them. New
+ * objects, so a row shared with the request's read memo is never changed.
+ */
+function withRowUpdates_(rows, updates) {
+  var byId = {};
+  (updates || []).forEach(function (u) { byId[String(u.sku_id)] = u; });
+  return (rows || []).map(function (r) {
+    var u = byId[String(r.sku_id)];
+    if (!u) return r;
+    var out = {};
+    Object.keys(r).forEach(function (k) { out[k] = r[k]; });
+    Object.keys(u).forEach(function (k) { if (k !== 'sku_id') out[k] = u[k]; });
+    return out;
+  });
+}
+
+/**
  * What a variation actually IS, from both versions of the product.
  *
  * Pure, because this is the fact the whole screen is built on and Brien named
@@ -922,8 +939,27 @@ function listingState_(listingId) {
    * had. So the row is marked removed and takes itself out of consideration.
    */
   var updates = skuRowUpdates_(rows, live.skus, new Date().toISOString(), Date.now());
-  if (updates.length) markSkus_(updates);
-  if (updates.length) rows = listSkus_(listingId);
+  /**
+   * Best effort, and never a wait behind a push (29 Nov audit).
+   *
+   * This is a read, polled every 20 s, so it holds no lock of its own, and
+   * markSkus_ queued for the script lock for up to 30 s behind every push
+   * from either phone — during a Bulk Add that is most polls, each holding
+   * one of the shared executions and then holding the lock itself while the
+   * next push waited; past 30 s the whole refresh failed LISTING_BUSY after
+   * both TikTok reads were spent. Now it waits two seconds at most and, if
+   * the lock is still busy, skips the stamp: the screen is drawn from what
+   * TikTok just said either way, and the next poll works the stamp out again
+   * (markSkus_ re-enters the lock taken here).
+   *
+   * And the rows are patched in memory rather than re-read: markSkus_ has
+   * just retired the slice, so listSkus_ was a guaranteed second read of the
+   * whole tab in the same request.
+   */
+  if (updates.length) {
+    var stamped = withScriptLockOptional_(2000, function () { return markSkus_(updates); });
+    if (stamped) rows = withRowUpdates_(rows, updates);
+  }
 
   /**
    * Units sold per variation, from the orders already synced for this listing.
@@ -2157,6 +2193,29 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
    */
   for (var i = 0; i < snapshot.skus.length; i++) {
     if (snapshot.skus[i].sellerSku === addition.identifier) {
+      /**
+       * Already on TikTok, but is it on our tab? (29 Nov audit.)
+       *
+       * An edit can land with its row never written: the fetch timed out
+       * after TikTok applied it, the unclear-answer read could not see it yet,
+       * or the Sheet failed after the edit. All three go back retryable, and
+       * the retry ends here. Answered "already added" and nothing more, the
+       * variation was live with no row — no cost for the purchase order, no
+       * Drive photo, no lister, and drawn as an external. So the row this
+       * push should have written is written now, once: a later retry finds it
+       * by its key before it gets this far.
+       */
+      var recorded = listSkus_(listingId).some(function (r) {
+        return String(r.identifier) === addition.identifier && String(r.status) === 'pushed';
+      });
+      var photoUrl0 = '';
+      if (!recorded) {
+        photoUrl0 = archivePhotos_(prefix, body, user);
+        recordSku_(skuRow_(body, user, prefix, shop, addition, photoUrl0, '', snapshot.productId,
+          snapshot.skus[i].id || ''));
+        logEvent_(user.name, 'add_variation', shop.brand,
+          addition.identifier + ' -> ' + listingId + ' (already on TikTok; its row written on the retry)', 'ok');
+      }
       return {
         mode: 'variation_added', deduplicated: true,
         listing_id: listingId, product_id: snapshot.productId,
@@ -2823,14 +2882,29 @@ function setVariationStock_(listingId, identifier, tiktokSkuId, delta, absolute,
       '. Nothing was changed — check and set again.');
   }
 
-  var want = setting ? Number(absolute) : before + Number(delta || 0);
+  /**
+   * A step is added to the LIVE stock when there is one (29 Nov audit).
+   *
+   * Inventory skips review, so a sale lands on the live copy at once while the
+   * copy under review can still show the stock from before it — the reason a
+   * push echoes live quantities (pricedFromLive_). Worked out from the copy
+   * under review, +1 on a sold one-piece item (live 0, review 1) wrote 2 and
+   * one buyer was oversold; -1 on live 2 / review 3 wrote 2 and changed
+   * nothing while the phone reported success. The same warehouse rule as
+   * pricedFromLive_: a quantity read off another warehouse is not this one's.
+   * No live copy, or a SKU not live yet, keeps the figure under review.
+   */
+  var base = (shownSku && !!shownSku.warehouseId &&
+    String(shownSku.warehouseId) === String(sku.warehouseId) &&
+    isFinite(Number(shownSku.quantity))) ? shown : before;
+  var want = setting ? Number(absolute) : base + Number(delta || 0);
 
   // The phone greys out a step that would go below 1 on the number it shows;
   // sales since can still take TikTok's figure there first. Said in terms of
   // what was asked, rather than as "-2 is out of range".
   if (!setting && Number(delta) < 0 && want < 1) {
     throw fail_('TS-STK-14',
-      'Only ' + before + ' left of ' + label + ' on TikTok now, so taking ' + (-Number(delta)) +
+      'Only ' + base + ' left of ' + label + ' on TikTok now, so taking ' + (-Number(delta)) +
       ' off would leave ' + want + '. Nothing was changed. TikTok cannot set a variation to zero ' +
       'from here — remove the variation instead.');
   }
@@ -2869,8 +2943,11 @@ function setVariationStock_(listingId, identifier, tiktokSkuId, delta, absolute,
       'updated: ' + (e && e.message ? e.message : e));
   }
 
+  // What the step was worked out from, so "0 -> 1" reads as it happened rather
+  // than as the lagging copy's "1 -> 1".
+  var from = setting ? before : base;
   logEvent_(actor && actor.name, 'set_stock', String(listingId),
-    label + ': ' + before + ' -> ' + after, 'ok');
+    label + ': ' + from + ' -> ' + after, 'ok');
   // Someone is working this shop: keep its orders syncing every minute, so the
   // sales the change was made for show as quickly as the change itself.
   noteShopActivity_(shopId);
@@ -2878,7 +2955,7 @@ function setVariationStock_(listingId, identifier, tiktokSkuId, delta, absolute,
   var result = {
     identifier: String(identifier || sku.valueName || ''),
     tiktok_sku_id: String(sku.id || ''),
-    before: before,
+    before: from,
     after: after,
     requested: want
   };

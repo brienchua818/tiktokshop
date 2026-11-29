@@ -189,9 +189,18 @@ async function isApproved(idToken: string, email: string): Promise<boolean> {
       body: JSON.stringify({ id_token: idToken }),
       redirect: 'follow',
     })
-    const payload = (await response.json()) as { approved?: boolean; _status?: number }
+    const payload = (await response.json()) as { approved?: boolean; _status?: number; code?: string }
     const approved = payload._status === undefined && payload.approved === true
-    approvals.set(email, { approved, checked: Date.now() })
+    // Only a definite answer is remembered (29 Nov audit). Apps Script also
+    // answers with a _status when it could not reach Google's tokeninfo
+    // (GOOGLE_UNREACHABLE) or a Sheet read timed out — a bad second, not a
+    // verdict. Caching those as "not approved" refused AI name and Voice for
+    // five minutes on that warm instance. A plain reply (approved true or
+    // false) or an explicit approval refusal is a verdict; anything else is
+    // asked again next time.
+    const definite =
+      payload._status === undefined || payload.code === 'AWAITING_APPROVAL' || payload.code === 'ACCOUNT_BLOCKED'
+    if (definite) approvals.set(email, { approved, checked: Date.now() })
     return approved
   } catch (error) {
     console.error('[tikshop] allowlist check failed', error)
@@ -287,6 +296,17 @@ export function withIdToken(
       let approved: boolean
       if (user && idToken) {
         approved = await isApproved(idToken, user.email)
+        if (!approved && sessionToken) {
+          // The allowlist check on the Google token failed, possibly for a
+          // transient reason (29 Nov audit). The app session the phone also
+          // sent is its own credential, checked by the same backend, so it
+          // gets its turn before the person is told they are not approved.
+          const who = await whoIsSession(sessionToken)
+          if (who?.approved) {
+            user = who.user
+            approved = true
+          }
+        }
       } else if (sessionToken) {
         // The Google token was stale or absent: the app's own session stands in.
         const who = await whoIsSession(sessionToken)

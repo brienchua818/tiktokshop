@@ -75,6 +75,19 @@ describe('LivePill', () => {
     expect(p.textContent).not.toContain('5,000')
   })
 
+  it('a continuation listing shows the stream room of the full listing it continues (29 Nov audit)', async () => {
+    // What push.ts remembers when the continuation's first piece creates it.
+    localStorage.setItem('tikshop.continuation.FULL', 'CONT')
+    rememberLiveListing('HZ', 'CONT')
+    ctl.liveSales.mockResolvedValue(
+      answer([room('OURS', { sales: 1388.72, units: 47, listings: [{ listing_id: 'FULL', units: 47 }] })]),
+    )
+    await render()
+    const p = pill()!
+    expect(p.textContent).toContain('$1,388.72 · 47 sold')
+    expect(p.textContent).not.toContain('1 LIVE')
+  })
+
   it('the listing is remembered per shop across a reload', async () => {
     rememberLiveListing('HZ', 'MINE')
     expect(localStorage.getItem('tikshop.liveListing.HZ')).toBe('MINE')

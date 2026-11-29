@@ -830,7 +830,15 @@ HEADERS[TAB_ORDER_ITEMS] = [
    * would be wiped by the next shipping update. Returns have their own tab,
    * which the order sync never touches.
    */
-  'line_item_id'
+  'line_item_id',
+  /**
+   * The LIVE room the item was bought in; blank when not bought in a LIVE
+   * (TikTok, SEA, since 22 Oct 2026). Stored from 29 Nov so live sales can be
+   * told apart by room (liveSales_ in Orders.gs). At the END, so the tab is
+   * migrated by naming one header cell — ensureHeaders_ appends, rewrites no
+   * row — and every older row simply reads blank.
+   */
+  'room_id'
 ];
 HEADERS[TAB_LOG] = ['timestamp_sgt', 'actor', 'action', 'shop', 'detail', 'result'];
 HEADERS[TAB_USERS] = ['email', 'name', 'role', 'first_seen', 'last_seen', 'approved_by', 'note'];
@@ -2557,6 +2565,28 @@ function ttThrottled_(res, parsed) {
   return res.getResponseCode() === 429 || parsed.code === 36009002;
 }
 
+/**
+ * An answer that says "not now" rather than "no": a server error behind
+ * TikTok's gateway (HTTP 5xx), no JSON at all (code -1, an HTML error page or
+ * an empty body), or throttling that outlasted ttFetch_'s one backoff (HTTP
+ * 429 or 36009002).
+ *
+ * Asked of a PARSED answer, so it works on what ttFetch_ and ttFetchAll_
+ * return; the HTTP status rides on it out of sight (see ttParse_). A refusal
+ * with a real TikTok code — a title, a warehouse, a duplicate value — is a
+ * decision and is never transient: resending it is refused identically and
+ * costs part of the shop's daily allowance.
+ *
+ * Why it matters (India, 2-8 Dec): Bulk Add queues dozens of pushes back to
+ * back, and one bad minute at TikTok's gateway used to park every one of
+ * them as "refused" for a person to retry by hand mid-broadcast.
+ */
+function ttTransient_(r) {
+  if (!r) return true;
+  var status = Number(r.httpStatus) || 0;
+  return r.code === -1 || status >= 500 || status === 429 || r.code === 36009002;
+}
+
 function ttFetch_(prefix, method, path, extraQuery, payload) {
   var req = ttRequest_(prefix, method, path, extraQuery, payload);
   var res = UrlFetchApp.fetch(req.url, req.opts);
@@ -2799,7 +2829,11 @@ function ttImageRequest_(prefix, blob, useCase) {
 }
 
 function ttImageFrom_(r) {
-  if (r.code !== 0) throw fail_('TS-PRD-01', 'Image upload failed: ' + ttReason_(r));
+  // `transient` marks a gateway error or throttling rather than a refusal of
+  // the photo; a push that fails on it is answered as retryable (Api.gs).
+  if (r.code !== 0) {
+    throw fail_('TS-PRD-01', 'Image upload failed: ' + ttReason_(r), { transient: ttTransient_(r) });
+  }
   return r.data.uri;
 }
 
@@ -3078,7 +3112,10 @@ function ttGetProductVersion_(prefix, productId, underReview) {
 /** A product read's answer, as the rest of the app reads a product. */
 function ttProductFrom_(r, productId) {
   if (r.code !== 0 || !r.data) {
-    throw fail_('TS-PRD-02', 'Could not read the listing: ' + ttReason_(r));
+    // A read that met a gateway error or throttling is "not now", and a push
+    // stopped by it is safe to send again: nothing was edited (see ttTransient_).
+    throw fail_('TS-PRD-02', 'Could not read the listing: ' + ttReason_(r),
+      { transient: r.code !== 0 && ttTransient_(r) });
   }
   var skus = (r.data.skus || []).map(function (raw) {
     var attribute = (raw.sales_attributes || [])[0] || {};
@@ -3993,8 +4030,8 @@ function pendingToCarry_(listingId, snapshot, excludeIdentifier) {
 }
 
 /**
- * The snapshot an edit is rebuilt from, with each live SKU's price taken from
- * the version buyers see.
+ * The snapshot an edit is rebuilt from, with each live SKU's price AND stock
+ * taken from the version buyers see.
  *
  * Every push, removal and restore is a partial_edit rebuilt from the version
  * under review, and it echoes every SKU's price back. A price change does not
@@ -4009,6 +4046,19 @@ function pendingToCarry_(listingId, snapshot, excludeIdentifier) {
  * other price to take and keeps the one under review. Matched by TikTok's SKU
  * id and nothing else: a price moved onto the wrong variation is worse than a
  * stale one.
+ *
+ * Stock, the same way (29 Nov). Inventory skips review just as price does, so
+ * a sale lands on the live version at once and the copy under review can
+ * still show the stock from before it. The edit echoes every SKU's quantity,
+ * so rebuilt from that copy a sold one-piece item could be put back to 1 and
+ * sold twice — the shape of every India item (2-8 Dec). A live SKU is sent
+ * with its live quantity, 0 included: after variations sold out on 29 Nov,
+ * fifteen later pushes to the same listing were accepted and the sold-out
+ * ones stayed sold out, so TikTok takes a 0 echo. Only when the live SKU
+ * stocks the same warehouse the edit will name: the edit may not move a SKU
+ * between warehouses (12052533), and a quantity read off another warehouse is
+ * not this one's. A SKU missing from the live copy keeps its value under
+ * review — there is nothing else to take.
  */
 function pricedFromLive_(snapshot, buyable) {
   if (!buyable || !buyable.skus || !buyable.skus.length) return snapshot;
@@ -4020,10 +4070,24 @@ function pricedFromLive_(snapshot, buyable) {
   Object.keys(snapshot).forEach(function (k) { out[k] = snapshot[k]; });
   out.skus = snapshot.skus.map(function (sku) {
     var live = sku.id ? liveById[String(sku.id)] : null;
-    if (!live || !live.priceAmount || cents_(live.priceAmount) === cents_(sku.priceAmount)) return sku;
+    if (!live) return sku;
+    var price = live.priceAmount && cents_(live.priceAmount) !== cents_(sku.priceAmount);
+    var stock = !!live.warehouseId && String(live.warehouseId) === String(sku.warehouseId) &&
+      isFinite(Number(live.quantity)) && Number(live.quantity) !== Number(sku.quantity);
+    if (!price && !stock) return sku;
     var copy = {};
     Object.keys(sku).forEach(function (k) { copy[k] = sku[k]; });
-    copy.priceAmount = live.priceAmount;
+    if (price) copy.priceAmount = live.priceAmount;
+    if (stock) {
+      copy.quantity = Number(live.quantity);
+      // The per-warehouse list too, so nothing reading it later sees two
+      // different answers for one SKU.
+      if (live.inventories) {
+        copy.inventories = live.inventories.map(function (inv) {
+          return { warehouse_id: inv.warehouse_id, quantity: inv.quantity };
+        });
+      }
+    }
     return copy;
   });
   return out;
@@ -4234,6 +4298,8 @@ function removeVariation_(listingId, tiktokSkuId, user) {
   var label = built.removed.sellerSku || built.removed.valueName || tiktokSkuId;
   logEvent_(user.name, 'remove_variation', shop.brand,
     label + ' from ' + listingId + ' (' + built.skus.length + ' remain)', 'ok');
+  // Room again: the next push need not read before uploading (mayBeFull_).
+  rememberListingCount_(listingId, built.skus.length);
   noteShopActivity_(shopId);
 
   return {
@@ -4592,25 +4658,14 @@ function pushSku_(body, user) {
       }
     }
 
-    // Archive the photo under the creator's name, then hand copies to TikTok —
-    // it refuses external image URLs, so it needs its own uploads.
-    var photoUrl = '';
+    // Hand copies of the photo to TikTok — it refuses external image URLs, so
+    // it needs its own uploads. The Drive archive under the creator's name is
+    // made only once TikTok has taken the variation (archivePhotos_, 29 Nov).
     var imageUri = body.tiktok_image_uri || '';
     var attributeImageUri = body.tiktok_attribute_image_uri || '';
     /** Both versions of the product, when they were read alongside the image upload. */
     var prefetched = null;
     if (body.photo_base64) {
-      // Optional on purpose: a Drive wobble must never stop a product going
-      // live. See savePhotoOptional_ — WX11 and WX12, 16 Sep.
-      photoUrl = savePhotoOptional_(prefix, body.identifier, body.photo_base64,
-                                    body.photo_mime || 'image/jpeg', user.name);
-      // The small copy for the purchase order, filed beside the photo. Made
-      // by the phone; the backend cannot resize. Carried on `body` so the row
-      // writer, three calls down, can record it without a new parameter on
-      // every function in between.
-      body.photo_thumb_url = body.thumb_base64
-        ? savePhotoOptional_(prefix, body.identifier + ' - thumb', body.thumb_base64, 'image/jpeg', user.name)
-        : '';
       var photoBytes = Utilities.base64Decode(body.photo_base64);
       var photoMime = body.photo_mime || 'image/jpeg';
       var blob = Utilities.newBlob(photoBytes, photoMime, 'product.jpg');
@@ -4628,7 +4683,21 @@ function pushSku_(body, user) {
        * Only the SKU that creates a listing needs a MAIN_IMAGE; every other
        * one is a variation and needs only the attribute image.
        */
-      if (body.listing_id) {
+      if (body.listing_id && mayBeFull_(String(body.listing_id))) {
+        /**
+         * A listing that was at or near 100 last time it was seen is read
+         * BEFORE the photo goes up (29 Nov). Batched as below, a full listing
+         * paid for an upload it could not use and only then said LISTING_FULL
+         * — on a Bulk Add crossing 100 in India, once per draft. One round
+         * trip more, and only for a listing that may be full: the read answers
+         * LISTING_FULL with nothing uploaded, or shows there is room and is
+         * passed on so it is not read again.
+         */
+        prefetched = productVersions_(prefix, String(body.listing_id));
+        refuseIfFull_(String(body.listing_id), prefetched.pending, body.identifier);
+        attributeImageUri = ttUploadImage_(prefix, blob, 'ATTRIBUTE_IMAGE');
+        if (!imageUri) imageUri = attributeImageUri;
+      } else if (body.listing_id) {
         var appended = appendAssets_(prefix, blob, String(body.listing_id));
         attributeImageUri = appended.attributeImageUri;
         prefetched = { pending: appended.snapshot, buyable: appended.buyable };
@@ -4649,8 +4718,127 @@ function pushSku_(body, user) {
     };
 
     return body.listing_id
-      ? addVariation_(body, user, prefix, shop, addition, photoUrl, prefetched)
-      : startNewListing_(body, user, prefix, shop, addition, imageUri, attributeImageUri, photoUrl);
+      ? addVariation_(body, user, prefix, shop, addition, prefetched)
+      : startNewListing_(body, user, prefix, shop, addition, imageUri, attributeImageUri);
+  }
+}
+
+/**
+ * Archive the photo to Drive, AFTER TikTok has taken the push.
+ *
+ * It ran first, before anything went to TikTok, so every refused or failed
+ * push still paid for two Drive saves — about a second each — while holding
+ * the script lock every other phone was queued behind (29 Nov, ahead of India:
+ * a Bulk Add is dozens of pushes in a row). Moved here, a refusal costs
+ * nothing, and a success records exactly what it did before: the URL goes on
+ * the SKUs row, which is written straight after this.
+ *
+ * Safe to run after the edit because it cannot throw: savePhotoOptional_
+ * retries and then answers '' (TS-EXP-26), and the try below is belt and
+ * braces — once TikTok has the variation, nothing may stand between it and
+ * its row. A refused push's row now has no photo_url; the phone still holds
+ * the photo, and its retry archives it when it lands.
+ *
+ * One file per product (Brien, 29 Nov: "i only want to have 1, save space").
+ * It also saved the phone's 400 px copy as "<id> - thumb" for the export;
+ * the export now has Drive resize the photo itself (prefetchPhotos_), so the
+ * copy is no longer saved — and a `thumb_base64` from an older phone is
+ * ignored. photo_thumb_url stays on the row, written '', so the SKUs tab
+ * keeps its shape and old rows keep their (soon dead) links untouched.
+ */
+function archivePhotos_(prefix, body, user) {
+  body.photo_thumb_url = '';
+  if (!body.photo_base64) return '';
+  var photoUrl = '';
+  try {
+    // Optional on purpose: a Drive wobble must never stop a product going
+    // live. See savePhotoOptional_ — WX11 and WX12, 16 Sep.
+    photoUrl = savePhotoOptional_(prefix, body.identifier, body.photo_base64,
+                                  body.photo_mime || 'image/jpeg', user.name);
+  } catch (e) {
+    console.warn('Photo archive skipped for ' + body.identifier + ': ' + e);
+  }
+  return photoUrl;
+}
+
+/**
+ * The last variation count seen for a listing, as a hint only.
+ *
+ * Remembered after every push and removal so the next push can tell whether
+ * the listing might be full before it uploads anything (see mayBeFull_). A
+ * miss, an eviction or a stale figure only ever costs one extra product read
+ * or the old order of work; it never decides LISTING_FULL — TikTok's read does.
+ */
+var LISTING_COUNT_TTL_S = 21600; // Six hours, CacheService's maximum.
+
+function listingCountKey_(listingId) {
+  return 'listing_count:' + String(listingId);
+}
+
+function rememberListingCount_(listingId, count) {
+  try {
+    CacheService.getScriptCache().put(listingCountKey_(listingId), String(Number(count) || 0), LISTING_COUNT_TTL_S);
+  } catch (e) { /* a hint; without it the push takes the batched path */ }
+}
+
+/**
+ * Might one more variation be refused as over 100?
+ *
+ * The larger of the remembered count and our own pushed rows on the listing.
+ * The rows count can run high (a variation removed in Seller Center is still
+ * "pushed" here), which costs a read; it cannot run low enough to matter
+ * except for variations added in Seller Center, and those fall back to the
+ * batched path, which still answers LISTING_FULL — just after the upload.
+ */
+function mayBeFull_(listingId) {
+  var remembered = 0;
+  try {
+    remembered = Number(CacheService.getScriptCache().get(listingCountKey_(listingId))) || 0;
+  } catch (e) { remembered = 0; }
+  var ours = listSkus_(listingId).filter(function (r) { return String(r.status) === 'pushed'; }).length;
+  return Math.max(remembered, ours) + 1 > MAX_SKUS_PER_PRODUCT;
+}
+
+/**
+ * The LISTING_FULL answer, in one place, so the early check and the append
+ * cannot drift. Not a failure — the run has outgrown one product. Said in a
+ * way the client can act on, with nothing recorded: the SKU is still to be
+ * listed.
+ */
+function listingFull_(listingId, skuCount, carried) {
+  // Remembered with the carried ones, which count against the 100 too, so the
+  // next push to this listing reads before it uploads.
+  rememberListingCount_(listingId, Number(skuCount) + (Number(carried) || 0));
+  var full = new Error('This listing is full at ' + MAX_SKUS_PER_PRODUCT +
+    ' variations, which is TikTok\'s limit for Singapore. Start a continuation ' +
+    'listing to carry on.');
+  full.code = 'LISTING_FULL';
+  full.listingId = listingId;
+  full.skuCount = skuCount;
+  return full;
+}
+
+/**
+ * Throw LISTING_FULL now if this push cannot fit, counted exactly as
+ * buildAppendPayload_ counts it: what TikTok returns, plus what we carry
+ * forward, plus this one.
+ *
+ * A push whose identifier is already on the listing is a retry, and is left
+ * for addVariation_ to answer as one — a retry of the 100th must not be told
+ * the listing is full.
+ */
+function refuseIfFull_(listingId, snapshot, identifier) {
+  for (var i = 0; i < snapshot.skus.length; i++) {
+    if (snapshot.skus[i].sellerSku === identifier) return;
+  }
+  var ours = listSkus_(listingId).some(function (r) {
+    return String(r.identifier) === String(identifier) && String(r.status) === 'pushed' &&
+      String(r.tiktok_sku_id || '');
+  });
+  if (ours) return;
+  var carried = pendingToCarry_(listingId, snapshot, identifier).length;
+  if (snapshot.skus.length + carried + 1 > MAX_SKUS_PER_PRODUCT) {
+    throw listingFull_(listingId, snapshot.skus.length, carried);
   }
 }
 
@@ -4686,8 +4874,26 @@ function newListingAssets_(prefix, photoBytes, photoMime) {
   return { attributeImageUri: ttImageFrom_(ups[0]), imageUri: ttImageFrom_(ups[1]) };
 }
 
+/**
+ * After an edit TikTok answered unclearly, is the variation on the listing?
+ *
+ * Reads the version under review, which is where a just-applied edit shows.
+ * Returns the SKU when it is there, null when it is not or the read itself
+ * failed — either way the push is then sent again, and the retry's own read
+ * decides.
+ */
+function landedAfterUnclearEdit_(prefix, listingId, identifier) {
+  try {
+    var now = ttGetProduct_(prefix, listingId);
+    for (var i = 0; i < now.skus.length; i++) {
+      if (now.skus[i].sellerSku === identifier) return now.skus[i];
+    }
+  } catch (e) { /* unknown; the retry asks again */ }
+  return null;
+}
+
 /** Add a variation to the listing this stream is already using. */
-function addVariation_(body, user, prefix, shop, addition, photoUrl, prefetched) {
+function addVariation_(body, user, prefix, shop, addition, prefetched) {
   var listingId = String(body.listing_id);
   // Already read in parallel with the image upload when a photo came with the
   // push; read here only when it did not. Both versions either way: the one
@@ -4774,32 +4980,52 @@ function addVariation_(body, user, prefix, shop, addition, photoUrl, prefetched)
     payload = buildAppendPayload_(pricedFromLive_(snapshot, versions.buyable), addition, alsoKeep);
   } catch (e) {
     if (String(e.message) === 'LISTING_FULL') {
-      // Not a failure — the run has outgrown one product. Say so in a way the
-      // client can act on, and record nothing: the SKU is still to be listed.
-      var full = new Error('This listing is full at ' + MAX_SKUS_PER_PRODUCT +
-        ' variations, which is TikTok\'s limit for Singapore. Start a continuation ' +
-        'listing to carry on.');
-      full.code = 'LISTING_FULL';
-      full.listingId = listingId;
-      full.skuCount = snapshot.skus.length;
-      throw full;
+      // Not a failure — the run has outgrown one product. See listingFull_.
+      throw listingFull_(listingId, snapshot.skus.length, alsoKeep.length);
     }
     throw e;
   }
 
   var edited = ttFetch_(prefix, 'post',
     '/product/202509/products/' + listingId + '/partial_edit', {}, payload);
-  if (edited.code !== 0) {
-    recordFailure_(body, user, prefix, shop, photoUrl, addition.imageUri, '', edited.message);
-    // TikTok's own wording, verbatim. "You haven't set the return warehouse" is
-    // actionable; "push failed" is not.
-    throw fail_('TS-PRD-26', ttReason_(edited) || 'TikTok refused the variation.');
-  }
-
   var skuId = '';
-  var returned = (edited.data && edited.data.skus) || [];
-  for (var j = 0; j < returned.length; j++) {
-    if (returned[j].seller_sku === addition.identifier) skuId = returned[j].id || '';
+  if (edited.code !== 0) {
+    /**
+     * "Not now" is not "no" (29 Nov, ahead of India).
+     *
+     * A gateway error, a non-JSON answer or throttling that outlasted the
+     * backoff is not TikTok refusing this variation, and it used to be parked
+     * as if it were: a Bulk Add met one bad minute and every draft in it
+     * needed a person. Now it goes back as retryable (Api.gs), and the queue
+     * backs off and sends it again.
+     *
+     * A 5xx edit may still have been applied before the gateway gave up — the
+     * same hazard as TS-STK-19 — so the listing is read once more first. If
+     * the variation is there, this IS the success and is recorded as one: a
+     * retry would otherwise find it, answer "already added", and never write
+     * its row (photo, cost, the id that carries it through later edits).
+     *
+     * A real refusal stays final and recorded, as before.
+     */
+    var transient = ttTransient_(edited);
+    var landed = transient ? landedAfterUnclearEdit_(prefix, listingId, addition.identifier) : null;
+    if (!landed) {
+      if (transient) {
+        logEvent_(user.name, 'push_sku', shop.brand, addition.identifier + ' — TikTok gave no clear answer (' +
+          ttReason_(edited) + '); the phone will send it again.', 'retry');
+      } else {
+        recordFailure_(body, user, prefix, shop, '', addition.imageUri, '', edited.message);
+      }
+      // TikTok's own wording, verbatim. "You haven't set the return warehouse" is
+      // actionable; "push failed" is not.
+      throw fail_('TS-PRD-26', ttReason_(edited) || 'TikTok refused the variation.', { transient: transient });
+    }
+    skuId = landed.id || '';
+  } else {
+    var returned = (edited.data && edited.data.skus) || [];
+    for (var j = 0; j < returned.length; j++) {
+      if (returned[j].seller_sku === addition.identifier) skuId = returned[j].id || '';
+    }
   }
 
   /**
@@ -4826,6 +5052,9 @@ function addVariation_(body, user, prefix, shop, addition, photoUrl, prefetched)
   // carried forward — which is how the old count agreed with itself while
   // being wrong.
   var variationsNow = snapshot.skus.length + alsoKeep.length + 1;
+  rememberListingCount_(listingId, variationsNow);
+  // Only now, with the variation on TikTok: see archivePhotos_.
+  var photoUrl = archivePhotos_(prefix, body, user);
   recordSku_(skuRow_(body, user, prefix, shop, addition, photoUrl, '', snapshot.productId, skuId));
   logEvent_(user.name, 'add_variation', shop.brand,
     addition.identifier + ' -> ' + listingId + ' (' + variationsNow + '/' +
@@ -4856,7 +5085,7 @@ function addVariation_(body, user, prefix, shop, addition, photoUrl, prefetched)
  *      slot against the daily upload cap,
  *   4. create.
  */
-function startNewListing_(body, user, prefix, shop, addition, imageUri, attributeImageUri, photoUrl) {
+function startNewListing_(body, user, prefix, shop, addition, imageUri, attributeImageUri) {
   // A continuation listing takes its title from the listing it continues, read
   // from TikTok rather than from the client — authoritative, and it means
   // nobody has to invent a product name mid-broadcast.
@@ -4893,19 +5122,22 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
   // allowance, and during a livestream that allowance is the scarce resource.
   var check = ttFetch_(prefix, 'post', '/product/202309/products/listing_check', {}, payload);
   if (check.code !== 0) {
-    recordFailure_(body, user, prefix, shop, photoUrl, input.imageUri, categoryId, check.message);
+    recordFailure_(body, user, prefix, shop, '', input.imageUri, categoryId, check.message);
     throw fail_('TS-PRD-29', ttReason_(check) || 'Listing check failed.');
   }
 
   var created = ttFetch_(prefix, 'post', '/product/202309/products', {}, payload);
   if (created.code !== 0 || !created.data || !created.data.product_id) {
-    recordFailure_(body, user, prefix, shop, photoUrl, input.imageUri, categoryId,
+    recordFailure_(body, user, prefix, shop, '', input.imageUri, categoryId,
       ttReason_(created) || 'no product id returned');
     throw fail_('TS-PRD-30', ttReason_(created) || 'TikTok returned no product ID.');
   }
 
   var productId = created.data.product_id;
+  // The Drive archive waits for TikTok's yes, as on an append: see archivePhotos_.
+  var photoUrl = archivePhotos_(prefix, body, user);
   recordSku_(skuRow_(body, user, prefix, shop, addition, photoUrl, categoryId, productId));
+  rememberListingCount_(productId, 1);
   // Register the new product as this stream's listing, so it appears in the
   // picker and every later SKU can be appended to it.
   addListing_(prefix, productId, user.name);
@@ -6165,6 +6397,14 @@ function orderSummary_(shopId, fromDate, fromTime, toDate, toTime) {
 
   var out = summariseItems_(items, refunds);
 
+  // What the units sold cost us, per listing, from the cost typed on each
+  // variation (Brien, 29 Nov). One costIndex_ per listing in the window.
+  attachCostTotals_(out.listings, items, refunds, function (listingId) {
+    // One SKU read per listing, shared by both uses (review, 29 Nov).
+    var rows = listSkus_(listingId);
+    return { costs: costIndex_(listingId, rows), rows: rows };
+  });
+
   var unknown = Object.keys(out.totals.unknown_statuses);
   if (unknown.length) {
     warn_('TS-ORD-33', 'Order line statuses this app does not recognise in this window: ' +
@@ -6275,6 +6515,264 @@ function summariseItems_(items, refunds) {
     total_revenue: totals.sold_value,
     totals: totals
   };
+  return out;
+}
+
+/**
+ * The purchase cost of what each listing sold in the window — the Orders
+ * screen's per-listing cost (Brien, 29 Nov).
+ *
+ * The cost typed on each variation (costIndex_, the export's own source) times
+ * that variation's SOLD units in the window: sold by the one rule, addLine_,
+ * so it is the same "net sold" the export multiplies. Adds `cost_total` to
+ * each attributed listing that has any cost on record:
+ *
+ *   amount        the cost, in `currency`
+ *   currency      'SGD' or 'USD', or 'mixed' when the listing's costs are in
+ *                 both — then `amount` is the SGD part ONLY. USD and SGD are
+ *                 never added together (there is no rate on record), and the
+ *                 USD part is not dropped silently: `costed_units` still counts
+ *                 its units, so costed_units > what the SGD amount covers says
+ *                 there is more.
+ *   costed_units  sold units whose variation has a cost
+ *   units         sold units in the window
+ *
+ * A listing with no cost typed on any variation gets no cost_total at all.
+ *
+ * `costsFor(listingId)` answers { costs: costIndex_, rows: its SKU rows } and
+ * is called once per listing. The rows recover the identifier of a line synced
+ * with a blank seller_sku, by TikTok sku id then by the name — locally, with no
+ * TikTok read (resolveSellerSkus_ can make one, too slow for this screen).
+ * Mutates and returns `listings`.
+ */
+function attachCostTotals_(listings, items, refunds, costsFor) {
+  var byListing = {};
+  items.forEach(function (r) {
+    var id = String(r.listing_id || '');
+    if (!id) return;
+    (byListing[id] = byListing[id] || []).push(r);
+  });
+  (listings || []).forEach(function (l) {
+    var id = String(l.listing_id || '');
+    if (!id || l.unattributed) return;
+    var got = costsFor(id) || {};
+    var costs = got.costs || {};
+    if (!Object.keys(costs).length) return;
+    var bySkuId = {};
+    (got.rows || []).forEach(function (row) {
+      if (row.tiktok_sku_id && row.identifier) bySkuId[String(row.tiktok_sku_id)] = String(row.identifier);
+    });
+
+    var amounts = {};
+    var units = 0;
+    var costed = 0;
+    (byListing[id] || []).forEach(function (r) {
+      var t = emptyTally_();
+      addLine_(t, r, refunds);
+      if (!t.sold_units) return;
+      units += t.sold_units;
+      var sku = String(r.seller_sku || '') || bySkuId[String(r.sku_id || '')] ||
+        identifierFromVariation_(r.variation);
+      var c = costs[sku];
+      if (!c) return;
+      costed += t.sold_units;
+      var cur = c.currency === 'USD' ? 'USD' : 'SGD';
+      amounts[cur] = (amounts[cur] || 0) + c.cost * t.sold_units;
+    });
+
+    var have = Object.keys(amounts);
+    var currency;
+    if (have.length > 1) currency = 'mixed';
+    else if (have.length === 1) currency = have[0];
+    else {
+      // Nothing costed sold yet: name the currency the costs on record are in.
+      var typed = {};
+      Object.keys(costs).forEach(function (k) { typed[costs[k].currency === 'USD' ? 'USD' : 'SGD'] = 1; });
+      currency = Object.keys(typed).length > 1 ? 'mixed' : (Object.keys(typed)[0] || 'SGD');
+    }
+    l.cost_total = {
+      // 'mixed' carries the SGD part only — see above.
+      amount: round2_(currency === 'mixed' ? (amounts.SGD || 0) : (amounts[currency] || 0)),
+      currency: currency,
+      costed_units: costed,
+      units: units
+    };
+  });
+  return listings;
+}
+
+// ── live sales, by LIVE room ──────────────────────────────────────────
+
+/**
+ * Sales during a LIVE, told apart by the room they were bought in.
+ *
+ * Brien approved 29 Nov, for India (2-8 Dec): two phones stream at once, each
+ * on its own listing and account — ours, and Ashleah's with Ela beside her —
+ * and each wants "what has THIS live sold" without the other's sales in it.
+ * TikTok's line items carry `room_id` (added 22 Oct 2026 for SEA): the LIVE
+ * room the item was bought in, blank when it was not bought in a LIVE.
+ *
+ * Over the last `hours` (default 12, at most 24) of the shop's Order Items,
+ * grouped by room — blank is "not in a LIVE". Each room says what was sold in
+ * it by the same rule as everything else (addLine_, sold meaning only), when,
+ * on which listings, and who listed what sold, from the SKUs tab.
+ *
+ * `listing`, when a listing is named, is that listing over the window whatever
+ * the room: the fallback figure while room_id is still blank (rows synced
+ * before 29 Nov, or a shop TikTok has not rolled it out to — `room_ids_seen`
+ * says which).
+ *
+ * One read of Order Items (readAll_, memoised per request) and the small
+ * Returns tab for refunds; the SKU rows through listSkus_'s cache. The answer
+ * is cached for LIVE_SALES_CACHE_TTL_S, keyed on the orders version, so a sync
+ * that writes an order is seen at once and a phone polling it costs nothing.
+ */
+var LIVE_SALES_DEFAULT_HOURS = 12;
+var LIVE_SALES_MAX_HOURS = 24;
+/**
+ * As long as the phone's poll, so a poll mostly costs nothing; keyed on the
+ * orders version, so a sync that writes an order is still seen at once.
+ */
+var LIVE_SALES_CACHE_TTL_S = 60;
+
+function liveSalesHours_(hours) {
+  var n = Number(hours);
+  if (!isFinite(n) || n <= 0) return LIVE_SALES_DEFAULT_HOURS;
+  return Math.min(n, LIVE_SALES_MAX_HOURS);
+}
+
+function liveSales_(shopId, listingId, hours, nowMs) {
+  var shop = String(shopId || '');
+  if (!shop || !shopById_(shop)) throw fail_('TS-ORD-39', 'Live sales: unknown shop "' + shop + '".');
+  // No activity stamp here (review, 29 Nov): the pill sits on every tab, and
+  // stamping from it kept the shop on the one-minute TikTok sync all night
+  // with nobody streaming. The Listing and Orders screens still stamp.
+  var h = liveSalesHours_(hours);
+  var lid = String(listingId || '');
+  var key = 'live:v' + ordersVersion_() + ':' + shop + ':' + lid + ':' + h;
+  var cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    var hit = cache.get(key);
+    if (hit) return JSON.parse(hit);
+  } catch (e) {
+    warn_('TS-ORD-40', 'Live sales cache unavailable: ' + e, shop);
+  }
+
+  var now = nowMs || Date.now();
+  var fromEpoch = Math.floor(now / 1000) - Math.round(h * 3600);
+  // Undated lines are left out here, unlike the export: "the last 12 hours"
+  // cannot claim a sale it cannot place in time.
+  var items = readAll_(TAB_ORDER_ITEMS).filter(function (r) {
+    if (String(r.shop_id) !== shop) return false;
+    var t = Number(r.created_epoch || 0);
+    return t > 0 && t >= fromEpoch;
+  });
+  var refunds = items.length ? refundIndex_(readAll_(TAB_RETURNS).filter(function (r) {
+    return String(r.shop_id) === shop;
+  })) : {};
+
+  var out = liveSalesOf_(items, refunds, listSkus_, lid);
+  out.checked_at = new Date(now).toISOString();
+
+  try {
+    if (cache) cache.put(key, JSON.stringify(out), LIVE_SALES_CACHE_TTL_S);
+  } catch (e) {
+    warn_('TS-ORD-41', 'Could not cache live sales for ' + shop + ': ' + e, shop);
+  }
+  return out;
+}
+
+/**
+ * The grouping behind liveSales_. Pure apart from `skuRowsFor(listingId)`,
+ * which answers a listing's SKU rows (called at most once per listing), so it
+ * is tested without a Sheet.
+ */
+function liveSalesOf_(items, refunds, skuRowsFor, listingId) {
+  var rooms = {};
+  var seen = false;
+  var lid = String(listingId || '');
+  var focus = lid ? { tally: emptyTally_(), orders: {}, first: 0 } : null;
+
+  // identifier / TikTok sku id -> names of who listed it, per listing.
+  var listers = {};
+  var listersOf = function (listing) {
+    if (listers[listing]) return listers[listing];
+    var idx = { bySku: {}, byId: {} };
+    (skuRowsFor(listing) || []).forEach(function (row) {
+      var name = String(row.created_by || '').trim();
+      if (!name) return;
+      if (row.identifier) (idx.bySku[String(row.identifier)] = idx.bySku[String(row.identifier)] || {})[name] = 1;
+      if (row.tiktok_sku_id) (idx.byId[String(row.tiktok_sku_id)] = idx.byId[String(row.tiktok_sku_id)] || {})[name] = 1;
+    });
+    listers[listing] = idx;
+    return idx;
+  };
+
+  items.forEach(function (r) {
+    var room = String(r.room_id || '').trim();
+    if (room) seen = true;
+    var g = rooms[room];
+    if (!g) {
+      g = rooms[room] = { tally: emptyTally_(), orders: {}, first: 0, last: 0, listings: {}, order: [], listers: {} };
+    }
+    var t = Number(r.created_epoch || 0);
+    if (t && (!g.first || t < g.first)) g.first = t;
+    if (t > g.last) g.last = t;
+
+    var before = g.tally.sold_units;
+    addLine_(g.tally, r, refunds);
+    var sold = g.tally.sold_units - before;
+    var listing = String(r.listing_id || '');
+    if (listing && g.listings[listing] === undefined) { g.listings[listing] = 0; g.order.push(listing); }
+    if (sold) {
+      g.orders[String(r.order_id)] = 1;
+      if (listing) {
+        g.listings[listing] += sold;
+        var idx = listersOf(listing);
+        var names = idx.bySku[String(r.seller_sku || '')] || idx.byId[String(r.sku_id || '')] || {};
+        Object.keys(names).forEach(function (n) { g.listers[n] = 1; });
+      }
+    }
+
+    if (focus && listing === lid) {
+      var fb = focus.tally.sold_units;
+      addLine_(focus.tally, r, refunds);
+      if (focus.tally.sold_units > fb) focus.orders[String(r.order_id)] = 1;
+      if (t && (!focus.first || t < focus.first)) focus.first = t;
+    }
+  });
+
+  var list = Object.keys(rooms).map(function (room) {
+    var g = rooms[room];
+    return {
+      room_id: room,
+      sales: round2_(g.tally.sold_value),
+      units: g.tally.sold_units,
+      orders: Object.keys(g.orders).length,
+      // Cancelled including never paid for, as the tally keeps it.
+      cancelled: g.tally.cancelled_units,
+      first_at: g.first ? sgtStampFromEpoch_(g.first) : '',
+      last_at: g.last ? sgtStampFromEpoch_(g.last) : '',
+      listings: g.order.map(function (l) { return { listing_id: l, units: g.listings[l] }; })
+        .sort(function (a, b) { return b.units - a.units; }),
+      listers: Object.keys(g.listers).sort(),
+      _last: g.last
+    };
+  }).sort(function (a, b) { return b._last - a._last; });
+  list.forEach(function (x) { delete x._last; });
+
+  var out = { rooms: list, room_ids_seen: seen };
+  if (focus) {
+    out.listing = {
+      listing_id: lid,
+      sales: round2_(focus.tally.sold_value),
+      units: focus.tally.sold_units,
+      orders: Object.keys(focus.orders).length,
+      cancelled: focus.tally.cancelled_units,
+      first_at: focus.first ? sgtStampFromEpoch_(focus.first) : ''
+    };
+  }
   return out;
 }
 
@@ -7666,7 +8164,12 @@ function writeOrders_(shopId, orders, actor) {
         created_at_sgt: created ? sgtStampFromEpoch_(created) : '',
         created_epoch: created,
         // What a refund is matched on. See HEADERS[TAB_ORDER_ITEMS].
-        line_item_id: String(li.id || '')
+        line_item_id: String(li.id || ''),
+        // The LIVE room it was bought in, blank when it was not bought in a
+        // LIVE. TikTok added it to SEA line items on 22 Oct 2026; stored from
+        // 29 Nov so live sales can be told apart by room (liveSales_). An
+        // older order re-synced picks it up; one never re-synced stays blank.
+        room_id: String(li.room_id || '')
       });
     });
   });
@@ -8122,7 +8625,7 @@ function driveResized_(fileId, px) {
   }
   var link = JSON.parse(meta.getContentText()).thumbnailLink;
   if (!link) return null;
-  var sized = link.replace(/=s\d+(-c)?$/, '=s' + px);
+  var sized = driveSizedLink_(link, px);
   var img = UrlFetchApp.fetch(sized, {
     headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true
   });
@@ -8130,6 +8633,17 @@ function driveResized_(fileId, px) {
     throw fail_('TS-EXP-15', 'Drive thumbnail fetch failed for ' + fileId + ': HTTP ' + img.getResponseCode());
   }
   return img.getBlob();
+}
+
+/**
+ * A Drive thumbnailLink asked for at `px` on its longest side. Drive issues it
+ * ending "=s220" (sometimes "=s220-c", cropped); the size is replaced, and the
+ * crop dropped, so the picture keeps its shape. Pure, and shared by the slow
+ * path (driveResized_) and the parallel one (prefetchPhotos_).
+ */
+function driveSizedLink_(link, px) {
+  var l = String(link || '');
+  return /=s\d+(-c)?$/.test(l) ? l.replace(/=s\d+(-c)?$/, '=s' + px) : l + '=s' + px;
 }
 
 /** How long to give Drive to produce a thumbnail for a file it has just received. */
@@ -8219,17 +8733,21 @@ function tiktokPhotoFile_(url, key) {
   return cache.createFile(blob);
 }
 
-/** identifier -> { photo, thumb } Drive links, from this listing's own SKU rows. */
+/**
+ * identifier -> { photo } Drive link, from this listing's own SKU rows.
+ *
+ * photo_thumb_url is deliberately not read (29 Nov). Each push used to save a
+ * 400 px "<id> - thumb" copy beside the photo; Brien wanted one file per
+ * product, and is deleting every existing thumb from Drive, so those links
+ * are about to die. A dead link tried first would cost every row a failed
+ * read before its real photo — so the column is kept on the tab but never
+ * consulted.
+ */
 function photoIndex_(listingId) {
   var idx = {};
   listSkus_(listingId).forEach(function (r) {
     if (!r.identifier) return;
-    if (r.photo_url || r.photo_thumb_url) {
-      idx[String(r.identifier)] = {
-        photo: String(r.photo_url || ''),
-        thumb: String(r.photo_thumb_url || '')
-      };
-    }
+    if (r.photo_url) idx[String(r.identifier)] = { photo: String(r.photo_url) };
   });
   return idx;
 }
@@ -8238,18 +8756,20 @@ function photoIndex_(listingId) {
  * Where a variation's picture can come from, best first. Pure, so the order
  * is tested rather than trusted.
  *
- *   thumb    the 400 px copy the phone made at push time — already the right
- *            size, one Drive read, no resizing at all
  *   photo    our full photo, resized by Drive
  *   tiktok   TikTok's image of the variation as sold, cached to Drive, resized
  *            by Drive
  *
  * Whichever file is reached first is also what the Slides renderer is handed
  * if Drive cannot resize any of them.
+ *
+ * There was a third, first of all: the 400 px "thumb" copy the phone made at
+ * push time. Gone on 29 Nov (one photo per product) — Drive's own resize of
+ * the photo replaces it, and an `ours.thumb` passed in is ignored, because
+ * every one of those files is being deleted.
  */
 function photoCandidates_(ours, v) {
   var out = [];
-  if (ours && ours.thumb) out.push({ source: 'thumb', fileId: driveFileId_(ours.thumb), direct: true });
   if (ours && ours.photo) out.push({ source: 'photo', fileId: driveFileId_(ours.photo) });
   if (v && v.sku_image) out.push({ source: 'tiktok', url: String(v.sku_image) });
   return out;
@@ -8262,9 +8782,9 @@ function photoCandidates_(ours, v) {
  * path is tried in turn and every failure is kept in `detail` with its code,
  * so the Log tab says exactly which resizer failed and why.
  *
- * Three resizers, in order: the phone's thumbnail (already small), Drive
- * (with retries for its thumbnail lag), Slides (on demand). The photo itself
- * is never inserted unless it measures within both Sheets limits.
+ * Two resizers, in order: Drive (with retries for its thumbnail lag), then
+ * Slides (on demand). The photo itself is never inserted unless it measures
+ * within both Sheets limits.
  */
 function variantPhoto_(v, photos) {
   var out = { blob: null, code: '', detail: '' };
@@ -8291,7 +8811,6 @@ function variantPhoto_(v, photos) {
     try {
       var file = c.fileId ? DriveApp.getFileById(c.fileId) : tiktokPhotoFile_(c.url, key);
       if (!firstFile) firstFile = file;
-      if (c.direct && accept(file.getBlob(), c.source)) break;
       var resized = driveResizedWithRetry_(file.getId(), PHOTO_FETCH_PX);
       if (resized) { if (accept(resized, c.source + ' via Drive')) break; }
       else problems.push(c.source + ': Drive produced no thumbnail in ' +
@@ -8341,60 +8860,128 @@ var PHOTO_BATCH = 20;
  * The quick photos for a listing's variations, fetched in parallel.
  *
  * The slow path — open the file, ask Drive for a thumbnail, wait out Drive's
- * thumbnail lag, fall back to Slides — ran once per variation, in sequence:
- * seconds each, and minutes on a big stream. Two of the three sources need
- * none of that when the image is already small enough for Sheets:
+ * thumbnail lag, fall back to Slides — runs once per variation, in sequence:
+ * seconds each, and minutes on a big stream. This does the same Drive resize
+ * for every variation at once, so the slow path is left only what this could
+ * not do.
  *
- *   thumb    the 400 px copy the phone made at push time, read straight
- *            from Drive
- *   tiktok   TikTok's own image of the variation, read straight from TikTok
+ * Until 29 Nov the fast path read the phone's 400 px "thumb" copy straight
+ * from Drive. Those copies are no longer made and the old ones are being
+ * deleted (one photo per product), so it now asks Drive to resize the FULL
+ * photo — the same thumbnailLink "=s400" driveResized_ uses — in rounds of
+ * UrlFetchApp.fetchAll:
  *
- * Those are fetched here, all at once. Whatever does not come back as an
- * image Sheets will take is left to the slow path in variantPhoto_, which is
- * unchanged. Returns key -> { blob, source, first } where `first` says the
- * blob came from the variation's best candidate.
+ *   1. Drive metadata (thumbnailLink) for every variation with our photo.
+ *   2. The resized images for every link that came back. A file Drive has
+ *      not made a thumbnail for yet (a photo pushed seconds ago) goes back to
+ *      1 after DRIVE_THUMB_WAIT_MS, up to DRIVE_THUMB_ATTEMPTS in all — the
+ *      slow path's retries, but waited out once for the whole listing.
+ *   3. TikTok's image, for variations with no photo of ours and for those
+ *      whose photo could not be had above.
+ *
+ * Timing, 60 variations: today's fast path sent 60 thumb reads + 60 TikTok
+ * reads = 120 requests in six batches of PHOTO_BATCH. This sends 60 metadata
+ * + 60 image requests (+ TikTok only for the misses) — the same six batches
+ * when every photo has a thumbnail, which any photo older than a few seconds
+ * does. A batch of 20 small reads in parallel takes about a second, so ~4-6 s
+ * for the listing, as before; only a listing pushed seconds before the
+ * export can add the retry wait, at most (ATTEMPTS-1) x WAIT = 6 s once.
+ *
+ * Whatever does not come back as an image Sheets will take is left to the
+ * slow path in variantPhoto_, which reports it with its code. Returns
+ * key -> { blob, source, first } where `first` says the blob came from the
+ * variation's best candidate.
  */
-function prefetchPhotos_(variations, photos) {
-  var jobs = [];
+function prefetchPhotos_(variations, photos, budget) {
+  var auth = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  var out = {};
+  var ours = [];       // { key, fileId, tiktok }  our photo first
+  var tiktokOnly = []; // { key, url }             no photo of ours
+  var seen = {};
   variations.forEach(function (v) {
     var key = photoKey_(v);
+    if (seen[key]) return;
+    seen[key] = true;
     var candidates = photoCandidates_(photos[String(v.seller_sku || '')], v);
-    candidates.forEach(function (c, i) {
-      if (c.source === 'thumb' && c.fileId) {
-        jobs.push({ key: key, source: 'thumb', first: i === 0, req: {
-          url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(c.fileId) +
-            '?alt=media&supportsAllDrives=true',
-          headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-          muteHttpExceptions: true
-        } });
-      } else if (c.source === 'tiktok' && c.url) {
-        jobs.push({ key: key, source: 'tiktok', first: i === 0, req: {
-          url: c.url, muteHttpExceptions: true, followRedirects: true
-        } });
-      }
+    var photo = null, tiktok = null;
+    candidates.forEach(function (c) {
+      if (c.source === 'photo' && c.fileId && !photo) photo = c;
+      if (c.source === 'tiktok' && c.url && !tiktok) tiktok = c;
     });
+    if (photo) ours.push({ key: key, fileId: photo.fileId, tiktok: tiktok ? tiktok.url : '' });
+    else if (tiktok) tiktokOnly.push({ key: key, url: tiktok.url });
   });
 
-  var out = {};
-  for (var at = 0; at < jobs.length; at += PHOTO_BATCH) {
-    var batch = jobs.slice(at, at + PHOTO_BATCH);
+  var keep = function (job, res, source, first) {
+    if (!res || res.getResponseCode() !== 200) return false;
+    var blob = res.getBlob();
+    if (!sheetsImageFit_(blob.getBytes()).ok) return false;
+    var have = out[job.key];
+    // The best candidate wins; otherwise the first usable one is kept.
+    if (!have || (first && !have.first)) out[job.key] = { blob: blob, source: source, first: first };
+    return true;
+  };
+
+  var missed = [];
+  var pending = ours;
+  for (var attempt = 1; attempt <= DRIVE_THUMB_ATTEMPTS && pending.length; attempt++) {
+    if (attempt > 1) {
+      // Past the photo budget the wait is not worth it; the slow path is
+      // skipped too then, and a lesser picture (TikTok's) beats none.
+      if (budget && Date.now() > budget.deadline) break;
+      Utilities.sleep(DRIVE_THUMB_WAIT_MS);
+    }
+    var metas = fetchAllBatched_(pending.map(function (j) {
+      return { url: 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(j.fileId) +
+        '?fields=thumbnailLink&supportsAllDrives=true', headers: auth, muteHttpExceptions: true };
+    }));
+    var linked = [];
+    var lagged = [];
+    pending.forEach(function (j, i) {
+      var res = metas[i];
+      if (!res || res.getResponseCode() !== 200) { missed.push(j); return; }
+      var link = '';
+      try { link = JSON.parse(res.getContentText()).thumbnailLink || ''; } catch (e) { link = ''; }
+      if (link) linked.push({ job: j, url: driveSizedLink_(link, PHOTO_FETCH_PX) });
+      else lagged.push(j);
+    });
+    var imgs = fetchAllBatched_(linked.map(function (x) {
+      return { url: x.url, headers: auth, muteHttpExceptions: true };
+    }));
+    linked.forEach(function (x, i) {
+      if (!keep(x.job, imgs[i], 'photo', true)) missed.push(x.job);
+    });
+    pending = lagged;
+  }
+  missed = missed.concat(pending);
+
+  var tiktokJobs = tiktokOnly.map(function (j) { return { key: j.key, url: j.url, first: true }; })
+    .concat(missed.filter(function (j) { return j.tiktok; })
+      .map(function (j) { return { key: j.key, url: j.tiktok, first: false }; }));
+  var answers = fetchAllBatched_(tiktokJobs.map(function (j) {
+    return { url: j.url, muteHttpExceptions: true, followRedirects: true };
+  }));
+  tiktokJobs.forEach(function (j, i) { keep(j, answers[i], 'tiktok', j.first); });
+  return out;
+}
+
+/**
+ * UrlFetchApp.fetchAll in batches of PHOTO_BATCH, answering in request order.
+ * A batch that fails outright (one unreachable host fails them all) answers
+ * null for each of its requests: the slow path still has every one of them,
+ * one at a time, so nothing is lost but time.
+ */
+function fetchAllBatched_(reqs) {
+  var out = [];
+  for (var at = 0; at < reqs.length; at += PHOTO_BATCH) {
+    var batch = reqs.slice(at, at + PHOTO_BATCH);
     var answers;
     try {
-      answers = UrlFetchApp.fetchAll(batch.map(function (j) { return j.req; }));
+      answers = UrlFetchApp.fetchAll(batch);
     } catch (e) {
-      // One unreachable host fails the whole batch. The slow path still has
-      // every one of these, one at a time, so nothing is lost but time.
-      continue;
+      answers = batch.map(function () { return null; });
     }
-    answers.forEach(function (res, i) {
-      var job = batch[i];
-      if (res.getResponseCode() !== 200) return;
-      var blob = res.getBlob();
-      if (!sheetsImageFit_(blob.getBytes()).ok) return;
-      var have = out[job.key];
-      // The best candidate wins; otherwise the first usable one is kept.
-      if (!have || (job.first && !have.first)) out[job.key] = { blob: blob, source: job.source, first: job.first };
-    });
+    for (var i = 0; i < batch.length; i++) out.push(answers[i] || null);
   }
   return out;
 }
@@ -8489,14 +9076,13 @@ function datedExportFolder_(date) {
  *
  * Finding it took three Drive round trips — open the Photos root, search for
  * today's folder by name, search for the shop's folder inside it — and a push
- * saves TWO files there (the photo and its thumbnail), so it searched for the
- * same folder twice. Roughly eight Drive calls a push, in a row, before TikTok
+ * saved TWO files there (the photo and its thumbnail, until 29 Nov), so it
+ * searched for the same folder twice. Roughly eight Drive calls a push, in a row, before TikTok
  * was contacted at all.
  *
  * "Painting Matters, 23 Sep" does not move, so its id is kept: for the rest of
  * this execution in memory, and across executions in the script cache for six
- * hours. A later push opens the folder by id — one call — and the thumbnail
- * that follows reuses it for none.
+ * hours. A later push opens the folder by id — one call.
  *
  * If the remembered folder has been permanently deleted, opening it fails and
  * it is looked up again, so a stale id costs one retry, never a lost photo. A
@@ -8565,18 +9151,21 @@ function savePhoto_(shopId, identifier, base64, mimeType, creatorName) {
  * Brien, HOUZE, 16 Sep: WX11 and WX12 both stopped with
  * "Exception: Service error: Drive" and were never listed. Drive had a bad
  * minute — which it periodically does, and which this app cannot prevent —
- * and because `savePhoto_` runs BEFORE the TikTok upload, a wobble in our own
+ * and because `savePhoto_` then ran BEFORE the TikTok upload, a wobble in our own
  * record-keeping stopped two products going live mid-broadcast.
  *
  * That is the wrong way round. The archive is ours; the listing is the
- * business. The export already tries three sources for a variation's picture
- * (`photoCandidates_`: the phone's thumbnail, our Drive copy, then TikTok's),
- * so a missing Drive copy costs a fallback, not a photo.
+ * business. The export already tries more than one source for a variation's
+ * picture (`photoCandidates_`: our Drive copy, then TikTok's), so a missing
+ * Drive copy costs a fallback, not a photo.
  *
  * Retried first, because "Service error: Drive" is transient by nature and one
  * more attempt a second later usually lands. If it still fails, the push
  * carries on with no archive URL and says so in the log, where TS-EXP-26 can
  * be matched against the SKU afterwards.
+ *
+ * Since 29 Nov a push calls this only once TikTok has taken it
+ * (archivePhotos_ in Product.gs), so a refused push no longer pays for it.
  */
 function savePhotoOptional_(shopId, identifier, base64, mimeType, creatorName) {
   var last = null;
@@ -8739,7 +9328,8 @@ function netExplainer_(cols) {
  * exportOrders_ has no per-sheet failsafe: one mismatch kills the whole
  * workbook AFTER every photo has been fetched, which on a stream night is the
  * export failing at the last step. The column count is now data-dependent —
- * it varies with whether any variation has a cost and with which buckets are non-zero — so
+ * it varies with which buckets are non-zero (the three cost columns are always
+ * there since 29 Nov, blank where no cost was typed) — so
  * "the header and the row obviously match" stopped being something a reader
  * can check by eye.
  *
@@ -8886,10 +9476,13 @@ function summaryTotalRow_(cols, totals, orderCount) {
   return ['TOTAL', '', '', Number(orderCount || 0)].concat(tallyValues_(cols, totals));
 }
 
-function itemHeader_(cols, withCost) {
-  var head = ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(tallyHeader_(cols));
-  if (withCost) head.push('Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold');
-  return head;
+function itemHeader_(cols) {
+  // The cost columns are always on the factory sheet, costed or not (Brien,
+  // 29 Nov: "cost columns i want it to always show moving forward"). A sheet
+  // whose shape depends on whether anyone typed a cost reads differently from
+  // one export to the next, and a blank cell says "no cost yet" just as well.
+  return ['Photo', 'SKU', 'Variation', 'Unit price (SGD)'].concat(tallyHeader_(cols))
+    .concat(['Purchase cost currency', 'Purchase cost each', 'Purchase cost × net sold']);
 }
 
 /**
@@ -8897,13 +9490,15 @@ function itemHeader_(cols, withCost) {
  * was added (Brien, 29 Nov). A listed row wins over a removed one with the
  * same identifier, and the newest listed row over an older one.
  */
-function costIndex_(listingId) {
+function costIndex_(listingId, rows) {
   // Pick each identifier's row first, THEN read its cost: a newer listed row
   // with no cost must leave the cells blank, not let an older or removed
   // row's cost show through.
   var best = {};
   var rank = {};
-  listSkus_(listingId).forEach(function (r) {
+  // `rows`, when the caller already has the listing's SKU rows, saves a
+  // second listSkus_ (review, 29 Nov: the orders summary read them twice).
+  (rows || listSkus_(listingId)).forEach(function (r) {
     var id = String(r.identifier || '');
     if (!id) return;
     var score = (String(r.status) === 'pushed' ? 2e13 : 0) + (Date.parse(isoOf_(r.created_at)) || 0);
@@ -8952,27 +9547,28 @@ function unitPriceOf_(v) {
   return isFinite(listed) ? listed : 0;
 }
 
-function itemRow_(cols, v, withCost) {
+function itemRow_(cols, v) {
   var unitPrice = unitPriceOf_(v);
   var row = ['', String(v.seller_sku || ''), String(v.variation || ''), round2_(unitPrice)]
     .concat(tallyValues_(cols, v));
-  if (withCost) {
-    var has = v.cost_each || v.cost_each === 0;
-    row.push(has ? String(v.cost_currency || 'SGD') : '',
-             has ? round2_(v.cost_each) : '',
-             has ? round2_(v.cost_each * Number(v.sold_units || 0)) : '');
-  }
+  // Always the three cost cells, blank where no cost was typed, so every row
+  // stays the header's width (29 Nov).
+  var has = v.cost_each || v.cost_each === 0;
+  row.push(has ? String(v.cost_currency || 'SGD') : '',
+           has ? round2_(v.cost_each) : '',
+           has ? round2_(v.cost_each * Number(v.sold_units || 0)) : '');
   return row;
 }
 
-function itemTotalRow_(cols, totals, rows, withCost) {
+function itemTotalRow_(cols, totals, rows) {
   // Every figure here is the sum of the column above it, taken from the same
   // spec that wrote the column. Adding a column can no longer leave a TOTAL
   // that does not match it — and nor can the cost column, which is summed from
   // the rounded per-row figures rather than re-derived from the grand total.
   var row = ['', 'TOTAL', '', ''].concat(tallyValues_(cols, totals));
-  if (withCost) row = row.concat(costTotal_(rows));
-  return row;
+  // costTotal_ answers three blanks when nothing is costed, so the TOTAL is
+  // the header's width either way.
+  return row.concat(costTotal_(rows));
 }
 
 function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, actor) {
@@ -9086,17 +9682,17 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
       // listing's rows — a factory with no refunds is not shown a refund
       // column just because another factory in the same export had one.
       var itemCols = tallyColumns_(detail.variations);
-      // The cost typed when each variation was added, if any were. A listing
-      // with none gets no cost columns rather than three empty ones.
+      // The cost typed when each variation was added, if any were. The cost
+      // columns are always written (Brien, 29 Nov: "cost columns i want it to
+      // always show moving forward"); a variation with none gets blank cells.
       var costs = costIndex_(l.listing_id);
-      var withCost = false;
       detail.variations.forEach(function (v) {
         var c = costs[String(v.seller_sku || '')];
-        if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; withCost = true; }
+        if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; }
       });
-      var itemHeader = itemHeader_(itemCols, withCost);
+      var itemHeader = itemHeader_(itemCols);
       var itemRows = detail.variations.map(function (v) {
-        return itemRow_(itemCols, v, withCost);
+        return itemRow_(itemCols, v);
       });
 
       var top = listingTopRows_(l, window, itemCols);
@@ -9109,7 +9705,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
         s2.getRange(h0 + 1, 1, itemRows.length, itemHeader.length).setValues(itemRows);
       }
 
-      var tot = itemTotalRow_(itemCols, detail.totals, detail.variations, withCost);
+      var tot = itemTotalRow_(itemCols, detail.totals, detail.variations);
       s2.getRange(h0 + 1 + itemRows.length, 1, 1, tot.length)
         .setValues([tot]).setFontWeight('bold');
 
@@ -9124,7 +9720,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
       // measured against Sheets' limits first and can only ever degrade to a
       // link in its own cell — never fail the workbook.
       var photos = photoIndex_(l.listing_id);
-      var quick = Date.now() < budget.deadline ? prefetchPhotos_(detail.variations, photos) : {};
+      var quick = Date.now() < budget.deadline ? prefetchPhotos_(detail.variations, photos, budget) : {};
       detail.variations.forEach(function (v, i) {
         if (placePhoto_(s2, h0 + 1 + i, v, photos, shop.brand, quick, budget)) photosPlaced++;
         else photosMissing++;
@@ -9493,12 +10089,33 @@ function handle_(e, method) {
      * RUNTIME raised it — a Drive outage, a Sheets limit, a TypeError — not a
      * decision anybody made about this SKU. Those get 500, which the client
      * already treats as retryable. Everything we or TikTok deliberately
-     * refused keeps 422 and stays final.
+     * refused keeps 422 and stays final. TikTok answering a push with "not
+     * now" rather than "no" is retryable too: see failureDisposition_.
      */
-    var unanticipated = code === 'TS-UNC-00';
-    var status = (action === 'pushSku' && !unanticipated) ? 422 : 500;
-    return json_({ error: message, code: code, retryable: unanticipated }, status);
+    var answer = failureDisposition_(action, err, code);
+    return json_({ error: message, code: code, retryable: answer.retryable }, answer.status);
   }
+}
+
+/**
+ * Whether a failure is final, and the status it goes back with. Pulled out of
+ * handle_'s catch so the rule is tested, not just read.
+ *
+ * TS-UNC-00 — the runtime raised it — is retryable, as above. And on a push,
+ * so is TikTok saying "not now" (29 Nov, ahead of India): a gateway error, a
+ * non-JSON answer or throttling that outlasted the backoff is marked
+ * `transient` where it was met (ttTransient_ in TikTok.gs) and goes back
+ * retryable under its own code, so the queue backs off and sends it again
+ * instead of parking a whole Bulk Add on one bad minute. A real refusal
+ * carries no such mark and stays 422 and final. Only for pushSku: a push is
+ * the one write whose retry is answered by its idempotency key and a fresh
+ * read of the listing, so sending it again cannot list it twice.
+ */
+function failureDisposition_(action, err, code) {
+  var unanticipated = code === 'TS-UNC-00';
+  var transient = action === 'pushSku' && !!(err && err.transient === true);
+  var retryable = unanticipated || transient;
+  return { retryable: retryable, status: (action === 'pushSku' && !retryable) ? 422 : 500 };
 }
 
 function route_(action, params, body, user) {
@@ -9599,6 +10216,16 @@ function route_(action, params, body, user) {
         params.shop_id || body.shop_id,
         params.from_date || body.from_date, params.from_time || body.from_time,
         params.to_date || body.to_date, params.to_time || body.to_time
+      ));
+
+    // What each LIVE room has sold in the last few hours (29 Nov, for India:
+    // two phones, two streams, one shop). Read-only, for any signed-in user,
+    // and cached briefly inside liveSales_ — a phone polls it mid-broadcast.
+    case 'liveSales':
+      return json_(liveSales_(
+        params.shop_id || body.shop_id,
+        params.listing_id || body.listing_id || '',
+        params.hours || body.hours
       ));
 
     // The variations behind one listing's total, in the same window.
@@ -9828,4 +10455,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'd3723c9 2026-11-29';
+var BACKEND_BUILD = 'bdfaab1-dirty 2026-11-29';

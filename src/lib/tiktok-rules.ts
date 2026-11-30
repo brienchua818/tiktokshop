@@ -143,7 +143,10 @@ export const DEFAULT_DIMENSIONS = { length: '10', width: '10', height: '10' } as
  * above its 600-800 px recommendation. Nothing downstream needs more: the
  * export reads photos through Drive thumbnails at 400 px.
  */
-export const IMAGE_TARGET_PX = 1200
+// 1080 (Brien, 30 Nov): the width most phones show a tapped photo at full
+// screen, so buyers see no difference from 1200, and it is about a further
+// 10-15% off every upload. Below about 800 px a full-screen photo goes soft.
+export const IMAGE_TARGET_PX = 1080
 export const IMAGE_MIN_PX = 300
 export const IMAGE_MAX_PX = 4000
 

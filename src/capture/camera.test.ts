@@ -23,16 +23,16 @@ describe('squareCropRect', () => {
     expect(r).toMatchObject({ sx: 0, sy: 0, size: 2000 })
   })
 
-  it('downscales a large photo to the 1200px target', () => {
-    // 1200, not 1600: half the upload on weak 4G (29 Nov audit).
-    expect(IMAGE_TARGET_PX).toBe(1200)
-    expect(squareCropRect(4000, 3000).out).toBe(1200)
+  it('downscales a large photo to the 1080px target', () => {
+    // 1080, not 1600: well under half the upload on weak 4G (29-30 Nov).
+    expect(IMAGE_TARGET_PX).toBe(1080)
+    expect(squareCropRect(4000, 3000).out).toBe(1080)
     // A phone's 12 MP frame lands on the target too, not merely under 1600.
-    expect(squareCropRect(4032, 3024).out).toBe(1200)
+    expect(squareCropRect(4032, 3024).out).toBe(1080)
   })
 
   it('keeps a photo between the target and the old 1600 at the target', () => {
-    expect(squareCropRect(1600, 1600).out).toBe(1200)
+    expect(squareCropRect(1600, 1600).out).toBe(1080)
   })
 
   it('keeps the target inside TikTok’s accepted window', () => {

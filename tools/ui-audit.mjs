@@ -224,6 +224,7 @@ const SCREENS = [
     },
   },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
+  { id: 'profit', path: '/profit', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more', path: '/more', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-users', path: '/more/users', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-about', path: '/more/about', setup: async (page) => page.waitForTimeout(300) },

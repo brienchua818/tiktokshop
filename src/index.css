@@ -63,6 +63,10 @@
   --color-bad-solid-hover: var(--c-bad-solid-hover);
   --color-info: var(--c-info);
   --color-info-tint: var(--c-info-tint);
+
+  /* the two sellers on the Profit tab: we host, an affiliate sells */
+  --color-host: var(--c-host);
+  --color-aff: var(--c-aff);
 }
 
 /* Dark — the default, and what the team already knows. */
@@ -113,6 +117,11 @@
   /* A machine reference — a TikTok listing ID. Cyan so the eye skips it
      when reading names, and finds it instantly when matching an ID. */
   --c-ref: #22d3ee;
+
+  /* Profit tab sellers: teal when we host, coral when an affiliate sells,
+     as in the India Livestream Profit Calculator sheet. */
+  --c-host: #2dd4bf;
+  --c-aff: #ff7a59;
 }
 
 /* Day — for a bright factory floor. */
@@ -161,6 +170,9 @@
   --c-info-tint: rgba(29, 78, 216, 0.1);
 
   --c-ref: #0e7490;
+
+  --c-host: #0f766e;
+  --c-aff: #c2410c;
 }
 
 html {

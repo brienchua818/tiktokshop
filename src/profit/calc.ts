@@ -1,0 +1,186 @@
+/**
+ * The India livestream profit maths, as the QUICK PRICE tab of the
+ * "India Livestream Profit Calculator" Google Sheet does it.
+ *
+ * The sheet is the source of truth (its Settings tab holds the rates). This
+ * file copies those rates; when Settings changes, RATES here must change in
+ * the same step, or the tab and the sheet disagree. Checked against the sheet
+ * on 1 Dec 2026 with six products (see calc.test.ts), to the cent.
+ *
+ * No network, no storage: everything here is a pure function of its inputs.
+ */
+
+export const RATES = {
+  /** S$ per US$. */
+  fx: 1.3,
+  /** Sourcing agent, on the supplier cost. */
+  agent: 0.05,
+  /** Sea freight: S$4,000 per 68 CBM container. */
+  freightPerCbm: 4000 / 68,
+  /** TikTok Shop SG furniture commission, BXP, GST included. */
+  commission: 0.07085,
+  /** LIVE Xtra: 3% + 9% GST. */
+  liveXtra: 0.0327,
+  /** Transaction fee, GST included. */
+  transaction: 0.0327,
+  /** BXP Coins Cashback fee, and its cap per item in S$. */
+  cashback: 0.0545,
+  cashbackCap: 30,
+  /** Affiliate commission, when an affiliate sells. */
+  affiliate: 0.17,
+  /** Output GST: Sheldon Global is GST registered. */
+  gst: 0.09,
+  /** Minimum net margin. */
+  target: 0.3,
+} as const
+
+/** TikTok Shop SG Standard Delivery (J&T), from 1 Apr 2026, GST included: [up to kg, S$]. */
+export const JNT_CARD: readonly (readonly [number, number])[] = [
+  [1, 2.03],
+  [5, 2.87],
+  [10, 3.38],
+  [20, 5.42],
+]
+/** J&T above 20 kg. */
+export const JNT_HEAVY = 10.0
+
+export function jntFee(kg: number | null): number {
+  for (const [upTo, fee] of JNT_CARD) if ((kg ?? 0) <= upTo) return fee
+  return JNT_HEAVY
+}
+
+/** Bulky furniture delivery we absorb, by packed CBM. Cut-offs 0.40 and 0.80 are Claude's assumption, not confirmed. */
+export function bulkyFee(cbm: number): number {
+  return cbm < 0.4 ? 30 : cbm < 0.8 ? 60 : 90
+}
+
+export type CostInput = {
+  /** Supplier cost per unit, in `currency`. */
+  cost: number | null
+  currency: 'USD' | 'SGD'
+  /** Packed CBM per unit. Ignored when all three carton sides are given. */
+  cbm: number | null
+  /** Packed weight per unit, kg. */
+  kg: number | null
+  delivery: 'jnt' | 'bulky'
+  /** Carton sides in cm; all three replace `cbm`. */
+  dims?: [number | null, number | null, number | null]
+  /** S$ per unit, replacing the standard figure when given. */
+  freightOverride?: number | null
+  deliveryOverride?: number | null
+  /** Brien, 1 Dec 2026: free delivery means we pay none, whatever else is set. */
+  freeDelivery?: boolean
+}
+
+export type Costs = {
+  /** Supplier cost plus agent, in S$. */
+  base: number
+  freight: number
+  delivery: number
+  /** What one sale has to cover. */
+  total: number
+  /** The CBM actually used. */
+  cbm: number
+  /** True when the carton sides replaced the CBM box. */
+  fromCarton: boolean
+}
+
+/** The cost of one unit, or null while the inputs cannot give one. */
+export function unitCosts(input: CostInput): Costs | null {
+  const [l, w, h] = input.dims ?? [null, null, null]
+  const fromCarton = !!(l && w && h && l > 0 && w > 0 && h > 0)
+  const cbm = fromCarton ? (l! * w! * h!) / 1e6 : input.cbm
+  if (input.cost == null || !(input.cost > 0) || cbm == null || !(cbm >= 0)) return null
+  const base = input.cost * (1 + RATES.agent) * (input.currency === 'USD' ? RATES.fx : 1)
+  const freight = input.freightOverride != null ? input.freightOverride : cbm * RATES.freightPerCbm
+  const delivery = input.freeDelivery
+    ? 0
+    : input.deliveryOverride != null
+      ? input.deliveryOverride
+      : input.delivery === 'bulky'
+        ? bulkyFee(cbm)
+        : jntFee(input.kg)
+  return { base, freight, delivery, total: base + freight + delivery, cbm, fromCarton }
+}
+
+/** Net profit on one sale at `price`, after output GST, TikTok's fees, the capped cashback and, if `affiliate`, 17%. */
+export function netProfit(price: number, cost: number, affiliate: boolean): number {
+  return (
+    price / (1 + RATES.gst) -
+    price * (RATES.commission + RATES.liveXtra + RATES.transaction) -
+    Math.min(price * RATES.cashback, RATES.cashbackCap) -
+    cost -
+    (affiliate ? price * RATES.affiliate : 0)
+  )
+}
+
+/**
+ * The exact price at which net margin is `margin`, before rounding; null when
+ * no price reaches it (GST and fees grow with the price, so very high margins
+ * are impossible).
+ */
+export function exactPrice(cost: number, margin: number, affiliate: boolean): number | null {
+  const g = 1 / (1 + RATES.gst)
+  const ded = RATES.commission + RATES.liveXtra + RATES.transaction + (affiliate ? RATES.affiliate : 0)
+  const d1 = g - ded - RATES.cashback - margin
+  if (d1 > 0) {
+    const p = cost / d1
+    if (p * RATES.cashback <= RATES.cashbackCap) return p
+  }
+  const d2 = g - ded - margin
+  if (d2 > 0) {
+    const p = (cost + RATES.cashbackCap) / d2
+    if (p * RATES.cashback > RATES.cashbackCap) return p
+  }
+  return null
+}
+
+const EPS = 1e-9
+
+/**
+ * Brien, 30 Nov 2026: S$100 and up round UP to the next price ending in 8;
+ * below S$100 to the next .88. Anything above S$99.88 goes to S$108: the
+ * sheet's own formula sends S$99.89 to S$99.99 to S$100.88, which breaks the
+ * rule (flagged to Brien on 1 Dec 2026).
+ */
+export function roundUpToEnding(x: number): number {
+  if (x > 99.88 + EPS) return Math.max(108, Math.ceil((x - 8) / 10 - EPS) * 10 + 8)
+  return +Math.max(0.88, Math.ceil(x - 0.88 - EPS) + 0.88).toFixed(2)
+}
+
+/** The rounded price for a margin, as the sheet lists it; null when impossible. */
+export function listPrice(cost: number, margin: number, affiliate: boolean): number | null {
+  const p = exactPrice(cost, margin, affiliate)
+  return p == null ? null : roundUpToEnding(p)
+}
+
+/** The allowed price (….88 below S$100, …8 from S$108) nearest to `x`. */
+export function nearestEnding(x: number): number {
+  const candidates = [0.88, 99.88]
+  const a = Math.floor(x - 0.88) + 0.88
+  for (const v of [a, a + 1]) if (v >= 0.88 && v < 100) candidates.push(v)
+  const t = Math.floor((x - 8) / 10) * 10 + 8
+  for (const v of [t, t + 10, 108]) if (v >= 108) candidates.push(v)
+  const best = candidates.reduce((b, v) => (Math.abs(v - x) < Math.abs(b - x) ? v : b))
+  return +best.toFixed(2)
+}
+
+/** The next allowed price above (`dir` 1) or below (`dir` -1) `p`. */
+export function stepEnding(p: number, dir: 1 | -1): number {
+  if (dir > 0) {
+    if (p < 0.88 - EPS) return 0.88
+    if (p < 99.88 - EPS) return +(Math.max(0, Math.floor(p - 0.88 + EPS)) + 1.88).toFixed(2)
+    return Math.floor((p - 8) / 10 + EPS) * 10 + 18
+  }
+  if (p > 108 + EPS) return Math.ceil((p - 8) / 10 - EPS) * 10 - 2
+  if (p > 99.88 + EPS) return 99.88
+  return +Math.max(0.88, Math.ceil(p - 0.88 - EPS) - 1 + 0.88).toFixed(2)
+}
+
+export type Verdict = 'ok' | 'thin' | 'loss'
+
+/** OK at the target margin or more, thin when profitable but under it, loss at or below zero. */
+export function verdict(price: number, net: number): Verdict {
+  if (net / price >= RATES.target - 1e-6) return 'ok'
+  return net > 0 ? 'thin' : 'loss'
+}

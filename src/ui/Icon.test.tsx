@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 const NAMES: IconName[] = [
   'camera', 'mic', 'image', 'sparkle', 'refresh', 'chevron-down', 'chevron-right',
   'list', 'receipt', 'dots', 'calendar', 'sync', 'download', 'sun', 'moon', 'auto',
-  'users', 'sign-out', 'sheet', 'info', 'close', 'trash', 'plus', 'check', 'warning',
+  'users', 'sign-out', 'sheet', 'info', 'close', 'trash', 'plus', 'check', 'warning', 'sliders',
 ]
 
 describe('Icon', () => {

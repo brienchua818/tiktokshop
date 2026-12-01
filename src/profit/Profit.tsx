@@ -254,9 +254,9 @@ export default function Profit() {
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
-                  <Key className="bg-bad-solid">Loss</Key>
-                  <Key className="bg-warn-solid">Under 30%</Key>
-                  <Key className="bg-ok-solid">30% or more</Key>
+                  <Key className="bg-zone-loss">Loss</Key>
+                  <Key className="bg-zone-thin">Under 30%</Key>
+                  <Key className="bg-zone-good">30% or more</Key>
                 </div>
                 <Switch
                   on={endings}
@@ -509,9 +509,9 @@ function Lane({
   const b = target == null ? 100 : x(target) * 100
   return (
     <div className="relative h-9 rounded-lg overflow-hidden bg-sunken">
-      <div className="absolute inset-y-0 left-0 bg-bad-solid opacity-60" style={{ width: `${a}%` }} />
-      <div className="absolute inset-y-0 bg-warn-solid opacity-60" style={{ left: `${a}%`, width: `${Math.max(0, b - a)}%` }} />
-      <div className="absolute inset-y-0 right-0 bg-ok-solid opacity-60" style={{ left: `${b}%` }} />
+      <div className="absolute inset-y-0 left-0 bg-zone-loss" style={{ width: `${a}%` }} />
+      <div className="absolute inset-y-0 bg-zone-thin" style={{ left: `${a}%`, width: `${Math.max(0, b - a)}%` }} />
+      <div className="absolute inset-y-0 right-0 bg-zone-good" style={{ left: `${b}%` }} />
       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold tracking-widest uppercase text-white">{label}</span>
       <span
         className={`absolute top-1/2 rounded-md bg-ink px-1.5 py-0.5 text-xs font-bold tabular-nums whitespace-nowrap ${
@@ -583,11 +583,11 @@ function Breakdown({
 }) {
   const aff = seller === 'aff'
   const parts: [string, number, string][] = [
-    ['Output GST 9%', price - price / (1 + RATES.gst), 'var(--c-ghost)'],
-    ['TikTok fees', price * (RATES.commission + RATES.liveXtra + RATES.transaction) + Math.min(price * RATES.cashback, RATES.cashbackCap), 'var(--c-voice)'],
-    ...(aff ? ([['Affiliate 17%', price * RATES.affiliate, 'var(--c-warn-solid)']] as [string, number, string][]) : []),
-    ['Cost, agent and freight', costs.base + costs.freight, 'var(--c-info)'],
-    ['Delivery', costs.delivery, 'var(--c-accent)'],
+    ['Output GST 9%', price - price / (1 + RATES.gst), 'var(--c-pf-gst)'],
+    ['TikTok fees', price * (RATES.commission + RATES.liveXtra + RATES.transaction) + Math.min(price * RATES.cashback, RATES.cashbackCap), 'var(--c-pf-fees)'],
+    ...(aff ? ([['Affiliate 17%', price * RATES.affiliate, 'var(--c-pf-aff)']] as [string, number, string][]) : []),
+    ['Cost, agent and freight', costs.base + costs.freight, 'var(--c-pf-cost)'],
+    ['Delivery', costs.delivery, 'var(--c-pf-del)'],
   ]
   const net = netProfit(price, costs.total, aff)
   const whole = Math.max(price, parts.reduce((s, x) => s + x[1], 0))
@@ -618,14 +618,14 @@ function Breakdown({
         {parts.map(([label, v, colour]) => (
           <div key={label} style={{ width: `${(v / whole) * 100}%`, background: colour }} />
         ))}
-        {net > 0 && <div style={{ width: `${(net / whole) * 100}%`, background: 'var(--c-ok-solid)' }} />}
+        {net > 0 && <div style={{ width: `${(net / whole) * 100}%`, background: 'var(--c-pf-net)' }} />}
       </div>
       <div className="divide-y divide-hair text-sm">
         <Line label="Selling price" value={price} share={1} colour="var(--c-fg)" strong />
         {parts.map(([label, v, colour]) => (
           <Line key={label} label={label} value={-v} share={v / price} colour={colour} />
         ))}
-        <Line label="Net profit" value={net} share={Math.abs(net) / price} colour={net < 0 ? 'var(--c-bad)' : 'var(--c-ok-solid)'} strong />
+        <Line label="Net profit" value={net} share={Math.abs(net) / price} colour={net < 0 ? 'var(--c-zone-loss)' : 'var(--c-pf-net)'} strong />
       </div>
     </section>
   )

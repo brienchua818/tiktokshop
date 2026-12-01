@@ -67,6 +67,15 @@
   /* the two sellers on the Profit tab: we host, an affiliate sells */
   --color-host: var(--c-host);
   --color-aff: var(--c-aff);
+  --color-zone-loss: var(--c-zone-loss);
+  --color-zone-thin: var(--c-zone-thin);
+  --color-zone-good: var(--c-zone-good);
+  --color-pf-gst: var(--c-pf-gst);
+  --color-pf-fees: var(--c-pf-fees);
+  --color-pf-aff: var(--c-pf-aff);
+  --color-pf-cost: var(--c-pf-cost);
+  --color-pf-del: var(--c-pf-del);
+  --color-pf-net: var(--c-pf-net);
 }
 
 /* Dark — the default, and what the team already knows. */
@@ -122,6 +131,19 @@
      as in the India Livestream Profit Calculator sheet. */
   --c-host: #2dd4bf;
   --c-aff: #ff7a59;
+
+  /* Profit tab only, fixed across Classic and Studio (Brien, 2 Dec: "easier to
+     differentiate"). Zones are solid so the lanes never wash out; the six
+     breakdown parts sit on six clearly different hues. */
+  --c-zone-loss: #be123c;
+  --c-zone-thin: #d97706;
+  --c-zone-good: #059669;
+  --c-pf-gst: #94a3b8;
+  --c-pf-fees: #a855f7;
+  --c-pf-aff: #f59e0b;
+  --c-pf-cost: #38bdf8;
+  --c-pf-del: #f472b6;
+  --c-pf-net: #22c55e;
 }
 
 /* Day — for a bright factory floor. */
@@ -173,6 +195,16 @@
 
   --c-host: #0f766e;
   --c-aff: #c2410c;
+
+  --c-zone-loss: #e11d48;
+  --c-zone-thin: #f59e0b;
+  --c-zone-good: #10b981;
+  --c-pf-gst: #64748b;
+  --c-pf-fees: #7c3aed;
+  --c-pf-aff: #d97706;
+  --c-pf-cost: #0284c7;
+  --c-pf-del: #db2777;
+  --c-pf-net: #16a34a;
 }
 
 html {

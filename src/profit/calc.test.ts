@@ -39,38 +39,38 @@ const CASES: Case[] = [
   {
     name: 'US$5, 0.02 CBM, 5 kg, J&T',
     input: { cost: 5, currency: 'USD', cbm: 0.02, kg: 5, delivery: 'jnt' },
-    sheet: { delivery: 2.87, total: 10.87, hostPrice: 25.88, affPrice: 42.88, hostBreakEven: 15.88, affBreakEven: 19.88,
-      hostNetAtHostPrice: 7.94, affNetAtHostPrice: 3.54, affNetAtAffPrice: 13.0, hostNetAtAffPrice: 20.29 },
+    sheet: { delivery: 2.87, total: 10.87, hostPrice: 28.88, affPrice: 52.88, hostBreakEven: 15.88, affBreakEven: 19.88,
+      hostNetAtHostPrice: 10.12, affNetAtHostPrice: 5.21, affNetAtAffPrice: 18.57, hostNetAtAffPrice: 27.56 },
   },
   {
     name: 'S$120, 0.3 CBM, 12 kg, J&T',
     input: { cost: 120, currency: 'SGD', cbm: 0.3, kg: 12, delivery: 'jnt' },
-    sheet: { delivery: 5.42, total: 149.07, hostPrice: 358, affPrice: 578, hostBreakEven: 208, affBreakEven: 268,
-      hostNetAtHostPrice: 111.08, affNetAtHostPrice: 50.22, affNetAtAffPrice: 174.2, hostNetAtAffPrice: 272.46 },
+    sheet: { delivery: 5.42, total: 149.07, hostPrice: 398, affPrice: 688, hostBreakEven: 208, affBreakEven: 268,
+      hostNetAtHostPrice: 140.15, affNetAtHostPrice: 72.49, affNetAtAffPrice: 241.43, hostNetAtAffPrice: 358.39 },
   },
   {
     name: 'US$80, 0.5 CBM, bulky',
     input: { cost: 80, currency: 'USD', cbm: 0.5, kg: 25, delivery: 'bulky' },
-    sheet: { delivery: 60, total: 198.61, hostPrice: 468, affPrice: 738, hostBreakEven: 278, affBreakEven: 358,
-      hostNetAtHostPrice: 141.48, affNetAtHostPrice: 61.92, affNetAtAffPrice: 222.44, hostNetAtAffPrice: 347.9 },
+    sheet: { delivery: 60, total: 198.61, hostPrice: 528, affPrice: 878, hostBreakEven: 278, affBreakEven: 358,
+      hostNetAtHostPrice: 185.08, affNetAtHostPrice: 95.32, affNetAtAffPrice: 308.01, hostNetAtAffPrice: 457.27 },
   },
   {
     name: 'US$300, 1.2 CBM, bulky (cashback cap applies)',
     input: { cost: 300, currency: 'USD', cbm: 1.2, kg: 40, delivery: 'bulky' },
-    sheet: { delivery: 90, total: 570.09, hostPrice: 1248, affPrice: 1938, hostBreakEven: 778, affBreakEven: 988,
-      hostNetAtHostPrice: 374.83, affNetAtHostPrice: 162.67, affNetAtAffPrice: 584.38, hostNetAtAffPrice: 913.84 },
+    sheet: { delivery: 90, total: 570.09, hostPrice: 1398, affPrice: 2298, hostBreakEven: 778, affBreakEven: 988,
+      hostNetAtHostPrice: 492.0, affNetAtHostPrice: 254.34, affNetAtAffPrice: 804.41, hostNetAtAffPrice: 1195.07 },
   },
   {
     name: 'US$10, carton 40x30x20 cm replacing 0.5 CBM, 0.8 kg',
     input: { cost: 10, currency: 'USD', cbm: 0.5, kg: 0.8, delivery: 'jnt', dims: [40, 30, 20] },
-    sheet: { delivery: 2.03, total: 17.09, hostPrice: 40.88, affPrice: 66.88, hostBreakEven: 23.88, affBreakEven: 30.88,
-      hostNetAtHostPrice: 12.61, affNetAtHostPrice: 5.67, affNetAtAffPrice: 20.14, hostNetAtAffPrice: 31.51 },
+    sheet: { delivery: 2.03, total: 17.09, hostPrice: 45.88, affPrice: 82.88, hostBreakEven: 23.88, affBreakEven: 30.88,
+      hostNetAtHostPrice: 16.25, affNetAtHostPrice: 8.45, affNetAtAffPrice: 29.05, hostNetAtAffPrice: 43.14 },
   },
   {
     name: 'US$20, freight typed S$4, delivery typed S$0',
     input: { cost: 20, currency: 'USD', cbm: 0.05, kg: 3, delivery: 'jnt', freightOverride: 4, deliveryOverride: 0 },
-    sheet: { delivery: 0, total: 31.3, hostPrice: 73.88, affPrice: 128, hostBreakEven: 43.88, affBreakEven: 56.88,
-      hostNetAtHostPrice: 22.39, affNetAtHostPrice: 9.83, affNetAtAffPrice: 39.96, hostNetAtAffPrice: 61.72 },
+    sheet: { delivery: 0, total: 31.3, hostPrice: 83.88, affPrice: 158, hostBreakEven: 43.88, affBreakEven: 56.88,
+      hostNetAtHostPrice: 29.65, affNetAtHostPrice: 15.39, affNetAtAffPrice: 56.66, hostNetAtAffPrice: 83.52 },
   },
 ]
 
@@ -153,8 +153,9 @@ describe('price endings', () => {
 })
 
 describe('verdict', () => {
-  it('calls 30% or more OK, a thin profit thin, and the rest a loss', () => {
-    expect(verdict(25.88, 7.94)).toBe('ok')
+  it('calls 35% or more OK, a thin profit thin, and the rest a loss', () => {
+    expect(verdict(28.88, 10.12)).toBe('ok')
+    expect(verdict(25.88, 7.94)).toBe('thin') // 30.7%: was OK at 30%, thin at 35%
     expect(verdict(25.88, 3.54)).toBe('thin')
     expect(verdict(10, 0)).toBe('loss')
     expect(verdict(10, -1)).toBe('loss')

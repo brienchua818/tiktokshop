@@ -118,7 +118,7 @@ export default function Profit() {
     }
   }, [costs?.total]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The slider's range: from a little under break-even to well past the affiliate's 30% price.
+  // The slider's range: from a little under break-even to well past the affiliate's 35% price.
   const range = useMemo(() => {
     if (!costs || !marks) return { lo: 1, hi: 100 }
     const lo = Math.max(0.5, (marks.hostEven ?? costs.total) * 0.65)
@@ -127,7 +127,7 @@ export default function Profit() {
     return { lo, hi }
   }, [costs?.total, marks]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A new product (anything but the quantity) starts at its 30% we-host price.
+  // A new product (anything but the quantity) starts at its 35% we-host price.
   const costKey = JSON.stringify({ ...f, qty: '' })
   const lastKey = useRef(costKey)
   useEffect(() => {
@@ -289,8 +289,8 @@ export default function Profit() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
                   <Key className="bg-zone-loss">Loss</Key>
-                  <Key className="bg-zone-thin">Under 30%</Key>
-                  <Key className="bg-zone-good">30% or more</Key>
+                  <Key className="bg-zone-thin">Under 35%</Key>
+                  <Key className="bg-zone-good">35% or more</Key>
                 </div>
                 <Switch
                   on={endings}
@@ -304,14 +304,14 @@ export default function Profit() {
               </div>
 
               {/* Brien, 2 Dec 2026: two rows, two columns. Row 1 we host, row 2 affiliate;
-                  left break-even, right the 30% price. A missing price keeps its cell. */}
+                  left break-even, right the 35% price. A missing price keeps its cell. */}
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [
                     ['Host · break-even', marks.hostEven, 'text-bad border-bad-line'],
-                    ['Host · 30% net', marks.host, 'text-host border-host'],
+                    ['Host · 35% net', marks.host, 'text-host border-host'],
                     ['Affiliate · break-even', marks.affEven, 'text-bad border-bad-line'],
-                    ['Affiliate · 30% net', marks.aff, 'text-aff border-aff'],
+                    ['Affiliate · 35% net', marks.aff, 'text-aff border-aff'],
                   ] as const
                 ).map(([label, v, tone]) => (
                   <button
@@ -576,7 +576,7 @@ function Key({ className, children }: { className: string; children: React.React
   )
 }
 
-/** One seller's lane: red to break-even, amber to the 30% price, green beyond; the profit at the price rides on it. */
+/** One seller's lane: red to break-even, amber to the 35% price, green beyond; the profit at the price rides on it. */
 function Lane({
   label,
   even,
@@ -616,7 +616,7 @@ function Lane({
 
 const VERDICT: Record<Verdict, [string, string]> = {
   ok: ['OK to sell', 'bg-ok-tint text-ok'],
-  thin: ['Under 30%', 'bg-warn-tint text-warn'],
+  thin: ['Under 35%', 'bg-warn-tint text-warn'],
   loss: ['Loss', 'bg-bad-tint text-bad'],
 }
 
@@ -640,7 +640,7 @@ function Result({
   const net = netProfit(price, cost, affiliate)
   const v = verdict(price, net)
   const [word, chip] = VERDICT[v]
-  const vs = target == null ? '' : Math.abs(price - target) < 0.005 ? 'at the 30% price' : `${price > target ? '+' : ''}${Math.round((price / target - 1) * 100)}% vs 30% price`
+  const vs = target == null ? '' : Math.abs(price - target) < 0.005 ? 'at the 35% price' : `${price > target ? '+' : ''}${Math.round((price / target - 1) * 100)}% vs 35% price`
   return (
     <section className={`min-w-0 rounded-xl border bg-raised p-3 ${tone === 'host' ? 'border-host' : 'border-aff'}`} aria-label={title}>
       <p className={`text-[11px] font-bold tracking-wider uppercase truncate ${tone === 'host' ? 'text-host' : 'text-aff'}`}>{title}</p>
@@ -652,7 +652,7 @@ function Result({
       </div>
       <div className="mt-2 border-t border-hair pt-2 text-xs text-muted space-y-0.5">
         <p className="flex justify-between gap-2"><span className="truncate">Lot of {qty.toLocaleString('en-SG')}</span><span className={`tabular-nums ${net < 0 ? 'text-bad' : 'text-fg'}`}>{money(net * qty, 0)}</span></p>
-        <p className="flex justify-between gap-2"><span className="truncate">30% price</span><span className="tabular-nums text-fg">{target == null ? 'not possible' : money(target)}</span></p>
+        <p className="flex justify-between gap-2"><span className="truncate">35% price</span><span className="tabular-nums text-fg">{target == null ? 'not possible' : money(target)}</span></p>
         {vs && <p className="truncate text-faint">{vs}</p>}
       </div>
     </section>

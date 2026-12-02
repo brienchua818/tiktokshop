@@ -747,6 +747,7 @@ function liveSalesOf_(items, refunds, skuRowsFor, listingId, everyListing) {
  * Read-only. Prints today's first order and changes nothing.
  */
 function inspectOrders() {
+  requireOwnerRun_('inspectOrders');
   var shops = SHOPS.filter(function (s) { return Boolean(prop_(s.id + '_ACCESS_TOKEN')); });
   if (!shops.length) {
     Logger.log('No shop is authorised yet.');
@@ -1459,6 +1460,7 @@ var SYNC_STATE_MAX_CHARS = 8000;
  * so running it twice does not sync twice as often.
  */
 function installOrderSync() {
+  requireOwnerRun_('installOrderSync');
   // Checked here rather than discovered at the trigger API, which reports it
   // as an exception in the editor with no clue which value is acceptable.
   if (SYNC_ALLOWED_MINUTES.indexOf(SYNC_EVERY_MINUTES) < 0) {
@@ -1481,6 +1483,7 @@ function installOrderSync() {
 
 /** Take the timer off again. */
 function removeOrderSync() {
+  requireOwnerRun_('removeOrderSync');
   var removed = 0;
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === SYNC_TRIGGER_FN) {
@@ -1967,7 +1970,13 @@ function syncChangedOrders_(shopId, snapshot, nowEpoch, deadlineMs) {
  * often enough, and a sync that silently stopped weeks ago is the worst
  * version of this feature.
  */
-function syncRecentOrders() {
+function syncRecentOrders(e) {
+  // The timer, or Brien from the editor; never google.script.run from a page
+  // the anonymous web app serves (Auth.gs, isOwnerRun_).
+  if (!isTriggerRun_(e, SYNC_TRIGGER_FN) && !isOwnerRun_()) {
+    console.warn('[TS-AUTH-01] syncRecentOrders refused: not the trigger and not the owner');
+    return { status: 'refused' };
+  }
   /**
    * One run at a time.
    *

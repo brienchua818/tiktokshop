@@ -17,6 +17,7 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 - **API** — Routing, roles and request handling (Api.gs)
 - **AUTH** — Google sign-in and the user allowlist (Auth.gs)
 - **CFG** — Configuration and Script Properties (Config.gs)
+- **DEP** — Self-deploy from GitHub main through the Apps Script API (AutoDeploy.gs)
 - **EXP** — Exports to Drive, photos in the purchase order (Export.gs)
 - **LCK** — The script lock that serialises writes (Lock.gs)
 - **ORD** — Order sync and summaries (Orders.gs)
@@ -52,12 +53,42 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:624 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:631 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:648 | No such user: |
+| `TS-API-01` | Api.gs:629 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:636 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:653 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:627 | No email given, so there is nobody to change. |
+| `TS-API-05` | Api.gs:632 | No email given, so there is nobody to change. |
 | `TS-API-06` | Api.gs:173 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
+| `TS-DEP-01` | AutoDeploy.gs:546 | Could not read DEPLOY.json from GitHub: |
+| `TS-DEP-02` | AutoDeploy.gs:553 | DEPLOY.json is not valid JSON: |
+| `TS-DEP-03` | AutoDeploy.gs:567 | Could not read TikShopBackend.gs from GitHub: |
+| `TS-DEP-04` | AutoDeploy.gs:627 | The bundle is not stamped with build (it says ) ; refusing to deploy it. |
+| `TS-DEP-05` | AutoDeploy.gs:698 | Could not read this project \'s version through the Apps Script API: |
+| `TS-DEP-06` | AutoDeploy.gs:688 | script files carry No script file carries the BACKEND_BUILD stamp, so which one to replace is not clear. Keep the backend in exactly one file. |
+| `TS-DEP-07` | AutoDeploy.gs:914 | Could not save the new code: |
+| `TS-DEP-08` | AutoDeploy.gs:719 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-DEP-09` | AutoDeploy.gs:762 | Could not list deployments: |
+| `TS-DEP-10` | AutoDeploy.gs:738 | Could not move the web app to version : |
+| `TS-DEP-11` | AutoDeploy.gs:789 | web-app deployments exist and the one recorded at install is not among them. Run installAutoDeploy again (AUTO-DEPLOY.md). This project has no versioned web-app deployment to update. |
+| `TS-DEP-12` | AutoDeploy.gs:978 | The Apps Script API is not enabled in this script\'s Google Cloud project. Open the link in this message in a browser signed in as you, click Enable, wait a minute and run installAutoDeploy again. |
+| `TS-DEP-13` | AutoDeploy.gs:557 | DEPLOY.json lacks build, sha256 or lines. |
+| `TS-DEP-14` | AutoDeploy.gs:632 | The bundle lacks , ; deploying it would break the backend or remove the updater. Refusing. |
+| `TS-DEP-15` | AutoDeploy.gs:986 | Could not read this project through the Apps Script API: |
+| `TS-DEP-16` | AutoDeploy.gs:982 | The Apps Script API is turned off for your account. Turn on "Google Apps Script API" at https://script.google.com/home/usersettings , wait a minute, then run installAutoDeploy again. ( ) |
+| `TS-DEP-17` | AutoDeploy.gs:446 | Auto-deploy: for 30 minutes DEPLOY.json on main (build ) has named a bundle main does not hold. TikShopBackend.gs and DEPLOY.json must be committed together, from one build-single-file.py run. Nothing is deployed until t… |
+| `TS-DEP-18` | AutoDeploy.gs:640 | The bundle does not compile ( |
+| `TS-DEP-19` | AutoDeploy.gs:590 | Could not confirm github.com/brienchua818/tiktokshop is still this backend\'s repository: (a redirect: the account or repository was renamed. Auto-deploy does not follow it; see AUTO-DEPLOY.md) |
+| `TS-DEP-20` | AutoDeploy.gs:600 | github.com/brienchua818/tiktokshop is repository , not , the one this backend is built from. The name now belongs to another repository; refusing to deploy from it. |
+| `TS-DEP-21` | AutoDeploy.gs:810 | No versioned web-app deployment of this project has the URL . Copy it from Deploy → Manage deployments (it ends in /exec) and run again. |
+| `TS-DEP-22` | AutoDeploy.gs:823 | web-app deployments exist and the editor cannot tell which one the app uses. Either archive the stale ones (Deploy → Manage deployments → Archive) and run installAutoDeploy again, or name the live one: add a file with fu… |
+| `TS-DEP-23` | AutoDeploy.gs:899 | — and the previous code could not be put back ( ), so the editor holds build while the web app runs the previous version. The next run converges them. |
+| `TS-DEP-24` | AutoDeploy.gs:820 | This project has no versioned web-app deployment yet. Deploy it once by hand (Deploy → New deployment → Web app), then run installAutoDeploy. |
+| `TS-DEP-25` | AutoDeploy.gs:665 | The Apps Script API did not answer ( ): |
+| `TS-DEP-26` | AutoDeploy.gs:874 |  |
+| `TS-DEP-27` | AutoDeploy.gs:709 | Could not tell which version web-app deployment runs: it names none |
+| `TS-DEP-28` | AutoDeploy.gs:366 | Version , which the web app runs, has no script file " " and none carrying the BACKEND_BUILD stamp, so HEAD cannot be matched to it. |
+| `TS-DEP-29` | AutoDeploy.gs:406 | Could not put the code the web app runs (build unstamped , version ) back in the editor: |
 | `TS-EXP-01` | Export.gs:760 | Unknown listing: |
 | `TS-EXP-02` | Export.gs:1135 | Unknown shop: |
 | `TS-EXP-04` | Export.gs:1170 | No orders in that window for those listings. |
@@ -84,43 +115,43 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-ORD-04` | Orders.gs:130 | Unknown shop: |
 | `TS-ORD-05` | Orders.gs:134 | The end of the range is before its start. |
 | `TS-ORD-06` | Orders.gs:150 | TikTok returned order(s) outside the requested window (for example ). The date filter is not being applied, so nothing was saved. Tell Brien. |
-| `TS-ORD-07` | Orders.gs:868 | seller_sku lookup: could not read listing : [ ] |
-| `TS-ORD-08` | Orders.gs:2258 | order line(s) have no identifier from any source ( ) |
-| `TS-ORD-20` | Orders.gs:1220 | Sales cache unavailable: |
-| `TS-ORD-21` | Orders.gs:1228 | Could not cache sales for : |
+| `TS-ORD-07` | Orders.gs:869 | seller_sku lookup: could not read listing : [ ] |
+| `TS-ORD-08` | Orders.gs:2267 | order line(s) have no identifier from any source ( ) |
+| `TS-ORD-20` | Orders.gs:1221 | Sales cache unavailable: |
+| `TS-ORD-21` | Orders.gs:1229 | Could not cache sales for : |
 | `TS-ORD-22` | Product.gs:1003 | Could not read sales for : |
-| `TS-ORD-23` | Orders.gs:2015 | Background sync could not read its activity marks: |
-| `TS-ORD-24` | Orders.gs:2176 | Background sync failed for : |
-| `TS-ORD-25` | Orders.gs:2069 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
-| `TS-ORD-26` | Orders.gs:977 | Order line statuses this app does not recognise on : , . They are NOT counted as sold. Add them to LINE_STATUS_MEANING once their meaning is confirmed. |
-| `TS-ORD-27` | Orders.gs:939 | order line(s) on carry no creation time, so they are counted in every window rather than none. |
-| `TS-ORD-28` | Orders.gs:2345 | Could not read returns: |
-| `TS-ORD-29` | Orders.gs:2425 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
-| `TS-ORD-30` | Orders.gs:2171 |  |
-| `TS-ORD-31` | Orders.gs:1465 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
-| `TS-ORD-32` | Orders.gs:2512 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
+| `TS-ORD-23` | Orders.gs:2024 | Background sync could not read its activity marks: |
+| `TS-ORD-24` | Orders.gs:2185 | Background sync failed for : |
+| `TS-ORD-25` | Orders.gs:2078 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
+| `TS-ORD-26` | Orders.gs:978 | Order line statuses this app does not recognise on : , . They are NOT counted as sold. Add them to LINE_STATUS_MEANING once their meaning is confirmed. |
+| `TS-ORD-27` | Orders.gs:940 | order line(s) on carry no creation time, so they are counted in every window rather than none. |
+| `TS-ORD-28` | Orders.gs:2354 | Could not read returns: |
+| `TS-ORD-29` | Orders.gs:2434 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
+| `TS-ORD-30` | Orders.gs:2180 |  |
+| `TS-ORD-31` | Orders.gs:1467 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
+| `TS-ORD-32` | Orders.gs:2521 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
 | `TS-ORD-33` | Orders.gs:333 | Order line statuses this app does not recognise in this window: , . They are NOT counted as sold, so the orders screen and the export short by their units rather than overpaying. Add them to LINE_STATUS_MEANING once thei… |
-| `TS-ORD-34` | Orders.gs:1950 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
-| `TS-ORD-35` | Orders.gs:1911 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
-| `TS-ORD-36` | Orders.gs:1867 | : order(s) left out of the sync memo, which is capped at characters. They may be written once more. |
-| `TS-ORD-37` | Orders.gs:1881 | : the order scan\'s page token is characters, too long to save; the next run starts the scan again. |
-| `TS-ORD-38` | Orders.gs:2144 | : return(s) left out of the returns memo, which is capped at characters. They may be written once more. |
+| `TS-ORD-34` | Orders.gs:1953 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
+| `TS-ORD-35` | Orders.gs:1914 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
+| `TS-ORD-36` | Orders.gs:1870 | : order(s) left out of the sync memo, which is capped at characters. They may be written once more. |
+| `TS-ORD-37` | Orders.gs:1884 | : the order scan\'s page token is characters, too long to save; the next run starts the scan again. |
+| `TS-ORD-38` | Orders.gs:2153 | : return(s) left out of the returns memo, which is capped at characters. They may be written once more. |
 | `TS-ORD-39` | Orders.gs:572 | Live sales: unknown shop " ". |
 | `TS-ORD-40` | Orders.gs:595 | Live sales cache unavailable: |
 | `TS-ORD-41` | Orders.gs:617 | Could not cache live sales for : |
-| `TS-PRC-01` | Product.gs:3222 | A price change needs a listing and a variation. |
-| `TS-PRC-02` | Product.gs:3225 |  |
-| `TS-PRC-03` | Product.gs:3237 | Unknown listing: |
-| `TS-PRC-04` | Product.gs:3243 | Could not read the listing before changing the price, so nothing was sent. |
-| `TS-PRC-05` | Product.gs:3249 | TikTok changes prices only on a live listing, and this one is not live not live yet . Nothing was sent. |
-| `TS-PRC-06` | Product.gs:3256 | is not live on TikTok, so it has no price to change yet. A variation still in review gets its price when it goes live. Nothing was sent. |
-| `TS-PRC-07` | Product.gs:3283 | The price of is now , not the shown — it was changed on another phone or in Seller Center. Nothing was changed; check it and set it again. |
-| `TS-PRC-08` | Product.gs:3293 | The price of is locked by a promotion running in Seller Center, so it was not changed. End or edit the promotion there first. TikTok said: |
-| `TS-PRC-09` | Product.gs:3297 | TikTok refused the price change for : |
-| `TS-PRC-10` | Product.gs:3305 | TikTok accepted the price change for but the listing could not be read back, so it is not confirmed. Nothing further was sent. Check the price before trying again. |
-| `TS-PRC-11` | Product.gs:3327 | TikTok accepted the price change for but its live listing shows no price rather than . Nothing further was sent. Check Seller Center before trying again. |
-| `TS-PRC-12` | Product.gs:3336 | : is live, but the copy under review still shows . Pushes take the live price (pricedFromLive_). |
-| `TS-PRC-13` | Product.gs:3348 | : is on TikTok, but our row could not be updated: |
+| `TS-PRC-01` | Product.gs:3223 | A price change needs a listing and a variation. |
+| `TS-PRC-02` | Product.gs:3226 |  |
+| `TS-PRC-03` | Product.gs:3238 | Unknown listing: |
+| `TS-PRC-04` | Product.gs:3244 | Could not read the listing before changing the price, so nothing was sent. |
+| `TS-PRC-05` | Product.gs:3250 | TikTok changes prices only on a live listing, and this one is not live not live yet . Nothing was sent. |
+| `TS-PRC-06` | Product.gs:3257 | is not live on TikTok, so it has no price to change yet. A variation still in review gets its price when it goes live. Nothing was sent. |
+| `TS-PRC-07` | Product.gs:3284 | The price of is now , not the shown — it was changed on another phone or in Seller Center. Nothing was changed; check it and set it again. |
+| `TS-PRC-08` | Product.gs:3294 | The price of is locked by a promotion running in Seller Center, so it was not changed. End or edit the promotion there first. TikTok said: |
+| `TS-PRC-09` | Product.gs:3298 | TikTok refused the price change for : |
+| `TS-PRC-10` | Product.gs:3306 | TikTok accepted the price change for but the listing could not be read back, so it is not confirmed. Nothing further was sent. Check the price before trying again. |
+| `TS-PRC-11` | Product.gs:3328 | TikTok accepted the price change for but its live listing shows no price rather than . Nothing further was sent. Check Seller Center before trying again. |
+| `TS-PRC-12` | Product.gs:3337 | : is live, but the copy under review still shows . Pushes take the live price (pricedFromLive_). |
+| `TS-PRC-13` | Product.gs:3349 | : is on TikTok, but our row could not be updated: |
 | `TS-PRD-01` | Product.gs:70 | Image upload failed: |
 | `TS-PRD-02` | Product.gs:352 | Could not read the listing: |
 | `TS-PRD-03` | Product.gs:902 | Unknown listing: |
@@ -154,48 +185,48 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-31` | Product.gs:1226 | : TikTok shows variation(s), the app draws |
 | `TS-PRD-32` | Product.gs:1834 | Identifier is already on this listing, on a different variation. Two phones have reached the same number. Nothing was sent — refresh to pick up the next free identifier and list it again under that. |
 | `TS-PRD-33` | Product.gs:867 | No live version for (nothing buyable yet): |
-| `TS-PRD-34` | Product.gs:3460 | is not a removed variation on this listing. |
-| `TS-PRD-35` | Product.gs:3464 | Unknown shop on : |
-| `TS-PRD-36` | Product.gs:3472 | has no photo on record, and TikTok requires one on every variation. List it again from the app instead. |
-| `TS-PRD-37` | Product.gs:3495 | TikTok refused the restore. |
+| `TS-PRD-34` | Product.gs:3461 | is not a removed variation on this listing. |
+| `TS-PRD-35` | Product.gs:3465 | Unknown shop on : |
+| `TS-PRD-36` | Product.gs:3473 | has no photo on record, and TikTok requires one on every variation. List it again from the app instead. |
+| `TS-PRD-37` | Product.gs:3496 | TikTok refused the restore. |
 | `TS-PRD-38` | Product.gs:455 | On , existing variation(s) had no photo and TikTok refuses an edit without one on every variant: , . They were given the listing\u2019s own main image so this push could go through. Set a proper photo in Seller Center if… |
 | `TS-PRD-39` | Product.gs:938 | Could not update the name of listing : |
 | `TS-PRD-40` | Product.gs:197 | : cost " " not recorded: The variation was listed; add the cost on the SKUs tab. |
 | `TS-PRD-41` | Product.gs:2062 | is already on this listing as " " , added by . This one was NOT listed. Delete it here and add it again: it will get a new number. Relabel the box. |
 | `TS-PRD-42` | Product.gs:1481 | Listing was made in Seller Center with more than one sales attribute, and . This app cannot it without risking dropping or merging existing variations, so nothing was sent to TikTok. Add this variation to a listing made … |
 | `TS-PRD-43` | Product.gs:1556 | Refusing to edit: variations and the new one would have the same attribute values, and TikTok would merge or refuse them. Nothing was sent to TikTok. |
-| `TS-SEQ-01` | Product.gs:3385 | An identifier has to be reserved against a listing. |
-| `TS-SHT-01` | Sheet.gs:480 | Unknown shop: |
-| `TS-SHT-04` | Sheet.gs:838 | SKU cache unavailable for : |
-| `TS-SHT-05` | Sheet.gs:856 | Could not cache SKUs for : |
-| `TS-SHT-06` | Sheet.gs:950 | No column called on |
-| `TS-SHT-07` | Sheet.gs:630 | Unknown shop: |
-| `TS-SHT-08` | Sheet.gs:653 | : could not read listing names from TikTok: |
-| `TS-SHT-12` | Sheet.gs:526 | Which listing? No listing id was sent. |
-| `TS-SHT-13` | Sheet.gs:533 | Listing is not on the app\'s list. |
-| `TS-STK-01` | Product.gs:2999 | Could not read the listing before changing stock, so nothing was sent. |
+| `TS-SEQ-01` | Product.gs:3386 | An identifier has to be reserved against a listing. |
+| `TS-SHT-01` | Sheet.gs:481 | Unknown shop: |
+| `TS-SHT-04` | Sheet.gs:839 | SKU cache unavailable for : |
+| `TS-SHT-05` | Sheet.gs:857 | Could not cache SKUs for : |
+| `TS-SHT-06` | Sheet.gs:951 | No column called on |
+| `TS-SHT-07` | Sheet.gs:631 | Unknown shop: |
+| `TS-SHT-08` | Sheet.gs:654 | : could not read listing names from TikTok: |
+| `TS-SHT-12` | Sheet.gs:527 | Which listing? No listing id was sent. |
+| `TS-SHT-13` | Sheet.gs:534 | Listing is not on the app\'s list. |
+| `TS-STK-01` | Product.gs:3000 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:2711 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:2717 | That variation has no warehouse on TikTok, so its stock cannot be changed. |
 | `TS-STK-04` | Product.gs:2733 | Stock has to be a whole number between 1 and 99,999, and is not. TikTok cannot set a variation to zero from here — remove the variation instead. |
-| `TS-STK-05` | Product.gs:2879 | TikTok refused the stock change: |
-| `TS-STK-06` | Product.gs:2910 | The variation is no longer returned by TikTok after the write, so its stock cannot be confirmed. Nothing further was sent. |
-| `TS-STK-07` | Product.gs:3061 | TikTok accepted the change for but is now reporting rather than . Nothing further was sent. Check Seller Center before trying again. |
-| `TS-STK-08` | Product.gs:2889 | TikTok reported success but refused this SKU: no reason given ( ) |
-| `TS-STK-09` | Product.gs:2860 | This variation stocks in warehouses, so there is no single total to set. Change it in Seller Center, per warehouse. |
-| `TS-STK-10` | Product.gs:2952 | A stock change needs a listing and a variation. |
-| `TS-STK-11` | Product.gs:2991 | Unknown listing: |
-| `TS-STK-12` | Product.gs:3017 | Stock is now , not the shown (sales since) (changed on another phone or in Seller Center) . Nothing was changed — check and set again. |
-| `TS-STK-13` | Product.gs:2974 | This stock change already reached TikTok once and its result was never confirmed, so it was not sent again. Refresh the listing to see what TikTok holds, then change it from there. |
-| `TS-STK-14` | Product.gs:3044 | Only left of on TikTok now, so taking off would leave . Nothing was changed. TikTok cannot set a variation to zero from here — remove the variation instead. |
-| `TS-STK-15` | Product.gs:3154 | Could not check stock request for a repeat: |
-| `TS-STK-16` | Product.gs:3163 | Could not remember stock request : |
-| `TS-STK-17` | Product.gs:3080 | : is on TikTok, but our row could not be updated: |
-| `TS-STK-18` | Product.gs:2903 | TikTok accepted the stock change but it could not be read back, so it may already be on TikTok. Nothing further was sent. |
-| `TS-STK-19` | Product.gs:2875 | TikTok gave no clear answer to the stock change ( ), so it may already be on TikTok. Nothing further was sent. |
+| `TS-STK-05` | Product.gs:2880 | TikTok refused the stock change: |
+| `TS-STK-06` | Product.gs:2911 | The variation is no longer returned by TikTok after the write, so its stock cannot be confirmed. Nothing further was sent. |
+| `TS-STK-07` | Product.gs:3062 | TikTok accepted the change for but is now reporting rather than . Nothing further was sent. Check Seller Center before trying again. |
+| `TS-STK-08` | Product.gs:2890 | TikTok reported success but refused this SKU: no reason given ( ) |
+| `TS-STK-09` | Product.gs:2861 | This variation stocks in warehouses, so there is no single total to set. Change it in Seller Center, per warehouse. |
+| `TS-STK-10` | Product.gs:2953 | A stock change needs a listing and a variation. |
+| `TS-STK-11` | Product.gs:2992 | Unknown listing: |
+| `TS-STK-12` | Product.gs:3018 | Stock is now , not the shown (sales since) (changed on another phone or in Seller Center) . Nothing was changed — check and set again. |
+| `TS-STK-13` | Product.gs:2975 | This stock change already reached TikTok once and its result was never confirmed, so it was not sent again. Refresh the listing to see what TikTok holds, then change it from there. |
+| `TS-STK-14` | Product.gs:3045 | Only left of on TikTok now, so taking off would leave . Nothing was changed. TikTok cannot set a variation to zero from here — remove the variation instead. |
+| `TS-STK-15` | Product.gs:3155 | Could not check stock request for a repeat: |
+| `TS-STK-16` | Product.gs:3164 | Could not remember stock request : |
+| `TS-STK-17` | Product.gs:3081 | : is on TikTok, but our row could not be updated: |
+| `TS-STK-18` | Product.gs:2904 | TikTok accepted the stock change but it could not be read back, so it may already be on TikTok. Nothing further was sent. |
+| `TS-STK-19` | Product.gs:2876 | TikTok gave no clear answer to the stock change ( ), so it may already be on TikTok. Nothing further was sent. |
 | `TS-TT-01` | TikTok.gs:20 | No app credentials for . Add _APP_KEY and _APP_SECRET in Script Properties. |
-| `TS-TT-02` | TikTok.gs:67 | Set _SERVICE_ID in Script Properties first.\n\n It comes from THIS project\'s app in TikTok Partner Center — next to the App Key and App Secret, or as the number after "service_id=" in the authorisation link Partner Cent… |
-| `TS-TT-03` | TikTok.gs:195 | token exchange failed |
-| `TS-TT-04` | TikTok.gs:229 | is not authorised yet. |
-| `TS-TT-05` | TikTok.gs:234 | refresh failed: |
-| `TS-TT-06` | TikTok.gs:250 | is not connected to TikTok yet. |
-| `TS-TT-07` | TikTok.gs:423 | Could not read products from TikTok. |
+| `TS-TT-02` | TikTok.gs:72 | Set _SERVICE_ID in Script Properties first.\n\n It comes from THIS project\'s app in TikTok Partner Center — next to the App Key and App Secret, or as the number after "service_id=" in the authorisation link Partner Cent… |
+| `TS-TT-03` | TikTok.gs:201 | token exchange failed |
+| `TS-TT-04` | TikTok.gs:238 | is not authorised yet. |
+| `TS-TT-05` | TikTok.gs:243 | refresh failed: |
+| `TS-TT-06` | TikTok.gs:259 | is not connected to TikTok yet. |
+| `TS-TT-07` | TikTok.gs:432 | Could not read products from TikTok. |

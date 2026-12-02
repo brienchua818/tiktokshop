@@ -12,13 +12,29 @@ drifts from the sources the moment anything changes — and the divergence would
 only show up as behaviour that does not match the tests.
 
     python3 apps-script/build-single-file.py
+    python3 apps-script/build-single-file.py --check   # CI: writes nothing
+
+--check verifies the COMMITTED pair instead of building: DEPLOY.json's
+sha256, build and lines must describe TikShopBackend.gs byte for byte, the
+same check auto-deploy makes before it deploys anything. A pair committed
+apart fails here, in the pull request, instead of on main where auto-deploy
+would sit on it (TS-DEP-17). Whether the bundle loads and passes its own
+checkBundle_ is node apps-script/test/run.cjs's job.
 """
 import pathlib
 import datetime
+import hashlib
+import json
+import re
 import subprocess
+import sys
 
 HERE = pathlib.Path(__file__).parent
 OUT = HERE / 'TikShopBackend.gs'
+# What the self-deploy trigger reads first (AutoDeploy.gs): which build is on
+# main and the SHA-256 of the bundle's exact bytes, so a half-updated pair of
+# files can never be deployed.
+MANIFEST = HERE / 'DEPLOY.json'
 
 # Config first so the constants read before the code that uses them. Not
 # required — one global scope, and function declarations hoist — but a human
@@ -33,8 +49,52 @@ ORDER = [
     'Product.gs',
     'Orders.gs',
     'Export.gs',
+    'AutoDeploy.gs',
     'Api.gs',
 ]
+
+STAMP_RE = re.compile(r"^var BACKEND_BUILD = '([^'\n]*)';$", re.M)
+
+
+def check_pair():
+    """Problems with the committed TikShopBackend.gs / DEPLOY.json pair, [] when none."""
+    if not OUT.exists():
+        return [f'{OUT.name} is missing']
+    data = OUT.read_bytes()
+    text = data.decode('utf-8')
+    if not MANIFEST.exists():
+        # A bundle from before self-deploy has nothing to pair with. One that
+        # carries the updater must ship with its manifest, or it never deploys.
+        if re.search(r'^ \*\s+\d+\. AutoDeploy\.gs$', text, re.M):
+            return [f'{OUT.name} includes AutoDeploy.gs but {MANIFEST.name} is missing']
+        return []
+    try:
+        m = json.loads(MANIFEST.read_text())
+    except ValueError as e:
+        return [f'{MANIFEST.name} is not JSON: {e}']
+    problems = []
+    sha = hashlib.sha256(data).hexdigest()
+    if m.get('sha256') != sha:
+        problems.append(f"sha256 {m.get('sha256')} is not the bundle's {sha}")
+    stamp = STAMP_RE.search(text)
+    if not stamp or m.get('build') != stamp.group(1):
+        problems.append(f"build {m.get('build')!r} is not the bundle's {stamp and stamp.group(1)!r}")
+    lines = text.count('\n')
+    if m.get('lines') != lines:
+        problems.append(f"lines {m.get('lines')} is not the bundle's {lines}")
+    return problems
+
+
+if '--check' in sys.argv[1:]:
+    found = check_pair()
+    for line in found:
+        print(f'{MANIFEST.name} / {OUT.name}: {line}', file=sys.stderr)
+    if found:
+        raise SystemExit('the committed pair does not match: run python3 apps-script/build-single-file.py '
+                         'and commit both files together')
+    print(f'{OUT.name} and {MANIFEST.name} match' if MANIFEST.exists()
+          else f'{MANIFEST.name} not committed yet; {OUT.name} predates self-deploy, nothing to pair')
+    raise SystemExit(0)
 
 missing = [name for name in ORDER if not (HERE / name).exists()]
 if missing:
@@ -91,4 +151,12 @@ with OUT.open('a') as fh:
         f"var BACKEND_BUILD = '{BUILD}';\n"
     )
 lines = OUT.read_text().count('\n')
+# Hashed from the bytes on disk, after the stamp, exactly as GitHub will serve
+# them. Sorted keys and a fixed layout, so the same bundle always gives the
+# same manifest.
+MANIFEST.write_text(json.dumps({
+    'build': BUILD,
+    'sha256': hashlib.sha256(OUT.read_bytes()).hexdigest(),
+    'lines': lines,
+}, indent=2, sort_keys=True) + '\n')
 print(f'wrote {OUT.name} — {len(ORDER)} files, {lines} lines, {OUT.stat().st_size // 1024} KB, build {BUILD}')

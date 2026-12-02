@@ -22,9 +22,10 @@ of dated exports is unusable after a few months of daily streams.
    the warning below.
 2. Paste `TikShopBackend.gs` into the project's `Code.gs` — the single
    generated file
-   (`python3 apps-script/build-single-file.py`) that concatenates all ten
+   (`python3 apps-script/build-single-file.py`) that concatenates all eleven
    sources: `Config.gs`, `Errors.gs`, `Lock.gs`, `Sheet.gs`, `Auth.gs`,
-   `TikTok.gs`, `Product.gs`, `Orders.gs`, `Export.gs`, `Api.gs` — plus the
+   `TikTok.gs`, `Product.gs`, `Orders.gs`, `Export.gs`, `AutoDeploy.gs`,
+   `Api.gs` — plus the
    `appsscript.json` manifest. Check the line count against the one in the
    commit message: a truncated paste fails on an undefined function.
    Error codes are listed in `ERROR-CODES.md`; platform limits in `LIMITS.md`.
@@ -40,6 +41,11 @@ of dated exports is unusable after a few months of daily streams.
 8. Run `ttSelfTest()` to confirm all three answer.
 
 ## Updating it — keep the same deployment
+
+Once auto-deploy is installed (`AUTO-DEPLOY.md`), updates arrive by themselves
+within five minutes of `TikShopBackend.gs` and `DEPLOY.json` landing on `main`.
+The manual steps below are for a backend without it, or a build that needs a
+new permission in `appsscript.json`.
 
 Paste the new `TikShopBackend.gs` into `Code.gs`, save, then **Deploy → Manage
 deployments → ✏️ Edit → Version: New version → Deploy.**

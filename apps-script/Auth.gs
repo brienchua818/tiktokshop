@@ -28,6 +28,59 @@ function currentEmail_() {
 }
 
 /**
+ * Who may run the editor-only functions (security review, 2 Dec).
+ *
+ * The web app is ANYONE_ANONYMOUS and executes as Brien, and it serves
+ * HtmlService pages (the TikTok OAuth callback). From a page this deployment
+ * serves, google.script.run can call ANY top-level function whose name does
+ * not end in "_" — with Brien's authority. So every such function that is not
+ * doGet/doPost is either a trigger handler that checks
+ * isTriggerRun_(e, '<its own name>'), or starts with requireOwnerRun_().
+ *
+ * The owner, running from the editor, is both the active and the effective
+ * user. An anonymous web visitor has no active user; any other signed-in
+ * account is an active user that is not the effective one. Either is refused.
+ */
+function isOwnerRun_() {
+  try {
+    var active = String(Session.getActiveUser().getEmail() || '').toLowerCase();
+    var effective = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+    return !!active && active === effective;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** Throws unless the script owner is running this from the editor. */
+function requireOwnerRun_(fnName) {
+  if (!isOwnerRun_()) {
+    throw fail_('TS-AUTH-01', fnName + ' can only be run by the script owner, from the Apps Script editor.');
+  }
+}
+
+/**
+ * True only when Apps Script itself invoked `handlerName` from one of this
+ * project's own triggers.
+ *
+ * A triggerUid alone proves nothing: google.script.run passes whatever object
+ * the page hands it, so an anonymous visitor can call
+ * autoDeployTick({ triggerUid: 'x' }). The uid must be the getUniqueId() of a
+ * trigger that exists on this project AND points at this handler — a value a
+ * page cannot learn. Anything that goes wrong reading the triggers refuses.
+ */
+function isTriggerRun_(e, handlerName) {
+  var uid = e && typeof e === 'object' && e.triggerUid ? String(e.triggerUid) : '';
+  if (!uid || !handlerName) return false;
+  try {
+    return ScriptApp.getProjectTriggers().some(function (t) {
+      return t.getHandlerFunction() === handlerName && String(t.getUniqueId()) === uid;
+    });
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
  * Verify a Google ID token and return the identity it proves.
  *
  * The frontend signs the user in with Google and forwards the ID token. It is

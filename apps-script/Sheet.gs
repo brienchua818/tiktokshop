@@ -305,6 +305,7 @@ function widenGrid_(sh, cols) {
 
 /** Run once to lay the spreadsheet out. Safe to re-run. */
 function setupSheets() {
+  requireOwnerRun_('setupSheets');
   [TAB_LISTINGS, TAB_SKUS, TAB_ORDERS, TAB_ORDER_ITEMS, TAB_RETURNS, TAB_LOG, TAB_USERS]
     .forEach(function (n) { sheet_(n); });
   ensureOwner_();

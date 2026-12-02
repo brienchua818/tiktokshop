@@ -183,6 +183,7 @@ function shopById_(id) {
  * present — because the execution log is a place things get pasted from.
  */
 function checkSetup() {
+  requireOwnerRun_('checkSetup');
   var lines = [];
   var problems = 0;
 
@@ -423,6 +424,7 @@ function checkSetup() {
  *   warmShop('TM')   Table Matters
  */
 function warmShop(prefix) {
+  requireOwnerRun_('warmShop');
   var id = String(prefix || 'PM').toUpperCase();
   var shop = shopById_(id);
   var lines = ['WARM ' + id + (shop ? '  (' + shop.brand + ')' : '  — UNKNOWN SHOP ID'), ''];

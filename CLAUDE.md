@@ -248,6 +248,23 @@ bug and knew what the answer should be.
   of the build output in this repo and exists nowhere in his editor, so never
   tell him to open it.
 
+- **`apps-script/TikShopBackend.gs` and `apps-script/DEPLOY.json` are always
+  committed together, in the same commit, from the same
+  `build-single-file.py` run.** Once auto-deploy is installed
+  (`apps-script/AUTO-DEPLOY.md`), whatever pair is on `main` goes live within
+  five minutes; a commit with one and not the other names a bundle `main`
+  does not hold, so nothing deploys (TS-DEP-17 after 30 minutes). `run.cjs`
+  fails when DEPLOY.json's sha256/build/lines do not match the bundle, on disk
+  or in HEAD, and the `backend` GitHub Actions check
+  (`.github/workflows/backend.yml`: `build-single-file.py --check` + `run.cjs`)
+  blocks the merge. Never hand-edit either file.
+- **Every public (no trailing `_`) top-level function in `apps-script/` is
+  callable by anyone** through `google.script.run` (the web app is
+  ANYONE_ANONYMOUS and serves HtmlService pages). Only `doGet`/`doPost` may be
+  unguarded; a trigger handler checks `isTriggerRun_(e, '<its own name>')`
+  (the uid must be one of the project's triggers for that handler), anything else starts
+  with `requireOwnerRun_('<name>')`. `run.cjs` enforces it.
+
   ### Every paste instruction carries BOTH links. No exceptions.
 
   He cannot paste without somewhere to paste into, and asking him to go and

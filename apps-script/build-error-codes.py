@@ -20,6 +20,7 @@ AREAS = {
     'API': 'Routing, roles and request handling (Api.gs)',
     'AUTH': 'Google sign-in and the user allowlist (Auth.gs)',
     'CFG': 'Configuration and Script Properties (Config.gs)',
+    'DEP': 'Self-deploy from GitHub main through the Apps Script API (AutoDeploy.gs)',
     'EXP': 'Exports to Drive, photos in the purchase order (Export.gs)',
     'LCK': 'The script lock that serialises writes (Lock.gs)',
     'ORD': 'Order sync and summaries (Orders.gs)',

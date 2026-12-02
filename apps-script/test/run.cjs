@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -33,7 +33,7 @@ const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\
 // a test that needs more should stub more rather than reach for the real thing.
 const lockState = { held: false, refused: false, acquisitions: 0, waits: [] }
 const cacheState = { store: {} }
-const sandbox = `
+const stubs = `
   var SpreadsheetApp = { flush: function () {} };
   var PropertiesService = { getScriptProperties: function () {
     return {
@@ -91,6 +91,18 @@ const sandbox = `
     // Apps Script returns a byte array of SIGNED bytes, which is why ttSign_
     // masks with 0xff before hexing. Reproduced faithfully, or the test would
     // pass against a shape the real runtime never produces.
+    // Signed bytes, as Apps Script returns them; the self-deploy hashes the
+    // bundle's bytes with it and must match hashlib in build-single-file.py.
+    DigestAlgorithm: { SHA_256: 'SHA_256' },
+    Charset: { UTF_8: 'UTF_8' },
+    // The string form takes a charset, as the real one does; only UTF-8 here.
+    computeDigest: function (alg, bytes, charset) {
+      if (alg !== 'SHA_256') throw new Error('unexpected digest: ' + alg)
+      if (typeof bytes === 'string' && charset !== 'UTF_8') throw new Error('a string digest without UTF_8')
+      var buf = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : Buffer.from(bytes.map(function (b) { return b & 0xff }))
+      return Array.prototype.slice.call(NODE_CRYPTO.createHash('sha256').update(buf).digest())
+        .map(function (b) { return b > 127 ? b - 256 : b })
+    },
     computeHmacSha256Signature: function (value, key) {
       var mac = NODE_CRYPTO.createHmac('sha256', key).update(value, 'utf8').digest()
       return Array.prototype.slice.call(mac).map(function (b) {
@@ -99,7 +111,14 @@ const sandbox = `
     }
   };
   var DriveApp = {}, Session = {};
-  var ScriptApp = { getOAuthToken: function () { return 'oauth-token' } };
+  // The order sync's own trigger exists, so syncRecentOrders({ triggerUid:
+  // 'sync-trigger' }) is the trigger calling (isTriggerRun_ checks the uid).
+  var ScriptApp = {
+    getOAuthToken: function () { return 'oauth-token' },
+    getProjectTriggers: function () {
+      return [{ getHandlerFunction: function () { return 'syncRecentOrders' }, getUniqueId: function () { return 'sync-trigger' } }]
+    }
+  };
   // Just enough for route_ to answer: the JSON it would have sent.
   var ContentService = {
     MimeType: { JSON: 'json' },
@@ -143,7 +162,8 @@ const sandbox = `
       releaseLock: function () { LOCK_STATE.held = false }
     }
   } };
-${src}
+`
+const sandbox = stubs + src + `
   module.exports = {
     variantValueName_, buildAppendPayload_, buildPayload_, validateTitle_,
     validateVariantName_, continuationTitle_,
@@ -217,6 +237,20 @@ ${src}
     // is an assertion too.
     __setDriveApp: function (d) { DriveApp = d },
     __setUrlFetch: function (u) { UrlFetchApp = u },
+    __setScriptApp: function (s) { ScriptApp = s },
+    __getScriptApp: function () { return ScriptApp },
+    // Self-deploy (AutoDeploy.gs).
+    checkForDeploy_, autoDeployTick, installAutoDeploy, uninstallAutoDeploy, deployStatus_,
+    readDeployState_, sha256Hex_, checkBundle_, deploymentIdFromUrl_,
+    DEPLOY_MANIFEST_URL, BUNDLE_URL, DEPLOY_STATE_KEY, DEPLOY_TRIGGER_FN, DEPLOY_WARN_EVERY_MS,
+    __setBackendBuild: function (b) { BACKEND_BUILD = b },
+    DEPLOY_REPO_API_URL, DEPLOY_REPO_ID, DEPLOY_RETRY_WARN_AFTER_MS, DEPLOY_PAIR_WARN_AFTER_MS,
+    // Who may run the editor-only functions (security review, 2 Dec).
+    isOwnerRun_, requireOwnerRun_, isTriggerRun_,
+    __setSession: function (x) { Session = x },
+    __getSession: function () { return Session },
+    // Any top-level function by name, for the sweep over every public one.
+    __lookup: function (name) { return eval(name) },
     ttFetch_, appendAssets_, newListingAssets_, pushSku_, productVersions_, listingState_,
     saveListingNames_, refreshListingNames_, LISTING_NAME_REFRESH_MAX,
     // Guarded so the suite still LOADS against code that predates the split,
@@ -3338,7 +3372,7 @@ function describe_backgroundSync() {
     // five-minute guard could lapse under it and let a second run resume the
     // same saved page alongside it.
     install()
-    withClock(() => gs.syncRecentOrders())
+    withClock(() => gs.syncRecentOrders({ triggerUid: 'sync-trigger' }))
     eq(cacheState.ttl.sync_running, 360)
     eq(cacheState.store.sync_running, undefined, 'and it is released when the run ends')
   })
@@ -8128,6 +8162,1008 @@ check('a snapshot without an attributes list (older shape) builds as before', ()
   const p = gs.buildAppendPayload_({ productId: 'P', skus: [sku({ id: '1' })] }, addIn, [])
   eq(p.skus.map((s) => s.sales_attributes.length), [1, 1])
 })
+
+
+// --- Self-deploy (AutoDeploy.gs) ---------------------------------------------------
+//
+// A fake GitHub and a fake Apps Script API behind UrlFetchApp, and a fake
+// ScriptApp. Every call is recorded, so "which file was replaced" and "which
+// deployment moved to which version" are assertions.
+
+console.log('\nself-deploy')
+{
+  const NODE_CRYPTO = require('crypto')
+  const BUILD = 'abc1234 2026-12-02'
+  const OLD_BUILD = 'old 2026-11-30'
+  const HOUR = 60 * 60 * 1000
+  const hex = (buf) => NODE_CRYPTO.createHash('sha256').update(buf).digest('hex')
+  const bundleOf = (build, omit = []) => [
+    '/** bundle */',
+    'function doPost(e) {}',
+    'function checkForDeploy_() {}',
+    'function installAutoDeploy() {}',
+    'function autoDeployTick() {}',
+    "var note = 'café';",
+    "var BACKEND_BUILD = '" + build + "';",
+    '',
+  ].filter((l) => !omit.some((o) => l.indexOf(o) === 0)).join('\n')
+  const oldCode = "function doPost(e) {}\nvar BACKEND_BUILD = '" + OLD_BUILD + "';\n"
+  const baseFiles = () => [
+    { name: 'appsscript', type: 'JSON', source: '{"timeZone":"Asia/Singapore"}', createTime: 'x' },
+    { name: 'Code', type: 'SERVER_JS', source: oldCode, lastModifyUser: { email: 'b' } },
+    { name: 'Notes', type: 'SERVER_JS', source: '// prose about var BACKEND_BUILD is not a stamp\nfunction notes() {}' },
+    { name: 'Page', type: 'HTML', source: '<p>hi</p>' },
+  ]
+  const plain = (files) => files.map((f) => ({ name: f.name, type: f.type, source: f.source }))
+  const signed = (buf) => Array.from(buf).map((b) => (b > 127 ? b - 256 : b))
+  const execUrl = (id) => 'https://script.google.com/macros/s/' + id + '/exec'
+  const wa = (id, v) => ({ deploymentId: id, deploymentConfig: { versionNumber: v },
+    entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: execUrl(id) } }] })
+  const HEAD_DEP = { deploymentId: 'HEADID', deploymentConfig: { scriptId: 'SCRIPT1' },
+    entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/HEADID/dev' } }] }
+  const OWNER = 'owner@example.com'
+  const sessionOf = (active, effective) => ({
+    getActiveUser: () => ({ getEmail: () => active }),
+    getEffectiveUser: () => ({ getEmail: () => effective }),
+  })
+  const TRIGGER = { triggerUid: '4242' }
+  // A project trigger as ScriptApp returns it. The deploy trigger's uid is
+  // the one TRIGGER carries; any other gets one of its own.
+  const trigger = (fn, uid) => ({ getHandlerFunction: () => fn, getUniqueId: () => uid || (fn === 'autoDeployTick' ? '4242' : 'uid-' + fn) })
+
+  function world(o = {}) {
+    const text = o.bundle !== undefined ? o.bundle : bundleOf(BUILD)
+    const bytes = Buffer.from(text, 'utf8')
+    const manifest = { build: o.build || BUILD, sha256: o.manifestSha || hex(bytes), lines: text.split('\n').length - 1 }
+    const files0 = o.files || baseFiles()
+    // Versions as Google keeps them: an immutable copy of HEAD's files. The
+    // web app (DEP1, or whichever o.live names) runs version 6, the old paste.
+    const w = { calls: [], files: files0, triggers: (o.triggers || [trigger('autoDeployTick')]).slice(), created: [], deleted: [],
+      manifest, text, logRows: [], versions: 0, contentPuts: [], serviceCalls: 0,
+      versionFiles: Object.assign({ 1: plain(files0), 2: plain(files0), 6: plain(files0) }, o.versionFiles || {}), live: Object.assign({ DEP1: 6, A: 1, B: 2 }, o.live || {}) }
+    const reply = (status, body, raw) => ({
+      getResponseCode: () => status,
+      getContentText: () => (raw !== undefined ? raw.toString('utf8') : typeof body === 'string' ? body : JSON.stringify(body)),
+      getContent: () => signed(raw !== undefined ? raw : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))),
+    })
+    const pages = o.deploymentPages || [o.deployments || [HEAD_DEP, wa('DEP1', 6)]]
+    gs.__setUrlFetch({ fetch: (url, opt = {}) => {
+      const method = String(opt.method || 'get').toLowerCase()
+      const call = { url, method, opt, payload: opt.payload ? JSON.parse(opt.payload) : undefined, auth: opt.headers && opt.headers.Authorization }
+      w.calls.push(call)
+      const key = method + ' ' + url.replace('https://script.googleapis.com/v1/projects/SCRIPT1', '')
+      if (o.throwOn && o.throwOn.indexOf(url) >= 0) throw new Error('Address unavailable: ' + url)
+      // A fetch that throws, as UrlFetchApp does on a timeout or "Service
+      // invoked too many times". `after` lets the request land first.
+      const thrower = o.throwKey && o.throwKey(key, w)
+      if (thrower === 'before') throw new Error('Exception: Service invoked too many times for one day: urlfetch.')
+      if (o.fail && o.fail[key]) return reply(o.fail[key].status, o.fail[key].body || { error: { message: 'stub ' + key } })
+      if (url === gs.DEPLOY_MANIFEST_URL) return reply(200, manifest)
+      if (url === gs.BUNDLE_URL) return reply(200, null, bytes)
+      if (url === gs.DEPLOY_REPO_API_URL) return reply(200, o.repo || { id: gs.DEPLOY_REPO_ID, full_name: 'brienchua818/tiktokshop' })
+      if (key === 'get /content') return reply(200, { scriptId: 'SCRIPT1', files: w.files })
+      if (key.indexOf('get /content?versionNumber=') === 0) {
+        const v = Number(key.split('=')[1])
+        return w.versionFiles[v] ? reply(200, { scriptId: 'SCRIPT1', files: w.versionFiles[v] }) : reply(404, { error: { message: 'no version ' + v } })
+      }
+      if (key === 'put /content') {
+        w.contentPuts.push(call.payload.files)
+        const status = o.putContent ? o.putContent(w.contentPuts.length) : 200
+        if (status !== 200) return reply(status, { error: { message: 'stub put content' } })
+        // The project's HEAD is what triggers run: saving it changes the
+        // build the next tick executes.
+        w.files = call.payload.files
+        const stamp = w.files.map((f) => /^var BACKEND_BUILD = '([^'\n]*)';$/m.exec(f.source || '')).filter(Boolean)[0]
+        if (stamp) gs.__setBackendBuild(stamp[1])
+        if (thrower === 'after') throw new Error('Exception: Timeout: ' + url)
+        return reply(200, call.payload)
+      }
+      if (key === 'post /versions') {
+        w.versions++
+        w.versionFiles[6 + w.versions] = plain(w.files)
+        if (thrower === 'after') throw new Error('Exception: Timeout: ' + url)
+        return reply(200, { versionNumber: 6 + w.versions })
+      }
+      if (key.indexOf('get /deployments/') === 0) {
+        const id = decodeURIComponent(key.slice('get /deployments/'.length))
+        if (w.live[id] === undefined) return reply(404, { error: { message: 'no deployment ' + id } })
+        return reply(200, { deploymentId: id, deploymentConfig: { scriptId: 'SCRIPT1', versionNumber: w.live[id] } })
+      }
+      if (key.indexOf('get /deployments') === 0) {
+        const m = /pageToken=([^&]+)/.exec(url)
+        const i = m ? Number(decodeURIComponent(m[1]).replace('page', '')) : 0
+        return reply(200, Object.assign({ deployments: pages[i] }, i + 1 < pages.length ? { nextPageToken: 'page' + (i + 1) } : {}))
+      }
+      if (key.indexOf('put /deployments/') === 0) {
+        w.live[decodeURIComponent(key.slice('put /deployments/'.length))] = call.payload.deploymentConfig.versionNumber
+        if (thrower === 'after') throw new Error('Exception: Timeout: ' + url)
+        return reply(200, call.payload)
+      }
+      throw new Error('unexpected fetch ' + key)
+    } })
+    gs.__setScriptApp({
+      getOAuthToken: () => 'oauth-token',
+      getScriptId: () => 'SCRIPT1',
+      getService: () => { w.serviceCalls++; return { getUrl: () => o.serviceUrl !== undefined ? o.serviceUrl : execUrl('DEP1') } },
+      getProjectTriggers: () => w.triggers.slice(),
+      deleteTrigger: (t) => { w.deleted.push(t.getHandlerFunction()); w.triggers.splice(w.triggers.indexOf(t), 1) },
+      newTrigger: (fn) => ({ timeBased: () => ({ everyMinutes: (n) => ({ create: () => {
+        const t = trigger(fn); w.created.push({ fn, n }); w.triggers.push(t); return t } }) }) }),
+    })
+    gs.__setSession(o.session || sessionOf(OWNER, OWNER))
+    // HEAD starts as the old paste, unless a test says otherwise.
+    gs.__setBackendBuild(o.running !== undefined ? o.running : OLD_BUILD)
+    w.trigger = trigger
+    gs.__setSheetImpl(() => ({ appendRow: (r) => w.logRows.push(r) }))
+    lockState.refused = false
+    delete authState.props[gs.DEPLOY_STATE_KEY]
+    Object.keys(CACHE.store).forEach((k) => { if (k.indexOf('warn:') === 0) delete CACHE.store[k] })
+    w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
+    w.writes = () => w.api().filter((c) => c.method !== 'get')
+    w.github = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') < 0)
+    w.state = () => JSON.parse(authState.props[gs.DEPLOY_STATE_KEY] || '{}')
+    w.setState = (s) => { authState.props[gs.DEPLOY_STATE_KEY] = JSON.stringify(s) }
+    w.warns = () => w.logRows.filter((r) => r[2] === 'warn')
+    w.noWarnCache = () => Object.keys(CACHE.store).forEach((k) => { if (k.indexOf('warn:') === 0) delete CACHE.store[k] })
+    return w
+  }
+  const savedSheet = gs.__getSheetImpl()
+  const savedFetch = gs.__getUrlFetch()
+  const savedScriptApp = gs.__getScriptApp()
+  const savedSession = gs.__getSession()
+  const realNow = Date.now
+  const at = (t, fn) => { Date.now = () => t; try { return fn() } finally { Date.now = realNow } }
+  const T0 = 1_800_000_000_000
+
+  check('the repository is fixed in code: main of brienchua818/tiktokshop, pinned by its id', () => {
+    eq(gs.DEPLOY_MANIFEST_URL, 'https://raw.githubusercontent.com/brienchua818/tiktokshop/main/apps-script/DEPLOY.json')
+    eq(gs.BUNDLE_URL, 'https://raw.githubusercontent.com/brienchua818/tiktokshop/main/apps-script/TikShopBackend.gs')
+    eq(gs.DEPLOY_REPO_API_URL, 'https://api.github.com/repos/brienchua818/tiktokshop')
+    eq(gs.DEPLOY_REPO_ID, 1357132103)
+  })
+
+  check('sha256Hex_ matches node (and so hashlib in the build) on non-ASCII bytes', () => {
+    const buf = Buffer.from(bundleOf(BUILD), 'utf8')
+    eq(gs.sha256Hex_(signed(buf)), hex(buf))
+  })
+
+  check('no-op when the deployed sha256, the recorded build and the running build all match main', () => {
+    const w = world({ running: BUILD })
+    w.setState({ sha256: w.manifest.sha256, build: BUILD, version: 6, deploymentId: 'DEP1', liveCheckedAt: Date.now() - 5 * 60 * 1000 })
+    eq(gs.checkForDeploy_().status, 'current')
+    eq(w.calls.map((c) => c.url), [gs.DEPLOY_MANIFEST_URL], 'one fetch: no repository check, no API call')
+    eq(w.state().build, BUILD)
+  })
+
+  // ── finding 1: HEAD drift ──
+  check('drift: HEAD overwritten with older code (an editor tab saved) gets the live code back, sha alone is not enough', () => {
+    const w = world()
+    eq(gs.checkForDeploy_().status, 'deployed')
+    eq(w.live.DEP1, 7)
+    // An editor tab left open saves the old paste over HEAD.
+    w.files = plain(baseFiles())
+    gs.__setBackendBuild(OLD_BUILD)
+    const r = gs.checkForDeploy_()
+    eq([r.status, r.direction, r.build, r.version], ['converged', 'back', BUILD, 7])
+    eq(w.files[1].source, w.text, 'main put back over the stale HEAD, from version 7')
+    eq(w.files[0].source, baseFiles()[0].source, 'appsscript.json left as HEAD has it')
+    eq(w.versions, 1, 'putting it back spent no version')
+    eq(gs.checkForDeploy_().status, 'current', 'and once HEAD runs main it is current')
+  })
+
+  check('drift: a recorded build other than main\'s is redeployed too', () => {
+    const w = world({ running: BUILD })
+    w.setState({ sha256: w.manifest.sha256, build: 'something else' })
+    eq(gs.checkForDeploy_().status, 'deployed')
+  })
+
+  check('drift: an unstamped HEAD is never current', () => {
+    const w = world({ running: '' })
+    w.setState({ sha256: w.manifest.sha256, build: BUILD })
+    eq(gs.checkForDeploy_().status, 'deployed')
+  })
+
+  check('drift: the sha is cleared before redeploying, so a failed redeploy is not read as current', () => {
+    const w = world({ running: OLD_BUILD, fail: { 'post /versions': { status: 500 } } })
+    w.setState({ sha256: w.manifest.sha256, build: BUILD })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-08')
+    eq(w.state().sha256, '')
+  })
+
+  check('a bundle that does not hash to the manifest is skipped silently, nothing touched', () => {
+    const w = world({ manifestSha: 'f'.repeat(64) })
+    eq(gs.checkForDeploy_().status, 'mismatch')
+    eq(w.api().length, 0)
+    eq(w.warns().length, 0)
+    eq(w.state().busyUntil, 0, 'the claim is released so the next run retries')
+    eq(w.state().sha256, undefined)
+  })
+
+  // ── finding 3: the pair committed apart ──
+  check('pair: the same manifest unmatched for 30 minutes warns TS-DEP-17 once, not before', () => {
+    const w = world({ manifestSha: 'f'.repeat(64) })
+    at(T0, () => gs.checkForDeploy_())
+    w.noWarnCache()
+    at(T0 + 29 * 60 * 1000, () => gs.checkForDeploy_())
+    eq(w.warns().length, 0, 'main moving mid-fetch is not a fault')
+    w.noWarnCache()
+    at(T0 + 30 * 60 * 1000, () => gs.checkForDeploy_())
+    eq(w.warns().length, 1)
+    if (w.warns()[0][4].indexOf('[TS-DEP-17]') !== 0) throw new Error(w.warns()[0][4])
+    w.noWarnCache()
+    at(T0 + 3 * HOUR, () => gs.checkForDeploy_())
+    eq(w.warns().length, 1, 'once per manifest')
+  })
+
+  check('pair: a different manifest restarts the 30 minutes', () => {
+    const w = world({ manifestSha: 'f'.repeat(64) })
+    w.setState({ pairSha: 'e'.repeat(64), pairSince: T0 - 5 * HOUR, pairWarned: false })
+    at(T0, () => gs.checkForDeploy_())
+    eq(w.warns().length, 0)
+    eq([w.state().pairSha, w.state().pairSince], ['f'.repeat(64), T0])
+  })
+
+  check('a bundle without the updater is refused before any API call', () => {
+    for (const omit of ['function checkForDeploy_', 'function installAutoDeploy', 'function autoDeployTick']) {
+      const w = world({ bundle: bundleOf(BUILD, [omit]) })
+      const r = gs.checkForDeploy_()
+      eq([r.status, r.code], ['failed', 'TS-DEP-14'], omit)
+      eq(w.api().length, 0, omit)
+    }
+  })
+
+  check('a bundle without doPost is refused', () => {
+    const w = world({ bundle: bundleOf(BUILD, ['function doPost']) })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-14')
+    eq(w.api().length, 0)
+  })
+
+  check('a bundle stamped with another build than the manifest is refused', () => {
+    const w = world({ bundle: bundleOf('zzz9999 2026-12-01'), build: BUILD })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-04')
+    eq(w.api().length, 0)
+  })
+
+  // ── finding 7: a bundle that does not compile ──
+  check('a bundle with a syntax error is refused before any API call (TS-DEP-18)', () => {
+    const broken = bundleOf(BUILD).replace('function doPost(e) {}', 'function doPost(e) { if (')
+    const w = world({ bundle: broken })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-18')
+    eq(w.api().length, 0)
+    eq(w.contentPuts.length, 0)
+  })
+
+  check('a bundle redeclaring a const is refused too', () => {
+    const w = world({ bundle: bundleOf(BUILD) + 'const A = 1;\nconst A = 2;\n' })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-18')
+  })
+
+  check('deploys: exactly the stamped file replaced, every other file sent back unchanged', () => {
+    const w = world()
+    eq(gs.checkForDeploy_().status, 'deployed')
+    const put = w.api().filter((c) => c.method === 'put' && /\/content$/.test(c.url))
+    eq(put.length, 1)
+    const before = baseFiles()
+    const sent = put[0].payload.files
+    eq(sent.map((f) => [f.name, f.type]), before.map((f) => [f.name, f.type]))
+    eq(sent[1].source, w.text, 'Code replaced by the bundle')
+    eq([sent[0].source, sent[2].source, sent[3].source], [before[0].source, before[2].source, before[3].source])
+    eq(put[0].payload.scriptId, 'SCRIPT1')
+  })
+
+  // ── finding 2: never half-deployed ──
+  check('deploys: the deployment is resolved before anything changes, then version, then the move', () => {
+    const w = world()
+    w.setState({ deploymentId: 'DEP1', version: 6 })
+    gs.checkForDeploy_()
+    const api = w.api().map((c) => c.method + ' ' + c.url.replace('https://script.googleapis.com/v1/projects/', ''))
+    eq(api, ['get SCRIPT1/deployments?pageSize=50', 'get SCRIPT1/content', 'put SCRIPT1/content',
+      'post SCRIPT1/versions', 'put SCRIPT1/deployments/DEP1'])
+    eq(w.api()[3].payload, { description: BUILD })
+    eq(w.api()[4].payload, { deploymentConfig: { scriptId: 'SCRIPT1', versionNumber: 7, manifestFileName: 'appsscript', description: BUILD } })
+    if (!w.api().every((c) => c.auth === 'Bearer oauth-token')) throw new Error('an API call went without the token')
+    const s = w.state()
+    eq([s.sha256, s.build, s.version, s.deploymentId, s.pending], [w.manifest.sha256, BUILD, 7, 'DEP1', null])
+    const row = w.logRows.filter((r) => r[1] === 'auto-deploy')[0]
+    eq([row[1], row[2], row[5]], ['auto-deploy', 'deploy', 'ok'])
+    if (row[4].indexOf('build ' + BUILD + ' (' + w.manifest.lines + ' lines)') !== 0) throw new Error(row[4])
+    eq(gs.checkForDeploy_().status, 'current', 'and the next run is a no-op')
+  })
+
+  check('half-deploy: deployments cannot be listed, so nothing is changed at all', () => {
+    const w = world({ fail: { 'get /deployments?pageSize=50': { status: 500 } } })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-09')
+    eq(w.writes().length, 0)
+    eq(w.state().pending, undefined)
+  })
+
+  check('half-deploy: no version could be cut, so HEAD gets the original files back, no pending', () => {
+    const w = world({ fail: { 'post /versions': { status: 400 } } })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-08')
+    eq(w.contentPuts.length, 2)
+    eq(w.contentPuts[1], plain(baseFiles()), 'the files from the GET, exactly')
+    eq(w.files, plain(baseFiles()))
+    eq(w.state().pending, undefined, 'no version, so nothing pending')
+    eq(w.state().sha256, undefined)
+  })
+
+  check('half-deploy: the move failed, so HEAD is restored and the version is kept as pending', () => {
+    const w = world({ fail: { 'put /deployments/DEP1': { status: 500 } } })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-10')
+    eq(w.files, plain(baseFiles()), 'HEAD runs what the web app runs')
+    eq(w.state().pending, { sha256: w.manifest.sha256, version: 7 })
+  })
+
+  check('half-deploy: the put-back failing too is its own code, TS-DEP-23', () => {
+    const w = world({ fail: { 'post /versions': { status: 400 } }, putContent: (n) => (n === 2 ? 503 : 200) })
+    const r = gs.checkForDeploy_()
+    eq(r.code, 'TS-DEP-23')
+    if (!/TS-DEP-08|Could not create a version/.test(r.error)) throw new Error(r.error)
+  })
+
+  check('the /dev URL from ScriptApp is never used; the one versioned web app is', () => {
+    const w = world({ serviceUrl: 'https://script.google.com/macros/s/SCRIPT1/dev' })
+    gs.checkForDeploy_()
+    eq(w.api().filter((c) => c.method === 'put' && /deployments/.test(c.url)).map((c) => c.url.split('/').pop()), ['DEP1'])
+  })
+
+  // ── finding 6: which deployment ──
+  check('tick: the deployment recorded at install wins, even when ScriptApp points at another', () => {
+    const w = world({ serviceUrl: execUrl('A'), deployments: [wa('A', 1), wa('B', 2)] })
+    w.setState({ deploymentId: 'B' })
+    eq(gs.checkForDeploy_().status, 'deployed')
+    eq(w.api().filter((c) => c.method === 'put' && /deployments/.test(c.url)).map((c) => c.url.split('/').pop()), ['B'])
+    eq(w.serviceCalls, 0, 'getUrl is for install only')
+  })
+
+  check('tick: every page of deployments is read (nextPageToken)', () => {
+    const w = world({ deploymentPages: [[HEAD_DEP, wa('A', 1)], [wa('B', 2)]] })
+    w.setState({ deploymentId: 'B' })
+    eq(gs.checkForDeploy_().status, 'deployed')
+    eq(w.api().filter((c) => c.method === 'get' && /deployments\?/.test(c.url)).length, 2)
+    eq(w.api().filter((c) => c.method === 'put' && /deployments/.test(c.url)).map((c) => c.url.split('/').pop()), ['B'])
+  })
+
+  check('tick: two web-app deployments and the recorded one gone: refused before anything changes', () => {
+    const w = world({ serviceUrl: execUrl('A'), deployments: [wa('A', 1), wa('B', 2)] })
+    w.setState({ deploymentId: 'GONE' })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-11')
+    eq(w.writes().length, 0)
+  })
+
+  check('two files carrying the stamp: refused, nothing saved', () => {
+    const files = baseFiles().concat([{ name: 'Copy', type: 'SERVER_JS', source: oldCode }])
+    const w = world({ files })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-06')
+    eq(w.writes().length, 0)
+  })
+
+  check('a failing deploy warns once per bundle per hour, and reuses its version', () => {
+    const w = world({ fail: { 'put /deployments/DEP1': { status: 500 } } })
+    at(T0, () => eq(gs.checkForDeploy_().code, 'TS-DEP-10'))
+    w.noWarnCache()
+    at(T0 + 5 * 60 * 1000, () => eq(gs.checkForDeploy_().code, 'TS-DEP-10'))
+    w.noWarnCache()
+    at(T0 + 30 * 60 * 1000, () => gs.checkForDeploy_())
+    eq(w.warns().length, 1, 'one warning in the first hour')
+    w.noWarnCache()
+    at(T0 + 61 * 60 * 1000, () => gs.checkForDeploy_())
+    eq(w.warns().length, 2, 'and one more after it')
+    if (w.warns()[0][4].indexOf('[TS-DEP-10]') !== 0) throw new Error(w.warns()[0][4])
+    eq(w.versions, 1, 'four failed runs spent one version, not four')
+    eq(w.contentPuts.length, 8, 'each run saved main and then put the original back')
+    eq(w.files, plain(baseFiles()))
+    eq(w.state().lastError.indexOf('[TS-DEP-10]'), 0)
+    eq(w.state().sha256, undefined, 'not recorded as deployed')
+  })
+
+  check('a pending version is deployed together with saving main to HEAD', () => {
+    const w = world()
+    w.setState({ pending: { sha256: w.manifest.sha256, version: 9 } })
+    eq(gs.checkForDeploy_().version, 9)
+    eq(w.versions, 0)
+    eq(w.files[1].source, w.text)
+  })
+
+  check('a new bundle failing within the hour warns at once', () => {
+    const w = world({ fail: { 'get /content': { status: 403 } } })
+    w.setState({ failSha: 'b'.repeat(64), failAt: Date.now() })
+    gs.checkForDeploy_()
+    eq(w.warns().length, 1)
+  })
+
+  // ── finding 5: trust anchor ──
+  check('repo: every GitHub fetch refuses redirects', () => {
+    const w = world()
+    gs.checkForDeploy_()
+    eq(w.github().map((c) => c.url), [gs.DEPLOY_MANIFEST_URL, gs.DEPLOY_REPO_API_URL, gs.BUNDLE_URL])
+    eq(w.github().map((c) => c.opt.followRedirects), [false, false, false])
+  })
+
+  check('repo: the name now belongs to another repository id: refused, nothing fetched or changed', () => {
+    const w = world({ repo: { id: 999, full_name: 'brienchua818/tiktokshop' } })
+    const r = gs.checkForDeploy_()
+    eq([r.status, r.code], ['failed', 'TS-DEP-20'])
+    eq(w.github().map((c) => c.url), [gs.DEPLOY_MANIFEST_URL, gs.DEPLOY_REPO_API_URL])
+    eq(w.api().length, 0)
+    eq(w.warns().length, 1)
+  })
+
+  check('repo: a rename (301) is refused, not followed, and warned at once', () => {
+    const w = world({ fail: { ['get ' + gs.DEPLOY_REPO_API_URL]: { status: 301, body: { message: 'Moved Permanently' } } } })
+    const r = gs.checkForDeploy_()
+    eq([r.status, r.code], ['failed', 'TS-DEP-19'])
+    if (!/renamed/.test(r.error)) throw new Error(r.error)
+    eq(w.api().length, 0)
+    eq(w.warns().length, 1)
+  })
+
+  check('repo: GitHub\'s API rate limit (403 "rate limit") is a quiet retry', () => {
+    const w = world({ fail: { ['get ' + gs.DEPLOY_REPO_API_URL]: { status: 403, body: { message: 'API rate limit exceeded for 1.2.3.4' } } } })
+    eq(gs.checkForDeploy_().status, 'retry')
+    eq(w.warns().length, 0)
+    eq(w.state().busyUntil, 0)
+  })
+
+  // ── finding 8: transient GitHub errors ──
+  check('transient: 503 / 429 / no answer on the manifest are retried quietly, with lastError', () => {
+    for (const o of [{ fail: { ['get ' + gs.DEPLOY_MANIFEST_URL]: { status: 503 } } },
+      { fail: { ['get ' + gs.DEPLOY_MANIFEST_URL]: { status: 429 } } },
+      { throwOn: [gs.DEPLOY_MANIFEST_URL] }]) {
+      const w = world(o)
+      const r = at(T0, () => gs.autoDeployTick(TRIGGER))
+      eq([r.status, r.code], ['retry', 'TS-DEP-01'])
+      eq(w.warns().length, 0)
+      eq(w.state().retrySince, T0)
+      if (!/TS-DEP-01/.test(w.state().lastError)) throw new Error(w.state().lastError)
+    }
+  })
+
+  check('transient: warned only once the failures have lasted 6 hours, then hourly', () => {
+    const w = world({ fail: { ['get ' + gs.BUNDLE_URL]: { status: 502 } } })
+    for (let m = 0; m < 6 * 60; m += 5) { w.noWarnCache(); at(T0 + m * 60 * 1000, () => gs.checkForDeploy_()) }
+    eq(w.warns().length, 0, 'nothing for 5 h 55 min')
+    eq(w.state().retrySince, T0)
+    w.noWarnCache()
+    const r = at(T0 + 6 * HOUR, () => gs.checkForDeploy_())
+    eq([r.status, r.code], ['retry', 'TS-DEP-03'])
+    eq(w.warns().length, 1)
+    w.noWarnCache()
+    at(T0 + 6 * HOUR + 5 * 60 * 1000, () => gs.checkForDeploy_())
+    eq(w.warns().length, 1, 'not again within the hour')
+    eq(w.state().busyUntil, 0, 'the claim is released each time')
+  })
+
+  check('transient: a successful check ends the outage clock', () => {
+    const w = world({ running: BUILD })
+    w.setState({ sha256: w.manifest.sha256, build: BUILD, version: 6, deploymentId: 'DEP1', retrySince: T0 - 5 * HOUR })
+    eq(gs.checkForDeploy_().status, 'current')
+    eq(w.state().retrySince, 0)
+  })
+
+  check('a 404 on the manifest is not transient: warned at once', () => {
+    const w = world({ fail: { ['get ' + gs.DEPLOY_MANIFEST_URL]: { status: 404 } } })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-01')
+    eq(w.warns().length, 1)
+  })
+
+  check('a run in progress keeps a second one out', () => {
+    const w = world()
+    w.setState({ busyUntil: Date.now() + 60000 })
+    eq(gs.checkForDeploy_().status, 'busy')
+    eq(w.api().length, 0)
+  })
+
+  check('a deploy writes one Script Property and no other', () => {
+    world({ fail: { 'post /versions': { status: 400 } } })
+    const before = Object.assign({}, authState.props)
+    gs.checkForDeploy_()
+    world()
+    gs.checkForDeploy_()
+    const changed = Object.keys(authState.props).filter((k) => authState.props[k] !== before[k])
+    eq(changed, [gs.DEPLOY_STATE_KEY])
+  })
+
+  // ── finding 4: anonymous callers ──
+  check('autoDeployTick does nothing unless Apps Script\'s trigger called it', () => {
+    for (const e of [undefined, {}, { triggerUid: '' }, 'x', { triggerUid: 'x' }, { triggerUid: 'uid-syncRecentOrders' }]) {
+      const w = world()
+      eq(gs.autoDeployTick(e).status, 'refused')
+      eq(w.calls.length, 0)
+    }
+    const w = world()
+    eq(gs.autoDeployTick(TRIGGER).status, 'deployed')
+  })
+
+  check('installAutoDeploy / uninstallAutoDeploy refuse anyone but the owner in the editor', () => {
+    for (const session of [sessionOf('', OWNER), sessionOf('someone@example.com', OWNER), sessionOf('', '')]) {
+      const w = world({ session })
+      w.triggers.push(w.trigger('autoDeployTick'))
+      throws(() => gs.installAutoDeploy(), /TS-AUTH-01|owner/)
+      throws(() => gs.uninstallAutoDeploy(), /owner/)
+      eq(w.calls.length, 0)
+      eq([w.created.length, w.deleted.length], [0, 0])
+      eq(authState.props[gs.DEPLOY_STATE_KEY], undefined)
+    }
+    const w = world({ session: { getActiveUser: () => { throw new Error('no session') } } })
+    throws(() => gs.installAutoDeploy(), /owner/)
+  })
+
+  check('the owner check compares emails case-insensitively and needs both', () => {
+    gs.__setSession(sessionOf('Owner@Example.com', 'owner@example.com'))
+    eq(gs.isOwnerRun_(), true)
+    gs.__setSession(sessionOf('', ''))
+    eq(gs.isOwnerRun_(), false)
+    world()
+    eq(gs.isTriggerRun_(TRIGGER, 'autoDeployTick'), true)
+    eq(gs.isTriggerRun_({}, 'autoDeployTick'), false)
+  })
+
+  // ── review finding 3: the first tick deploys; nobody clicks Deploy ──
+  check('installAutoDeploy: exactly one 5-minute trigger, nothing recorded as deployed, nothing deployed yet', () => {
+    const w = world({ triggers: [], running: BUILD })
+    w.triggers.push(w.trigger('autoDeployTick'), w.trigger('syncRecentOrders'))
+    w.setState({ sha256: 'a'.repeat(64), build: 'x', version: 3, inflight: { build: 'x' } })
+    const msg = gs.installAutoDeploy()
+    eq(w.created, [{ fn: 'autoDeployTick', n: 5 }])
+    eq(w.deleted, ['autoDeployTick'])
+    eq(w.triggers.map((t) => t.getHandlerFunction()).sort(), ['autoDeployTick', 'syncRecentOrders'])
+    eq([w.state().sha256, w.state().build, w.state().version, w.state().inflight, w.state().deploymentId], ['', '', undefined, null, 'DEP1'])
+    for (const re of [/Auto-deploy is on/, /"Code"/, /Within 5 minutes it deploys main \(build abc1234 2026-12-02\)/,
+      /no Deploy step to do by hand/, /Close this editor tab/]) {
+      if (!re.test(msg)) throw new Error(re + ' not in ' + msg)
+    }
+    eq(w.logRows.filter((r) => r[1] === 'auto-deploy' && r[2] === 'install').length, 1)
+    eq(w.writes().length, 0, 'installing deploys nothing')
+    eq(gs.deployStatus_().trigger, true)
+  })
+
+  check('first tick after install, HEAD already main (the paste): no save, ONE version, deployment moved; then current', () => {
+    const w = world({ running: BUILD })
+    w.files = plain(baseFiles()).map((f) => (f.name === 'Code' ? Object.assign({}, f, { source: w.text }) : f))
+    gs.installAutoDeploy()
+    const r = gs.autoDeployTick(TRIGGER)
+    eq([r.status, r.version], ['deployed', 7])
+    eq(w.contentPuts.length, 0, 'HEAD already held main: nothing saved')
+    eq(w.versions, 1)
+    eq(w.live.DEP1, 7, 'the live deployment moved by the tick, not by hand')
+    eq([w.state().version, w.state().build, w.state().sha256], [7, BUILD, w.manifest.sha256])
+    eq(gs.autoDeployTick(TRIGGER).status, 'current')
+    at(Date.now() + 2 * HOUR, () => eq(gs.autoDeployTick(TRIGGER).status, 'current', 'and the hourly live check agrees'))
+    eq(w.versions, 1, 'no second version, ever')
+  })
+
+  check('first tick after install, HEAD still the old paste: main saved, one version, moved', () => {
+    const w = world()
+    gs.installAutoDeploy()
+    eq(gs.checkForDeploy_().status, 'deployed')
+    eq([w.versions, w.live.DEP1, w.files[1].source], [1, 7, w.text])
+  })
+
+  check('first tick after install, the deployment already runs exactly main: that version is reused, none cut', () => {
+    const w = world({ running: BUILD })
+    const mainFiles = plain(baseFiles()).map((f) => (f.name === 'Code' ? Object.assign({}, f, { source: w.text }) : f))
+    w.files = mainFiles
+    w.versionFiles[6] = mainFiles
+    gs.installAutoDeploy()
+    const r = gs.checkForDeploy_()
+    eq([r.status, r.version], ['deployed', 6])
+    eq([w.versions, w.contentPuts.length, w.live.DEP1], [0, 0, 6])
+    eq(gs.checkForDeploy_().status, 'current')
+  })
+
+  check('install: several web apps and getUrl names none of them: refused, with how to name it', () => {
+    const w = world({ serviceUrl: 'https://script.google.com/macros/s/SCRIPT1/dev', deployments: [HEAD_DEP, wa('A', 1), wa('B', 2)] })
+    throws(() => gs.installAutoDeploy(), /installAutoDeploy\('<the app's \/exec URL>'\)/)
+    eq(w.created.length, 0)
+    eq(authState.props[gs.DEPLOY_STATE_KEY], undefined)
+  })
+
+  check('install: several web apps, getUrl names one of them: that one', () => {
+    const w = world({ serviceUrl: execUrl('B'), deployments: [wa('A', 1), wa('B', 2)] })
+    gs.installAutoDeploy()
+    eq(w.state().deploymentId, 'B')
+  })
+
+  check('install: several web apps, the /exec URL given picks one by entryPoints[].webApp.url', () => {
+    const w = world({ serviceUrl: null, deploymentPages: [[HEAD_DEP, wa('A', 1)], [wa('B', 2)]] })
+    gs.installAutoDeploy(execUrl('B') + '?action=ping')
+    eq(w.state().deploymentId, 'B')
+  })
+
+  check('install: an /exec URL no deployment has is refused', () => {
+    const w = world({ deployments: [wa('A', 1), wa('B', 2)] })
+    throws(() => gs.installAutoDeploy(execUrl('C')), /No versioned web-app deployment/)
+    eq(w.created.length, 0)
+  })
+
+  check('install: the Run button\'s event object is not taken for a URL', () => {
+    const w = world()
+    gs.installAutoDeploy({ authMode: 'FULL' })
+    eq(w.state().deploymentId, 'DEP1')
+  })
+
+  check('installAutoDeploy with the Apps Script API off: a clear message, no trigger', () => {
+    const w = world({ fail: { 'get /content': { status: 403, body: { error: { message:
+      'User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry.' } } } } })
+    throws(() => gs.installAutoDeploy(), /script\.google\.com\/home\/usersettings/)
+    eq(w.created.length, 0)
+  })
+
+  check('uninstallAutoDeploy removes only its own trigger', () => {
+    const w = world()
+    w.triggers.push(w.trigger('autoDeployTick'), w.trigger('syncRecentOrders'))
+    gs.uninstallAutoDeploy()
+    eq(w.triggers.map((t) => t.getHandlerFunction()), ['syncRecentOrders'])
+  })
+
+  // ── review finding 1: a made-up triggerUid ──
+  check('isTriggerRun_: only the uid of an existing trigger for that very handler', () => {
+    const w = world({ triggers: [trigger('autoDeployTick', 'T-1'), trigger('syncRecentOrders', 'T-2')] })
+    eq(gs.isTriggerRun_({ triggerUid: 'T-1' }, 'autoDeployTick'), true)
+    eq(gs.isTriggerRun_({ triggerUid: 'T-2' }, 'syncRecentOrders'), true)
+    eq(gs.isTriggerRun_({ triggerUid: 'x' }, 'autoDeployTick'), false, 'made up')
+    eq(gs.isTriggerRun_({ triggerUid: 'T-2' }, 'autoDeployTick'), false, 'another handler\'s trigger')
+    eq(gs.isTriggerRun_({ triggerUid: 'T-1' }), false, 'no handler named')
+    gs.__setScriptApp({ getProjectTriggers: () => { throw new Error('no authorization') } })
+    eq(gs.isTriggerRun_({ triggerUid: 'T-1' }, 'autoDeployTick'), false, 'triggers unreadable: refused')
+    void w
+  })
+
+  check('a made-up triggerUid from google.script.run is refused by both trigger handlers, touching nothing', () => {
+    const w = world({ session: sessionOf('', OWNER), triggers: [trigger('autoDeployTick', '4242'), trigger('syncRecentOrders', '77')] })
+    eq(gs.autoDeployTick({ triggerUid: 'x' }).status, 'refused')
+    eq(gs.autoDeployTick({ triggerUid: '77' }).status, 'refused')
+    eq(w.calls.length, 0)
+    delete CACHE.store.sync_running
+    CACHE.ttl = {}
+    eq(gs.syncRecentOrders({ triggerUid: 'x' }), { status: 'refused' })
+    eq(gs.syncRecentOrders({ triggerUid: '4242' }), { status: 'refused' })
+    eq(CACHE.ttl.sync_running, undefined, 'it never reached the run guard')
+    eq(authState.props[gs.DEPLOY_STATE_KEY], undefined)
+  })
+
+  // ── review finding 2: a fetch that throws, and a run that dies ──
+  check('throw: POST /versions throws (service invoked too many times): HEAD put back, nothing pending, mark cleared', () => {
+    const w = world({ throwKey: (k) => (k === 'post /versions' ? 'before' : '') })
+    const r = gs.checkForDeploy_()
+    eq([r.status, r.code], ['failed', 'TS-DEP-25'])
+    eq(w.contentPuts.length, 2)
+    eq(w.files, plain(baseFiles()), 'HEAD runs what the web app runs')
+    eq([w.state().pending, w.state().inflight, w.state().sha256, w.state().busyUntil], [undefined, null, undefined, 0])
+    eq(w.live.DEP1, 6)
+  })
+
+  check('throw: the version landed but its answer timed out: HEAD still put back', () => {
+    const w = world({ throwKey: (k) => (k === 'post /versions' ? 'after' : '') })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-25')
+    eq(w.files, plain(baseFiles()))
+    eq(w.state().inflight, null)
+  })
+
+  check('throw: the save to HEAD threw after landing: put back as well', () => {
+    const w = world({ throwKey: (k, ww) => (k === 'put /content' && ww.contentPuts.length === 0 ? 'after' : '') })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-25')
+    eq(w.contentPuts.length, 2)
+    eq(w.files, plain(baseFiles()))
+  })
+
+  check('throw: the move threw, HEAD put back, version kept pending and reused by the next run', () => {
+    let n = 0
+    const w = world({ throwKey: (k) => (k === 'put /deployments/DEP1' && ++n === 1 ? 'before' : '') })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-25')
+    eq(w.files, plain(baseFiles()))
+    eq(w.state().pending, { sha256: w.manifest.sha256, version: 7 })
+    eq(gs.checkForDeploy_().status, 'deployed')
+    eq([w.versions, w.live.DEP1], [1, 7])
+  })
+
+  check('throw: the put-back throws too: TS-DEP-23, the mark stays, and a later run converges forward', () => {
+    let posts = 0
+    let puts = 0
+    const w = world({ throwKey: (k) => (k === 'post /versions' && ++posts === 1 ? 'before'
+      : k === 'put /content' && ++puts === 2 ? 'before' : '') })
+    const r = gs.checkForDeploy_()
+    eq(r.code, 'TS-DEP-23')
+    eq(w.files[1].source, w.text, 'HEAD holds main ...')
+    eq(w.live.DEP1, 6, '... while the web app runs version 6')
+    eq(w.state().inflight.sha256, w.manifest.sha256)
+    // GitHub is down for the later run: converging does not need it.
+    w.calls.length = 0
+    gs.__setUrlFetch({ fetch: ((inner) => (url, opt) => {
+      if (url.indexOf('githubusercontent') >= 0 || url.indexOf('api.github.com') >= 0) throw new Error('DNS error: ' + url)
+      return inner(url, opt)
+    })(gs.__getUrlFetch().fetch) })
+    const r2 = gs.checkForDeploy_()
+    eq([r2.status, r2.direction, r2.version], ['converged', 'forward', 7])
+    eq(w.live.DEP1, 7)
+    eq(w.calls.filter((c) => /github/.test(c.url)).length, 0, 'no GitHub at all')
+    eq([w.state().sha256, w.state().build, w.state().version, w.state().inflight, w.state().pending], [w.manifest.sha256, BUILD, 7, null, null])
+    eq(w.logRows.filter((x) => x[1] === 'auto-deploy' && x[2] === 'converge').length, 1)
+  })
+
+  check('six-minute kill between the save and the move (no catch ran): the next run finishes it, reusing the version', () => {
+    const w = world({ running: BUILD })
+    // What a run killed after POST /versions leaves: HEAD is main, version 7
+    // cut (pending), the deployment still on 6, the mark set, the claim stale.
+    w.files = plain(baseFiles()).map((f) => (f.name === 'Code' ? Object.assign({}, f, { source: w.text }) : f))
+    w.versionFiles[7] = plain(w.files)
+    w.setState({ deploymentId: 'DEP1', build: OLD_BUILD, version: 6, busyUntil: T0 - 1,
+      pending: { sha256: w.manifest.sha256, version: 7 },
+      inflight: { sha256: w.manifest.sha256, build: BUILD, lines: w.manifest.lines, deploymentId: 'DEP1', at: T0 - 60000 } })
+    const r = at(T0, () => gs.checkForDeploy_())
+    eq([r.status, r.direction, r.version], ['converged', 'forward', 7])
+    eq([w.versions, w.live.DEP1, w.contentPuts.length], [0, 7, 0])
+    eq(at(T0 + 60000, () => gs.checkForDeploy_()).status, 'current')
+  })
+
+  check('six-minute kill after the move, before the state was written: recorded, and current in the same run', () => {
+    const w = world({ running: BUILD })
+    w.files = plain(baseFiles()).map((f) => (f.name === 'Code' ? Object.assign({}, f, { source: w.text }) : f))
+    w.versionFiles[7] = plain(w.files)
+    w.live.DEP1 = 7
+    w.setState({ deploymentId: 'DEP1', build: OLD_BUILD, version: 6, pending: { sha256: w.manifest.sha256, version: 7 },
+      inflight: { sha256: w.manifest.sha256, build: BUILD, lines: w.manifest.lines, deploymentId: 'DEP1' } })
+    eq(gs.checkForDeploy_().status, 'current')
+    eq([w.state().sha256, w.state().build, w.state().version, w.state().inflight], [w.manifest.sha256, BUILD, 7, null])
+    eq(w.writes().length, 0, 'nothing to move or save')
+  })
+
+  check('a mark whose HEAD is not the verified bundle converges back to the live version', () => {
+    const w = world({ running: 'stray 2026-12-01' })
+    w.files = plain(baseFiles()).map((f) => (f.name === 'Code' ? Object.assign({}, f, { source: "function doPost(e) {}\nvar BACKEND_BUILD = 'stray 2026-12-01';\n" }) : f))
+    w.setState({ deploymentId: 'DEP1', inflight: { sha256: w.manifest.sha256, build: BUILD, deploymentId: 'DEP1' } })
+    const r = gs.checkForDeploy_()
+    eq([r.status, r.direction, r.build], ['converged', 'back', OLD_BUILD])
+    eq(w.files, plain(baseFiles()))
+    eq([w.versions, w.live.DEP1], [0, 6])
+    eq(gs.checkForDeploy_().status, 'deployed', 'and main is then deployed the usual way')
+  })
+
+  check('a mark whose HEAD carries the build but not the bytes is not trusted forward', () => {
+    const w = world({ running: BUILD })
+    w.files = plain(baseFiles()).map((f) => (f.name === 'Code' ? Object.assign({}, f, { source: w.text + '// edited\n' }) : f))
+    w.setState({ deploymentId: 'DEP1', inflight: { sha256: w.manifest.sha256, build: BUILD, deploymentId: 'DEP1' } })
+    eq(gs.checkForDeploy_().direction, 'back')
+    eq(w.files, plain(baseFiles()))
+  })
+
+  check('converging cannot read the live deployment: warned, nothing changed', () => {
+    const w = world({ running: BUILD, fail: { 'get /deployments/DEP1': { status: 500 } } })
+    w.setState({ deploymentId: 'DEP1', inflight: { sha256: w.manifest.sha256, build: BUILD, deploymentId: 'DEP1' } })
+    eq(gs.checkForDeploy_().code, 'TS-DEP-27')
+    eq(w.writes().length, 0)
+    eq(w.state().busyUntil, 0)
+  })
+
+  // ── review finding 3: the deployment itself is checked, hourly ──
+  check('current: once an hour the live deployment\'s version is checked; moved by hand, main goes back on version 7', () => {
+    const w = world()
+    at(T0, () => eq(gs.checkForDeploy_().status, 'deployed'))
+    eq(w.state().liveCheckedAt, T0)
+    w.live.DEP1 = 6 // someone picked version 6 in Deploy → Manage deployments
+    const before = w.api().length
+    at(T0 + 30 * 60 * 1000, () => eq(gs.checkForDeploy_().status, 'current', 'within the hour: not asked'))
+    eq(w.api().length, before)
+    const r = at(T0 + HOUR, () => gs.checkForDeploy_())
+    eq([r.status, r.version], ['deployed', 7])
+    eq([w.live.DEP1, w.versions], [7, 1], 'moved back to the version of main already cut: none spent')
+    at(T0 + 2 * HOUR + 1, () => eq(gs.checkForDeploy_().status, 'current'))
+    eq(w.api().filter((c) => /deployments\/DEP1$/.test(c.url) && c.method === 'get').length, 3,
+      'the first tick\'s, then one per hour')
+  })
+
+  check('current: the hourly deployment check failing is reported, not taken as current', () => {
+    const w = world()
+    at(T0, () => gs.checkForDeploy_())
+    w.noWarnCache()
+    const fetchNow = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => {
+      if (/deployments\/DEP1$/.test(url) && String((opt || {}).method || 'get') === 'get') {
+        return { getResponseCode: () => 403, getContentText: () => '{"error":{"message":"denied"}}' }
+      }
+      return fetchNow(url, opt)
+    } })
+    eq(at(T0 + HOUR, () => gs.checkForDeploy_()).code, 'TS-DEP-27')
+  })
+
+  // ── review finding 5: api.github.com asked once a day ──
+  check('repo identity: a confirmation is kept 24 hours in the one property, then asked again', () => {
+    const w = world()
+    at(T0, () => gs.checkForDeploy_())
+    eq(w.state().repoCheckedAt, T0)
+    // A new main: deployed without asking api.github.com again.
+    w.setState(Object.assign(w.state(), { sha256: '' }))
+    at(T0 + 23 * HOUR, () => gs.checkForDeploy_())
+    eq(w.github().filter((c) => c.url === gs.DEPLOY_REPO_API_URL).length, 1)
+    w.setState(Object.assign(w.state(), { sha256: '' }))
+    at(T0 + 25 * HOUR, () => gs.checkForDeploy_())
+    eq(w.github().filter((c) => c.url === gs.DEPLOY_REPO_API_URL).length, 2)
+    eq(w.state().repoCheckedAt, T0 + 25 * HOUR)
+  })
+
+  check('repo identity: a refusal is never cached', () => {
+    const w = world({ repo: { id: 999 } })
+    gs.checkForDeploy_()
+    eq(w.state().repoCheckedAt, undefined)
+  })
+
+  check('deployStatus says whether the last retry was GitHub rate-limiting', () => {
+    let w = world({ fail: { ['get ' + gs.DEPLOY_REPO_API_URL]: { status: 403, body: { message: 'API rate limit exceeded for 1.2.3.4' } } } })
+    at(T0, () => gs.checkForDeploy_())
+    let st = gs.deployStatus_()
+    eq([st.last_retry_rate_limited, st.last_retry], [true, new Date(T0).toISOString()])
+    w = world({ fail: { ['get ' + gs.DEPLOY_MANIFEST_URL]: { status: 429 } } })
+    gs.checkForDeploy_()
+    eq(gs.deployStatus_().last_retry_rate_limited, true)
+    w = world({ fail: { ['get ' + gs.DEPLOY_MANIFEST_URL]: { status: 503 } } })
+    gs.checkForDeploy_()
+    eq(gs.deployStatus_().last_retry_rate_limited, false)
+    void w
+  })
+
+  check('the real sources pass the bundle check the deploy applies to them', () => {
+    gs.checkBundle_(src + "\nvar BACKEND_BUILD = '" + BUILD + "';\n", BUILD)
+  })
+
+  check('deploymentIdFromUrl_ reads /exec URLs only', () => {
+    eq(gs.deploymentIdFromUrl_('https://script.google.com/macros/s/AKfy-cb_12/exec'), 'AKfy-cb_12')
+    eq(gs.deploymentIdFromUrl_('https://script.google.com/a/macros/x.com/s/AKfy/exec?x=1'), 'AKfy')
+    eq(gs.deploymentIdFromUrl_('https://script.google.com/macros/s/SCRIPT1/dev'), '')
+  })
+
+  check('deployStatus is admin-only', () => {
+    // The Users-sheet fakes live with the role tests; here the guard is read
+    // from the router itself, as the route_ shape test above does.
+    const body = src.slice(src.indexOf("case 'deployStatus':"))
+    const next = body.indexOf('case ', 5)
+    if (!/^case 'deployStatus':\s*if \(!isAdminNow_\(user\)\) return json_\(\{ error: 'Admins only\.' \}, 403\);/.test(body.slice(0, next)))
+      throw new Error(body.slice(0, next))
+  })
+
+  // ── finding 4: every public function in the bundle ──
+  //
+  // google.script.run, from a page the anonymous web app serves, can call any
+  // top-level function whose name does not end in "_". So every one of them
+  // is either doGet/doPost, a trigger handler that checks e.triggerUid, or
+  // starts with requireOwnerRun_. A new public function fails this until it
+  // is one of the three.
+  const ENTRY_POINTS = ['doGet', 'doPost']
+  const TRIGGER_HANDLERS = { autoDeployTick: /^\s*if \(!isTriggerRun_\(e, DEPLOY_TRIGGER_FN\)\) return/, syncRecentOrders: /^\s*(\/\/[^\n]*\n\s*)*if \(!isTriggerRun_\(e, SYNC_TRIGGER_FN\) && !isOwnerRun_\(\)\)/ }
+  const publicFns = []
+  for (const f of FILES) {
+    const text = fs.readFileSync(path.join(DIR, f), 'utf8')
+    for (const m of text.matchAll(/^function ([A-Za-z0-9$]*[A-Za-z0-9$])\s*\(([^)]*)\)\s*\{/gm)) {
+      publicFns.push({ file: f, name: m[1], body: text.slice(m.index + m[0].length) })
+    }
+    // A public function could also hide as a top-level var.
+    for (const m of text.matchAll(/^var ([A-Za-z0-9$]*[A-Za-z0-9$])\s*=\s*function/gm)) {
+      throw new Error(f + ': top-level var ' + m[1] + ' = function is public; declare it as a function with a guard')
+    }
+  }
+
+  check('public functions: the audited list', () => {
+    eq(publicFns.map((p) => p.name).sort(), ['authorizeAll', 'authorizeHOUZE', 'authorizePaintingMatters',
+      'authorizeTableMatters', 'autoDeployTick', 'checkSetup', 'checkStockSemantics', 'doGet', 'doPost',
+      'inspectOrders', 'inspectProduct', 'installAutoDeploy', 'installOrderSync', 'removeOrderSync',
+      'setupSheets', 'syncRecentOrders', 'ttAuthorizeUrl', 'ttSelfTest', 'uninstallAutoDeploy', 'warmShop'])
+  })
+
+  check('public functions: each is an entry point, a guarded trigger handler, or owner-only first thing', () => {
+    const bad = []
+    for (const p of publicFns) {
+      if (ENTRY_POINTS.includes(p.name)) continue
+      const re = TRIGGER_HANDLERS[p.name] || new RegExp("^\\s*requireOwnerRun_\\('" + p.name + "'\\);")
+      if (!re.test(p.body)) bad.push(p.file + ':' + p.name)
+    }
+    eq(bad, [])
+  })
+
+  check('public functions: called anonymously, each owner-only one throws TS-AUTH-01 and touches nothing', () => {
+    const w = world({ session: sessionOf('', OWNER) })
+    const poison = new Proxy({}, { get: () => { throw new Error('touched a service') } })
+    gs.__setScriptApp(poison)
+    gs.__setUrlFetch(poison)
+    for (const p of publicFns) {
+      if (ENTRY_POINTS.includes(p.name) || TRIGGER_HANDLERS[p.name]) continue
+      let err = null
+      try { gs.__lookup(p.name)('HZ') } catch (e) { err = e }
+      eq(err && err.code, 'TS-AUTH-01', p.name)
+    }
+    eq(w.logRows.length, 0)
+  })
+
+  check('syncRecentOrders: refused for a non-trigger, non-owner call, before the run guard', () => {
+    world({ session: sessionOf('', OWNER) })
+    delete CACHE.store.sync_running
+    CACHE.ttl = {}
+    eq(gs.syncRecentOrders(), { status: 'refused' })
+    eq(gs.syncRecentOrders({}), { status: 'refused' })
+    eq(CACHE.ttl.sync_running, undefined, 'it never reached the run guard')
+  })
+
+  check('the OAuth callback page escapes the error it shows', () => {
+    const body = tiktokSrc.slice(tiktokSrc.indexOf('Could not connect'))
+    if (!/String\(err\)\.replace\(\/\[&<>"'\]\/g/.test(body.slice(0, 200))) throw new Error(body.slice(0, 200))
+  })
+
+  // ── finding 3: TikShopBackend.gs and DEPLOY.json committed together ──
+  //
+  // DEPLOY.json names a bundle by sha256; a commit that carries one file and
+  // not the other leaves main naming a bundle it does not hold, and nothing
+  // deploys (or, the other way round, a stale manifest). Checked on disk and,
+  // when git is here, in HEAD.
+  const pairProblems = (manifestText, bundleBuf) => {
+    let m
+    try { m = JSON.parse(manifestText) } catch (e) { return ['DEPLOY.json is not JSON'] }
+    const problems = []
+    if (m.sha256 !== hex(bundleBuf)) problems.push('sha256 ' + m.sha256 + ' is not the bundle\'s ' + hex(bundleBuf))
+    const stamp = /^var BACKEND_BUILD = '([^'\n]*)';$/m.exec(bundleBuf.toString('utf8'))
+    if (!stamp || m.build !== stamp[1]) problems.push('build ' + m.build + ' is not the bundle\'s ' + (stamp && stamp[1]))
+    const lines = bundleBuf.toString('utf8').split('\n').length - 1
+    if (m.lines !== lines) problems.push('lines ' + m.lines + ' is not the bundle\'s ' + lines)
+    return problems
+  }
+
+  check('pair: the checker itself catches each kind of drift', () => {
+    const b = Buffer.from(bundleOf(BUILD))
+    const good = JSON.stringify({ build: BUILD, sha256: hex(b), lines: bundleOf(BUILD).split('\n').length - 1 })
+    eq(pairProblems(good, b), [])
+    eq(pairProblems(good, Buffer.from(bundleOf(BUILD) + '// edit\n')).length, 2, 'sha and lines')
+    eq(pairProblems(good.replace(BUILD, 'other'), b).length, 1, 'build')
+    eq(pairProblems('{', b), ['DEPLOY.json is not JSON'])
+  })
+
+  const MANIFEST_PATH = path.join(DIR, 'DEPLOY.json')
+  const BUNDLE_PATH = path.join(DIR, 'TikShopBackend.gs')
+  check('pair: DEPLOY.json on disk matches TikShopBackend.gs on disk', () => {
+    if (!fs.existsSync(MANIFEST_PATH)) return
+    eq(pairProblems(fs.readFileSync(MANIFEST_PATH, 'utf8'), fs.readFileSync(BUNDLE_PATH)), [])
+  })
+
+  check('pair: DEPLOY.json in HEAD matches TikShopBackend.gs in HEAD', () => {
+    const { spawnSync } = require('child_process')
+    const show = (p) => spawnSync('git', ['show', 'HEAD:apps-script/' + p], { cwd: DIR, maxBuffer: 64 << 20 })
+    const m = show('DEPLOY.json')
+    if (m.status !== 0) return // not committed yet, or no git here
+    const b = show('TikShopBackend.gs')
+    if (b.status !== 0) throw new Error('DEPLOY.json is committed without TikShopBackend.gs')
+    eq(pairProblems(m.stdout.toString('utf8'), b.stdout), [])
+  })
+
+  // ── finding 7: the built bundle loads ──
+  check('the built TikShopBackend.gs loads in a fresh context and passes its own checkBundle_', () => {
+    if (!fs.existsSync(BUNDLE_PATH)) return
+    const vm = require('vm')
+    const text = fs.readFileSync(BUNDLE_PATH, 'utf8')
+    const ctx = vm.createContext({
+      LOCK_STATE: { held: false, refused: false, acquisitions: 0, waits: [] },
+      AUTH_STATE: { props: {}, status: 200, bodyText: '{}', throws: false },
+      CACHE_STATE: { store: {} },
+      NODE_CRYPTO: require('crypto'), Buffer, console,
+    })
+    vm.runInContext(stubs + text, ctx, { filename: BUNDLE_PATH })
+    eq(typeof ctx.doPost, 'function', 'doPost')
+    // A bundle built before self-deploy existed (the one committed until this
+    // feature lands) has no updater to check. Any bundle built with it, and
+    // every bundle that ships with a DEPLOY.json, must have all of it.
+    const selfDeploying = fs.existsSync(MANIFEST_PATH) || /^ \*\s+\d+\. AutoDeploy\.gs$/m.test(text)
+    if (!selfDeploying) return
+    for (const fn of ['checkForDeploy_', 'autoDeployTick', 'installAutoDeploy', 'checkBundle_']) {
+      eq(typeof ctx[fn], 'function', fn)
+    }
+    const stamp = /^var BACKEND_BUILD = '([^'\n]*)';$/m.exec(text)
+    if (!stamp) throw new Error('the bundle carries no build stamp')
+    eq(ctx.BACKEND_BUILD, stamp[1])
+    ctx.checkBundle_(text, stamp[1])
+  })
+
+  gs.__setSheetImpl(savedSheet)
+  gs.__setUrlFetch(savedFetch)
+  gs.__setScriptApp(savedScriptApp)
+  gs.__setSession(savedSession)
+  delete authState.props[gs.DEPLOY_STATE_KEY]
+}
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')
 process.exit(fail ? 1 : 0)

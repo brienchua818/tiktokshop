@@ -15,7 +15,8 @@
  * and the test suite fails if a code is used twice or is missing from the
  * registry, so the document cannot drift from the code.
  *
- * Areas: API (routing, roles), AUTH (sign-in), CFG (configuration), EXP
+ * Areas: API (routing, roles), AUTH (sign-in), CFG (configuration), DEP
+ * (self-deploy from GitHub), EXP
  * (exports), LCK (locking), ORD (orders), PRC (price changes), PRD (products
  * and variations), SEQ (identifier reservation), SHT (spreadsheet), STK (stock
  * changes), TT (TikTok API transport and tokens). UNC is reserved for the

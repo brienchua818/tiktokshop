@@ -62,6 +62,11 @@ function ttQuery_(q) {
  * Center generates for the app — the number after `service_id=` is it.
  */
 function ttAuthorizeUrl(prefix) {
+  requireOwnerRun_('ttAuthorizeUrl');
+  return ttAuthorizeUrl_(prefix);
+}
+
+function ttAuthorizeUrl_(prefix) {
   var serviceId = prop_(prefix + '_SERVICE_ID');
   if (!serviceId) {
     throw fail_('TS-TT-02', 
@@ -91,9 +96,9 @@ function ttAuthorizeUrl(prefix) {
  * TikTok account, ideally a private window per shop so the sessions do not
  * collide.
  */
-function authorizeHOUZE() { return logAuthorizeUrl_('HZ'); }
-function authorizeTableMatters() { return logAuthorizeUrl_('TM'); }
-function authorizePaintingMatters() { return logAuthorizeUrl_('PM'); }
+function authorizeHOUZE() { requireOwnerRun_('authorizeHOUZE'); return logAuthorizeUrl_('HZ'); }
+function authorizeTableMatters() { requireOwnerRun_('authorizeTableMatters'); return logAuthorizeUrl_('TM'); }
+function authorizePaintingMatters() { requireOwnerRun_('authorizePaintingMatters'); return logAuthorizeUrl_('PM'); }
 
 /**
  * Every shop that still needs authorising, in one run.
@@ -110,6 +115,7 @@ function authorizePaintingMatters() { return logAuthorizeUrl_('PM'); }
  * ignore the output.
  */
 function authorizeAll() {
+  requireOwnerRun_('authorizeAll');
   var lines = ['', 'SHOPS TO AUTHORISE', ''];
   var pending = 0;
 
@@ -127,7 +133,7 @@ function authorizeAll() {
     lines.push('== ' + pending + '. ' + shop.brand + '  (' + shop.handle + ') ==');
     lines.push('Open this signed in as ' + shop.handle + ', in a PRIVATE window:');
     lines.push('');
-    lines.push('   ' + ttAuthorizeUrl(shop.id));
+    lines.push('   ' + ttAuthorizeUrl_(shop.id));
     lines.push('');
   });
 
@@ -164,7 +170,7 @@ function authorizeAll() {
 
 function logAuthorizeUrl_(prefix) {
   var shop = shopById_(prefix);
-  var url = ttAuthorizeUrl(prefix);
+  var url = ttAuthorizeUrl_(prefix);
   Logger.log(
     'Authorise ' + (shop ? shop.brand : prefix) + ' (' + prefix + ')\n\n' + url +
     '\n\nOpen that while signed in to ' + (shop ? shop.handle : 'the right shop') +
@@ -218,7 +224,10 @@ function ttHandleAuthCallback_(e) {
     );
   } catch (err) {
     logEvent_('system', 'tiktok_authorise_failed', prefix, String(err), 'error');
-    return HtmlService.createHtmlOutput('<p>Could not connect: ' + err + '</p>');
+    // Escaped: the message can carry TikTok's text, and this page is served by
+    // the anonymous web app, where injected script could reach google.script.run.
+    return HtmlService.createHtmlOutput('<p>Could not connect: ' +
+      String(err).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }) + '</p>');
   }
 }
 
@@ -463,6 +472,7 @@ function ttAuthorizedShops_(prefix, accessToken) {
  * Read-only. Prints the response, changes nothing.
  */
 function inspectProduct() {
+  requireOwnerRun_('inspectProduct');
   var listings = readAll_(TAB_LISTINGS);
   if (!listings.length) {
     Logger.log('No listings on record yet. Add one in the app first.');
@@ -500,6 +510,7 @@ function inspectProduct() {
 }
 
 function ttSelfTest() {
+  requireOwnerRun_('ttSelfTest');
   var out = [];
   SHOPS.forEach(function (s) {
     try {

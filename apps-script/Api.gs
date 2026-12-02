@@ -547,6 +547,11 @@ function route_(action, params, body, user) {
       if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
       return json_(setRole_(params.email || body.email, params.role || body.role, user));
 
+    // Which build is live and whether self-deploy is running (AutoDeploy.gs).
+    case 'deployStatus':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(deployStatus_());
+
     default:
       return json_({ error: 'Unknown action: ' + action }, 400);
   }

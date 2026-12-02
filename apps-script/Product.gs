@@ -2765,6 +2765,7 @@ function checkStockTotal_(want) {
  * choose a variation for you. Point it at something disposable.
  */
 function checkStockSemantics() {
+  requireOwnerRun_('checkStockSemantics');
   var shopId = prop_('STOCK_TEST_SHOP');
   var listingId = prop_('STOCK_TEST_LISTING');
   var identifier = prop_('STOCK_TEST_IDENTIFIER');

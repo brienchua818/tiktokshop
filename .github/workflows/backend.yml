@@ -1,0 +1,30 @@
+# The Apps Script backend's gate. Whatever lands on main goes live within five
+# minutes (apps-script/AUTO-DEPLOY.md), so main must only ever receive a pair
+# that matches and a suite that passes. Make "backend" a required status check
+# in main's branch protection. No path filter on purpose: a required check
+# that never runs leaves a pull request waiting for ever.
+name: backend
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # package.json names no engines. run.cjs needs only node's own modules,
+      # so there is no npm ci.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: TikShopBackend.gs and DEPLOY.json are one pair
+        run: python3 apps-script/build-single-file.py --check
+      - name: Apps Script tests (includes the bundle loading and passing its own checkBundle_)
+        run: node apps-script/test/run.cjs

@@ -292,7 +292,7 @@ export default function Profit() {
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
                   <Key className="bg-zone-loss">Loss</Key>
                   <Key className="bg-zone-thin">Under target</Key>
-                  <Key className="bg-zone-good">Target: 35% under S$100, 30% from S$100</Key>
+                  <Key className="bg-zone-good">Target: 35% net</Key>
                 </div>
                 <Switch
                   on={endings}

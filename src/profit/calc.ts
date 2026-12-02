@@ -30,8 +30,8 @@ export const RATES = {
   affiliate: 0.17,
   /** Output GST: Sheldon Global is GST registered. */
   gst: 0.09,
-  /** Minimum net margin for a price of S$100 and up (furniture). Brien, 2 Dec 2026. */
-  target: 0.3,
+  /** Minimum net margin for a price of S$100 and up. Brien, 2 Dec 2026 (later): 35%, furniture included. */
+  target: 0.35,
   /** Minimum net margin for a price under S$100. Brien, 2 Dec 2026. */
   targetLow: 0.35,
 } as const
@@ -156,14 +156,14 @@ export function listPrice(cost: number, margin: number, affiliate: boolean): num
   return p == null ? null : roundUpToEnding(p)
 }
 
-/** The margin a price has to make: 35% under S$100, 30% from S$100 (Brien, 2 Dec 2026). */
+/** The margin a price has to make: the under-S$100 margin below S$100, else the S$100-and-up one (both 35% since 2 Dec 2026). */
 export function targetFor(price: number): number {
   return price < 100 ? RATES.targetLow : RATES.target
 }
 
 /**
  * The lowest list price that meets the target for its own band: the 35% price if it lands
- * under S$100, otherwise the 30% price (at least S$108, the first allowed price from S$100).
+ * under S$100, otherwise the S$100-and-up price (at least S$108, the first allowed price from S$100).
  * The sheet's Pricelist, LIVE and QUICK PRICE solve it the same way.
  */
 export function targetPrice(cost: number, affiliate: boolean): number | null {

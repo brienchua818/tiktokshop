@@ -30,8 +30,10 @@ export const RATES = {
   affiliate: 0.17,
   /** Output GST: Sheldon Global is GST registered. */
   gst: 0.09,
-  /** Minimum net margin. Brien, 2 Dec 2026: 35% (was 30%). */
-  target: 0.35,
+  /** Minimum net margin for a price of S$100 and up (furniture). Brien, 2 Dec 2026. */
+  target: 0.3,
+  /** Minimum net margin for a price under S$100. Brien, 2 Dec 2026. */
+  targetLow: 0.35,
 } as const
 
 /** TikTok Shop SG Standard Delivery (J&T), from 1 Apr 2026, GST included: [up to kg, S$]. */
@@ -154,6 +156,23 @@ export function listPrice(cost: number, margin: number, affiliate: boolean): num
   return p == null ? null : roundUpToEnding(p)
 }
 
+/** The margin a price has to make: 35% under S$100, 30% from S$100 (Brien, 2 Dec 2026). */
+export function targetFor(price: number): number {
+  return price < 100 ? RATES.targetLow : RATES.target
+}
+
+/**
+ * The lowest list price that meets the target for its own band: the 35% price if it lands
+ * under S$100, otherwise the 30% price (at least S$108, the first allowed price from S$100).
+ * The sheet's Pricelist, LIVE and QUICK PRICE solve it the same way.
+ */
+export function targetPrice(cost: number, affiliate: boolean): number | null {
+  const lo = listPrice(cost, RATES.targetLow, affiliate)
+  if (lo != null && lo < 100) return lo
+  const hi = listPrice(cost, RATES.target, affiliate)
+  return hi == null ? null : Math.max(108, hi)
+}
+
 /** The allowed price (….88 below S$100, …8 from S$108) nearest to `x`. */
 export function nearestEnding(x: number): number {
   const candidates = [0.88, 99.88]
@@ -181,6 +200,6 @@ export type Verdict = 'ok' | 'thin' | 'loss'
 
 /** OK at the target margin or more, thin when profitable but under it, loss at or below zero. */
 export function verdict(price: number, net: number): Verdict {
-  if (net / price >= RATES.target - 1e-6) return 'ok'
+  if (net / price >= targetFor(price) - 1e-6) return 'ok'
   return net > 0 ? 'thin' : 'loss'
 }

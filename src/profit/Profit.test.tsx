@@ -26,9 +26,9 @@ describe('Profit tab', () => {
     const el = await mount()
     const text = el.textContent ?? ''
     expect(text).toContain('S$10.87') // cost to cover, as QUICK PRICE shows
-    expect(button(el, /30% · we host/).textContent).toContain('S$25.88')
-    expect(button(el, /30% · affiliate/).textContent).toContain('S$42.88')
-    expect((el.querySelector('input[aria-label="Selling price in S$"]') as HTMLInputElement).value).toBe('25.88')
+    expect(button(el, /Host · 35% net/).textContent).toContain('S$28.88')
+    expect(button(el, /Affiliate · 35% net/).textContent).toContain('S$52.88')
+    expect((el.querySelector('input[aria-label="Selling price in S$"]') as HTMLInputElement).value).toBe('28.88')
   })
 
   it('takes delivery out of the cost when delivery is free', async () => {
@@ -44,7 +44,31 @@ describe('Profit tab', () => {
 
   it('moves the price when a jump button is pressed', async () => {
     const el = await mount()
-    await act(async () => button(el, /Break-even · affiliate/).click())
+    await act(async () => button(el, /Affiliate · break-even/).click())
     expect((el.querySelector('input[aria-label="Selling price in S$"]') as HTMLInputElement).value).toBe('19.88')
+  })
+
+  it('lays the four price buttons out as host row then affiliate row, break-even left', async () => {
+    const el = await mount()
+    const grid = [...el.querySelectorAll('button')].filter((b) => / · (break-even|35% net)/.test(b.textContent ?? ''))
+    expect(grid.map((b) => b.querySelector('span')?.textContent)).toEqual([
+      'Host · break-even',
+      'Host · 35% net',
+      'Affiliate · break-even',
+      'Affiliate · 35% net',
+    ])
+    expect(grid[0]?.parentElement?.className).toContain('grid-cols-2')
+  })
+
+  it('clears a field with its × button and keeps the keyboard there', async () => {
+    const el = await mount()
+    const cost = el.querySelector('input[aria-label="Supplier cost per unit"]') as HTMLInputElement
+    expect(cost.value).toBe('5')
+    await act(async () => (el.querySelector('button[aria-label="Clear supplier cost per unit"]') as HTMLButtonElement).click())
+    const after = el.querySelector('input[aria-label="Supplier cost per unit"]') as HTMLInputElement
+    expect(after.value).toBe('')
+    expect(document.activeElement).toBe(after)
+    expect(el.querySelector('button[aria-label="Clear supplier cost per unit"]')).toBeNull()
+    expect(el.textContent).toContain('Type a supplier cost')
   })
 })

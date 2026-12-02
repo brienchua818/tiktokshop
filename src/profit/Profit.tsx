@@ -118,7 +118,7 @@ export default function Profit() {
     }
   }, [costs?.total]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The slider's range: from a little under break-even to well past the affiliate's 30% price.
+  // The slider's range: from a little under break-even to well past the affiliate's 35% price.
   const range = useMemo(() => {
     if (!costs || !marks) return { lo: 1, hi: 100 }
     const lo = Math.max(0.5, (marks.hostEven ?? costs.total) * 0.65)
@@ -127,7 +127,7 @@ export default function Profit() {
     return { lo, hi }
   }, [costs?.total, marks]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A new product (anything but the quantity) starts at its 30% we-host price.
+  // A new product (anything but the quantity) starts at its 35% we-host price.
   const costKey = JSON.stringify({ ...f, qty: '' })
   const lastKey = useRef(costKey)
   useEffect(() => {
@@ -154,13 +154,27 @@ export default function Profit() {
 
   const p = price ?? 0
   const x = (v: number) => Math.min(1, Math.max(0, (v - range.lo) / (range.hi - range.lo)))
+  const lanes = useRef<HTMLDivElement>(null)
+  const dragging = useRef<number | null>(null)
+  const priceAt = (clientX: number) => {
+    const r = lanes.current?.getBoundingClientRect()
+    if (!r || r.width <= 0) return
+    const f = Math.min(1, Math.max(0, (clientX - r.left) / r.width))
+    const raw = range.lo + f * (range.hi - range.lo)
+    setPrice(endings ? nearestEnding(raw) : raw)
+  }
   const ready = !!costs && !!marks && price != null
 
   // Phone: the price and the answer first, the costs below them, because during
   // a stream the slider is what gets touched. iPad and wider: costs on the left,
   // price and answer on the right, all in one view.
   return (
-    <div className="flex flex-col gap-3 pb-2 md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start">
+    <div
+      // Brien, 2 Dec 2026: the page slid left and right under a finger press. Only vertical
+      // pan and pinch zoom start from this tab; the price lanes take the sideways drag.
+      style={{ touchAction: 'pan-y pinch-zoom', overscrollBehaviorX: 'none' }}
+      className="flex flex-col gap-3 pb-2 overflow-x-hidden md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start"
+    >
       <div className="order-3 min-w-0 md:col-start-1 md:row-start-1 md:row-span-4">
         <CostCard f={f} set={set} costs={costs} qty={qty} />
       </div>
@@ -222,13 +236,33 @@ export default function Profit() {
 
           {ready && marks ? (
             <>
-              <div className="relative select-none">
+              <div
+                ref={lanes}
+                // Touch anywhere on the lanes (and 12px above and below): the price jumps there and
+                // follows the finger. On iPhone the hidden range only moved when the finger landed on
+                // its invisible thumb, so touch goes through pointer events; the range stays for keys.
+                style={{ touchAction: 'pan-y' }}
+                className="relative select-none py-3 -my-3 cursor-ew-resize"
+                onPointerDown={(e) => {
+                  if (e.button > 0) return
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                  dragging.current = e.pointerId
+                  priceAt(e.clientX)
+                }}
+                onPointerMove={(e) => {
+                  if (dragging.current === e.pointerId) priceAt(e.clientX)
+                }}
+                onPointerUp={(e) => {
+                  if (dragging.current === e.pointerId) dragging.current = null
+                }}
+                onPointerCancel={() => (dragging.current = null)}
+              >
                 <Lane label="We host" even={marks.hostEven} target={marks.host} x={x} at={x(p)} net={netProfit(p, costs!.total, false)} tone="host" />
                 <div className="h-1.5" />
                 <Lane label="Affiliate" even={marks.affEven} target={marks.aff} x={x} at={x(p)} net={netProfit(p, costs!.total, true)} tone="aff" />
-                <div className="pointer-events-none absolute -top-2 -bottom-2 w-0" style={{ left: `${x(p) * 100}%` }} aria-hidden="true">
+                <div className="pointer-events-none absolute top-1 bottom-1 w-0" style={{ left: `${x(p) * 100}%` }} aria-hidden="true">
                   <div className="absolute -left-[1.5px] top-0 bottom-0 w-[3px] rounded bg-fg" />
-                  <div className="absolute -left-[10px] -top-2 h-5 w-5 rounded-full bg-fg border-4 border-accent" />
+                  <div className="absolute -left-[14px] -top-3.5 h-7 w-7 rounded-full bg-fg border-4 border-accent shadow-lg" />
                 </div>
                 <input
                   type="range"
@@ -248,15 +282,15 @@ export default function Profit() {
                     e.preventDefault()
                     setPrice(endings ? stepEnding(p, d as 1 | -1) : Math.max(0.01, p + d * (p < 100 ? 0.5 : 5)))
                   }}
-                  className="absolute -inset-y-3 inset-x-0 w-full h-[calc(100%+1.5rem)] opacity-0 cursor-ew-resize"
+                  className="pointer-events-none absolute inset-0 w-full h-full opacity-0"
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
                   <Key className="bg-zone-loss">Loss</Key>
-                  <Key className="bg-zone-thin">Under 30%</Key>
-                  <Key className="bg-zone-good">30% or more</Key>
+                  <Key className="bg-zone-thin">Under 35%</Key>
+                  <Key className="bg-zone-good">35% or more</Key>
                 </div>
                 <Switch
                   on={endings}
@@ -269,27 +303,29 @@ export default function Profit() {
                 />
               </div>
 
-              <div className="flex flex-wrap gap-2">
+              {/* Brien, 2 Dec 2026: two rows, two columns. Row 1 we host, row 2 affiliate;
+                  left break-even, right the 35% price. A missing price keeps its cell. */}
+              <div className="grid grid-cols-2 gap-2">
                 {(
                   [
-                    ['Break-even · host', marks.hostEven, 'text-bad border-bad-line'],
-                    ['30% · we host', marks.host, 'text-host border-host'],
-                    ['Break-even · affiliate', marks.affEven, 'text-bad border-bad-line'],
-                    ['30% · affiliate', marks.aff, 'text-aff border-aff'],
+                    ['Host · break-even', marks.hostEven, 'text-bad border-bad-line'],
+                    ['Host · 35% net', marks.host, 'text-host border-host'],
+                    ['Affiliate · break-even', marks.affEven, 'text-bad border-bad-line'],
+                    ['Affiliate · 35% net', marks.aff, 'text-aff border-aff'],
                   ] as const
-                ).map(([label, v, tone]) =>
-                  v == null ? null : (
-                    <button
-                      key={label}
-                      type="button"
-                      aria-pressed={Math.abs(p - v) < 0.005}
-                      onClick={() => setPrice(v)}
-                      className={`min-h-9 px-3 rounded-full border bg-sunken text-xs font-semibold tabular-nums ${tone} aria-pressed:bg-chip2`}
-                    >
-                      {label} {short(v)}
-                    </button>
-                  ),
-                )}
+                ).map(([label, v, tone]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={v == null}
+                    aria-pressed={v != null && Math.abs(p - v) < 0.005}
+                    onClick={() => v != null && setPrice(v)}
+                    className={`min-w-0 min-h-11 px-3 py-1.5 rounded-lg border bg-sunken text-left tabular-nums ${tone} aria-pressed:bg-chip2 disabled:opacity-40`}
+                  >
+                    <span className="block truncate text-[11px] font-semibold">{label}</span>
+                    <span className="block text-base font-bold">{v == null ? 'n/a' : short(v)}</span>
+                  </button>
+                ))}
               </div>
             </>
           ) : (
@@ -346,7 +382,7 @@ function CostCard({
     <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What it costs">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase">What it costs · per unit</p>
       <Field label="Supplier cost" suffix={f.currency}>
-        <input value={f.cost} inputMode="decimal" onChange={(e) => set('cost', e.target.value)} aria-label="Supplier cost per unit" className={INPUT} />
+        <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" suffix />
       </Field>
       <Segmented
         label="Currency"
@@ -356,10 +392,10 @@ function CostCard({
       />
       <div className="grid grid-cols-2 gap-2">
         <Field label="CBM" suffix="m³">
-          <input value={f.cbm} inputMode="decimal" onChange={(e) => set('cbm', e.target.value)} aria-label="CBM per unit" className={INPUT} />
+          <ClearInput value={f.cbm} inputMode="decimal" onValue={(v) => set('cbm', v)} label="CBM per unit" suffix />
         </Field>
         <Field label="Weight" suffix="kg">
-          <input value={f.kg} inputMode="decimal" onChange={(e) => set('kg', e.target.value)} aria-label="Weight per unit in kg" className={INPUT} />
+          <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Weight per unit in kg" suffix />
         </Field>
       </div>
       <Segmented
@@ -374,7 +410,7 @@ function CostCard({
         onToggle={() => set('freeDelivery', !f.freeDelivery)}
       />
       <Field label="Quantity in the lot" suffix="pcs">
-        <input value={f.qty} inputMode="numeric" onChange={(e) => set('qty', e.target.value)} aria-label="Quantity in the lot" className={INPUT} />
+        <ClearInput value={f.qty} inputMode="numeric" onValue={(v) => set('qty', v)} label="Quantity in the lot" suffix />
       </Field>
 
       <details className="border-t border-dashed border-line pt-2" open={cartonFilled || !!f.freight || !!f.deliveryFee}>
@@ -386,24 +422,23 @@ function CostCard({
           <span className="block text-xs text-muted">Carton L × W × H (cm), replaces the CBM when all three are filled</span>
           <div className="grid grid-cols-3 gap-2">
             {(['l', 'w', 'h'] as const).map((k) => (
-              <input
+              <ClearInput
                 key={k}
                 value={f[k]}
                 inputMode="decimal"
                 placeholder={k.toUpperCase()}
-                aria-label={`Carton ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
-                onChange={(e) => set(k, e.target.value)}
-                className={INPUT}
+                label={`Carton ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
+                onValue={(v) => set(k, v)}
               />
             ))}
           </div>
           {costs?.fromCarton && <p className="text-xs text-ok">= {costs.cbm.toFixed(3)} CBM, used instead of the CBM box</p>}
           <div className="grid grid-cols-2 gap-2">
             <Field label="Sea freight S$">
-              <input value={f.freight} inputMode="decimal" placeholder="standard" onChange={(e) => set('freight', e.target.value)} aria-label="Sea freight per unit in S$" className={INPUT} />
+              <ClearInput value={f.freight} inputMode="decimal" placeholder="standard" onValue={(v) => set('freight', v)} label="Sea freight per unit in S$" />
             </Field>
             <Field label="Delivery S$">
-              <input value={f.deliveryFee} inputMode="decimal" placeholder="standard" onChange={(e) => set('deliveryFee', e.target.value)} aria-label="Delivery per unit in S$" className={INPUT} />
+              <ClearInput value={f.deliveryFee} inputMode="decimal" placeholder="standard" onValue={(v) => set('deliveryFee', v)} label="Delivery per unit in S$" />
             </Field>
           </div>
         </div>
@@ -425,6 +460,60 @@ function CostCard({
 
 const INPUT =
   'w-full min-w-0 h-11 px-3 rounded-lg bg-sunken border border-line text-fg tabular-nums outline-none focus:border-accent placeholder:text-ghost'
+
+/**
+ * A cost-card input with a clear (×) button inside it, shown only when the field has a value.
+ * Tapping it empties the field and keeps the keyboard there (Brien, 2 Dec 2026). `suffix` leaves
+ * room for the unit the Field prints at the right edge.
+ */
+function ClearInput({
+  value,
+  onValue,
+  label,
+  inputMode,
+  placeholder,
+  suffix,
+}: {
+  value: string
+  onValue: (v: string) => void
+  label: string
+  inputMode: 'decimal' | 'numeric'
+  placeholder?: string
+  suffix?: boolean
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  const filled = value !== ''
+  return (
+    <span className="relative block">
+      <input
+        ref={ref}
+        value={value}
+        inputMode={inputMode}
+        placeholder={placeholder}
+        aria-label={label}
+        onChange={(e) => onValue(e.target.value)}
+        className={`${INPUT} ${filled ? (suffix ? 'pr-20' : 'pr-11') : ''}`}
+      />
+      {filled && (
+        <button
+          type="button"
+          aria-label={`Clear ${label.charAt(0).toLowerCase()}${label.slice(1)}`}
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.preventDefault()
+            onValue('')
+            ref.current?.focus()
+          }}
+          className={`absolute top-0 ${suffix ? 'right-9' : 'right-0'} h-11 w-11 flex items-center justify-center`}
+        >
+          <span className="h-5 w-5 rounded-full bg-chip2 text-muted text-sm leading-none flex items-center justify-center" aria-hidden="true">
+            ×
+          </span>
+        </button>
+      )}
+    </span>
+  )
+}
 
 function Field({ label, suffix, children }: { label: string; suffix?: string; children: React.ReactNode }) {
   return (
@@ -487,7 +576,7 @@ function Key({ className, children }: { className: string; children: React.React
   )
 }
 
-/** One seller's lane: red to break-even, amber to the 30% price, green beyond; the profit at the price rides on it. */
+/** One seller's lane: red to break-even, amber to the 35% price, green beyond; the profit at the price rides on it. */
 function Lane({
   label,
   even,
@@ -527,7 +616,7 @@ function Lane({
 
 const VERDICT: Record<Verdict, [string, string]> = {
   ok: ['OK to sell', 'bg-ok-tint text-ok'],
-  thin: ['Under 30%', 'bg-warn-tint text-warn'],
+  thin: ['Under 35%', 'bg-warn-tint text-warn'],
   loss: ['Loss', 'bg-bad-tint text-bad'],
 }
 
@@ -551,7 +640,7 @@ function Result({
   const net = netProfit(price, cost, affiliate)
   const v = verdict(price, net)
   const [word, chip] = VERDICT[v]
-  const vs = target == null ? '' : Math.abs(price - target) < 0.005 ? 'at the 30% price' : `${price > target ? '+' : ''}${Math.round((price / target - 1) * 100)}% vs 30% price`
+  const vs = target == null ? '' : Math.abs(price - target) < 0.005 ? 'at the 35% price' : `${price > target ? '+' : ''}${Math.round((price / target - 1) * 100)}% vs 35% price`
   return (
     <section className={`min-w-0 rounded-xl border bg-raised p-3 ${tone === 'host' ? 'border-host' : 'border-aff'}`} aria-label={title}>
       <p className={`text-[11px] font-bold tracking-wider uppercase truncate ${tone === 'host' ? 'text-host' : 'text-aff'}`}>{title}</p>
@@ -563,7 +652,7 @@ function Result({
       </div>
       <div className="mt-2 border-t border-hair pt-2 text-xs text-muted space-y-0.5">
         <p className="flex justify-between gap-2"><span className="truncate">Lot of {qty.toLocaleString('en-SG')}</span><span className={`tabular-nums ${net < 0 ? 'text-bad' : 'text-fg'}`}>{money(net * qty, 0)}</span></p>
-        <p className="flex justify-between gap-2"><span className="truncate">30% price</span><span className="tabular-nums text-fg">{target == null ? 'not possible' : money(target)}</span></p>
+        <p className="flex justify-between gap-2"><span className="truncate">35% price</span><span className="tabular-nums text-fg">{target == null ? 'not possible' : money(target)}</span></p>
         {vs && <p className="truncate text-faint">{vs}</p>}
       </div>
     </section>

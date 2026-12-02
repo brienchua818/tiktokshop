@@ -30,8 +30,8 @@ export const RATES = {
   affiliate: 0.17,
   /** Output GST: Sheldon Global is GST registered. */
   gst: 0.09,
-  /** Minimum net margin. */
-  target: 0.3,
+  /** Minimum net margin. Brien, 2 Dec 2026: 35% (was 30%). */
+  target: 0.35,
 } as const
 
 /** TikTok Shop SG Standard Delivery (J&T), from 1 Apr 2026, GST included: [up to kg, S$]. */

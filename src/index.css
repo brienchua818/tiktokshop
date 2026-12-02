@@ -472,3 +472,96 @@ button {
   font-weight: 900;
   letter-spacing: 0;
 }
+
+/* ===========================================================================
+   Studio iPad: the Listing screen on a landscape iPad on a stand beside the
+   camera, as in the iPad design (1194 x 834, 30 Nov).
+
+   The whole screen fits the viewport and the page itself does not scroll:
+   the form and the list each fill the height and scroll inside themselves, so
+   the List button and the newest rows are both in view without a hand off the
+   product. The photo stays square but is capped by the screen's height, so the
+   name, price, stock, cost and List fit under it.
+
+   Studio only, and landscape only: `orientation` keeps a 1024 px-wide portrait
+   iPad Pro on the layout it has now, and phones never reach 1024 px. The
+   hooks (`listing-detail`, `listing-form`, `listing-form-panel`,
+   `studio-photo-square`) are only rendered in Studio.
+   =========================================================================== */
+@media (min-width: 1024px) and (min-height: 600px) and (orientation: landscape) {
+  /* The viewport less the app's 44 px header and its border, main's 8 px top
+     and 16 px bottom padding, and the safe areas the body pads by. */
+  :root[data-skin='studio'] .listing-detail {
+    display: flex;
+    flex-direction: column;
+    height: calc(
+      100dvh - 2.75rem - 1px - 1.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+    );
+    min-height: 32rem;
+  }
+
+  /* 20 px between the columns, as the design; both stretch to the height. */
+  :root[data-skin='studio'] .listing-detail > .listing-columns {
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 1.25rem;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-form,
+  :root[data-skin='studio'] .listing-detail .listing-queue {
+    min-height: 0;
+    height: 100%;
+  }
+
+  /* The form panel scrolls inside itself when a message pushes it past the
+     height, and List sits at the foot of the panel, as in the design. */
+  :root[data-skin='studio'] .listing-detail .listing-form-panel {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-form-panel > * {
+    flex-shrink: 0;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-form-panel > button {
+    margin-top: auto;
+  }
+
+  /* The square, no taller than what is left once the rest of the form is
+     laid out (about 31 rem of fields, labels, gaps and padding): 337 px on
+     an 834 px-high iPad. Never under 18.5 rem, where the four buttons on it
+     still read in full; a shorter screen (an iPad mini, 744 px) scrolls the
+     panel a little instead. Centred in its column. */
+  :root[data-skin='studio'] .listing-detail .studio-photo-square {
+    width: min(100%, max(18.5rem, 100dvh - 31rem));
+    margin-inline: auto;
+  }
+
+  /* The list fills the column: the panel is the column's height, the label,
+     totals and tabs stay put, and only the rows scroll. Not sticky any more,
+     because the page no longer scrolls under it. */
+  :root[data-skin='studio'] .listing-detail .listing-queue {
+    position: static;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-queue > div {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-queue > div > * {
+    flex-shrink: 0;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-queue > div > div:has(> ul) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  :root[data-skin='studio'] .listing-detail .listing-queue > div > div:has(> ul) > ul {
+    max-height: none;
+    overflow: visible;
+  }
+}

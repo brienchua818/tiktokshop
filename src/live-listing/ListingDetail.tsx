@@ -63,6 +63,7 @@ export default function ListingDetail({
   const [listedKnown, setListedKnown] = useState(false)
   const [drafts, setDrafts] = useState<QueuedDraft[]>([])
   const [editingPrefix, setEditingPrefix] = useState(false)
+  const studio = useSkin() === 'studio'
   const [bulkOpen, setBulkOpen] = useState(false)
   /**
    * Bulk Add's shared details, kept here because the sheet unmounts it on
@@ -250,7 +251,11 @@ export default function ListingDetail({
   }
 
   return (
-    <div className="space-y-2.5">
+    // Studio on a landscape iPad fits this screen to the viewport, each column
+    // scrolling inside itself (iPad design, 30 Nov). The hooks are for the
+    // "Studio iPad" section at the end of index.css; Classic gets none, so
+    // its markup is exactly as before.
+    <div className={studio ? 'listing-detail space-y-2.5' : 'space-y-2.5'}>
       {/*
         The listing, in one 44 px row: back, title, count, review state.
 
@@ -306,7 +311,7 @@ export default function ListingDetail({
           adding the next one. During a stream that is the difference between
           noticing a rejection immediately and finding six at the end. */}
       <div className="listing-columns">
-        <div className="min-w-0">
+        <div className={studio ? 'listing-form min-w-0' : 'min-w-0'}>
           <SkuForm
             shop={shop}
             listing={current}
@@ -786,7 +791,9 @@ function SkuForm({
       'w-full min-w-0 h-13 bg-sunken border border-line rounded-[16px] px-3.5 text-base text-fg outline-none focus:border-accent'
     const label = 'flex flex-col gap-1.5 min-w-0 text-xs text-muted'
     return (
-      <div className="space-y-3 md:bg-raised md:border md:border-line2 md:rounded-[28px] md:p-5">
+      // `listing-form-panel`: on a landscape iPad the panel is the column's
+      // full height and scrolls inside itself (index.css, Studio iPad).
+      <div className="listing-form-panel space-y-3 md:bg-raised md:border md:border-line2 md:rounded-[28px] md:p-5">
         {/* The next SKU is on the photo; this row keeps the prefix editor and
             Bulk add one tap away, each a full-size target. */}
         <div className="flex items-center gap-2 -my-1">

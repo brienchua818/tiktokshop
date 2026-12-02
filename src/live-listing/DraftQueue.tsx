@@ -1512,6 +1512,12 @@ export function StockSheet({
   const [waiting, setWaiting] = useState(false)
   /** Closed or gone: a busy write waiting for its next try must not make it. */
   const abandoned = useRef(false)
+  /**
+   * Studio's confirmation chip, "+5 sent · now 7" (design canvas, 30 Nov):
+   * the step that went and TikTok's figure after it. Classic never shows it.
+   */
+  const [sent, setSent] = useState('')
+  const studio = useSkin() === 'studio'
   useEffect(() => {
     // Reset on mount as well: StrictMode mounts twice in development, and
     // the first unmount would leave the sheet abandoned from the start.
@@ -1570,6 +1576,7 @@ export function StockSheet({
   async function write<T>(send: () => Promise<T>, saying: string, what: string): Promise<T | null> {
     setBusy(saying)
     setError('')
+    setSent('')
     try {
       for (let attempt = 0; ; attempt++) {
         try {
@@ -1659,6 +1666,12 @@ export function StockSheet({
       'stock change',
     )
     // TikTok's number, not ours. "Set to 31" is a promise; "31 left" is a fact.
+    if (r)
+      setSent(
+        'delta' in body
+          ? `${body.delta > 0 ? '+' : '−'}${Math.abs(body.delta)} sent · now ${r.after}`
+          : `Set to ${body.absolute} · now ${r.after}`,
+      )
     if (r) await onDone(`${r.identifier || v.variant}: ${r.after} left, was ${r.before}.`, { stock_available: r.after })
   }
 
@@ -1694,6 +1707,293 @@ export function StockSheet({
           ? ` The listing's copy under review still shows $${r.before}. Pushes from this app keep $${r.after}; check this price again once TikTok finishes reviewing the listing.`
           : ''),
       { price: r.after },
+    )
+  }
+
+  // Busy, retrying, outcome unknown, refused, and what publishing means: the
+  // same lines in both styles.
+  const notes = (
+    <>
+      {busy && !retrying && <p className="text-xs text-info">{busy}</p>}
+      {retrying && <p className="text-xs text-warn">{retrying}</p>}
+      {unknown && (
+        <p className="text-xs text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2">
+          {unknown}
+        </p>
+      )}
+      {error && <p className="text-xs text-bad">{error}</p>}
+      <p className="text-xs text-ghost">
+        Stock and price changes publish immediately. Adding a variation is what sends the
+        listing back through review; this does not.
+      </p>
+    </>
+  )
+
+  if (studio) {
+    /**
+     * Studio's sheet, as the design canvas draws it (30 Nov): photo, name and
+     * the stock in big green; solid +1 +5 +10 +20; outlined −1 −5 −10 and
+     * Exact in one row; then the price, its button saying which way it moves;
+     * then the cost, shown for reference. Every control and refusal of the
+     * Classic sheet is here, wired to the same handlers — only the look moved.
+     */
+    const eyebrow = 'font-mono text-[11px] tracking-[0.12em] uppercase text-muted'
+    const name = nameWithoutIdentifier(v.variant, v.identifier) || v.variant
+    // Which way the price moves, said on the button: "Drop to $21.90" reads
+    // as a decision, where "Save price" made the operator work it out.
+    const priceAction = !priceChanged
+      ? 'Save price'
+      : currentCents === null
+        ? `Set to $${nextText}`
+        : nextCents! < currentCents
+          ? `Drop to $${nextText}`
+          : `Raise to $${nextText}`
+    // The cost goes to the purchase order only, and the backend has no write
+    // for it after a variation is listed (30 Nov), so it is shown, not edited:
+    // an input here would take a figure and keep it nowhere. Same rule as the
+    // row's "no cost": nothing for a Seller Center row or an older backend.
+    const showCost = !v.external && v.cost !== undefined
+    const costCurrency = v.cost_currency === 'USD' ? 'USD' : 'SGD'
+    return (
+      <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center">
+        <div className="absolute inset-0 bg-scrim" onClick={canClose ? close : undefined} />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${priceOffered ? 'Stock and price' : 'Stock'} for ${label}`}
+          className="relative w-full sm:max-w-[390px] max-h-full overflow-y-auto bg-surface border-t sm:border border-line rounded-t-[2rem] sm:rounded-[2rem] px-[18px] pt-2.5 pb-[max(1.375rem,env(safe-area-inset-bottom))] space-y-4"
+        >
+          <span aria-hidden="true" className="block mx-auto w-10 h-[5px] rounded-full bg-line3" />
+          <div className="flex items-start gap-3">
+            {v.image_url ? (
+              <img src={v.image_url} alt="" className="w-16 h-16 rounded-[18px] object-cover shrink-0" />
+            ) : (
+              <div className="w-16 h-16 rounded-[18px] shrink-0 bg-chip flex items-center justify-center text-ghost text-xs">
+                {v.external ? 'SC' : '—'}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-lg font-semibold text-fg leading-snug break-words">
+                <span className="font-mono font-bold text-identifier">{v.identifier || 'Seller Center'}</span>{' '}
+                {name}
+              </p>
+              {/* Sold out says so in red: green "0 left" read as fine. */}
+              <p className={`mt-1.5 text-[22px] font-bold leading-tight tabular-nums ${now > 0 ? 'text-ok' : 'text-bad'}`}>
+                {now > 0 ? `${now} left on TikTok` : 'Sold out on TikTok'}
+              </p>
+              {v.sold !== null && v.sold > 0 && <p className="text-[13px] text-faint mt-0.5">{v.sold} sold</p>}
+            </div>
+            <button
+              onClick={close}
+              disabled={!canClose}
+              className="min-h-11 min-w-11 rounded-full bg-chip2 inline-flex items-center justify-center text-muted shrink-0 disabled:opacity-40"
+              aria-label="Close"
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+
+          {mode === 'add' ? (
+            <div className="space-y-2">
+              <p className={eyebrow}>Add stock</p>
+              <div className="grid grid-cols-4 gap-2">
+                {[1, 5, 10, 20].map((n) => (
+                  <button
+                    key={n}
+                    onClick={() => void changeStock({ delta: n })}
+                    disabled={locked}
+                    aria-label={`Add ${n}`}
+                    className="min-h-14 rounded-[16px] bg-fg text-ink disabled:opacity-40 text-[17px] font-bold"
+                  >
+                    +{n}
+                  </button>
+                ))}
+              </div>
+              {sent && (
+                <p
+                  role="status"
+                  className="inline-flex items-center min-h-[30px] px-3 rounded-full bg-ok-tint text-ok text-[13px] tabular-nums"
+                >
+                  {sent}
+                </p>
+              )}
+              <p className={`${eyebrow} pt-1.5`}>Take off</p>
+              <div className="grid grid-cols-4 gap-2">
+                {[1, 5, 10].map((n) => {
+                  // TikTok's floor is 1, as in Classic: greyed out on the
+                  // number shown, refused by name if sales got there first.
+                  const belowFloor = now - n < 1
+                  return (
+                    <button
+                      key={n}
+                      onClick={() => void changeStock({ delta: -n })}
+                      disabled={locked || belowFloor}
+                      aria-label={`Take ${n} off`}
+                      title={belowFloor ? `Only ${now} left, and TikTok cannot go below 1` : undefined}
+                      className="min-h-12 rounded-[16px] border border-line3 bg-transparent hover:bg-chip disabled:opacity-40 text-[15px] text-fg2"
+                    >
+                      −{n}
+                    </button>
+                  )
+                })}
+                {/* Classic's "Set an exact number instead", as the fourth
+                    take-off button the design gives it. */}
+                <button
+                  onClick={() => setMode('set')}
+                  disabled={locked}
+                  aria-label="Exact number"
+                  className="min-h-12 rounded-[16px] border border-line3 bg-transparent hover:bg-chip disabled:opacity-40 text-[13px] text-fg2"
+                >
+                  Exact
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <label htmlFor="stock-sheet-exact" className={`block ${eyebrow}`}>
+                Exact stock
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="stock-sheet-exact"
+                  inputMode="numeric"
+                  value={exact}
+                  onChange={(e) => setExact(e.target.value)}
+                  placeholder={String(now)}
+                  aria-label="Exact stock"
+                  className="flex-1 min-w-0 bg-sunken border border-line rounded-[16px] px-4 h-[52px] text-lg text-fg tabular-nums outline-none focus:border-accent"
+                />
+                <button
+                  onClick={() => void changeStock({ absolute: Number(exact), expected_before: now })}
+                  disabled={locked || !/^\d+$/.test(exact.trim()) || Number(exact) < 1}
+                  className="min-h-[52px] px-5 rounded-[16px] bg-fg text-ink disabled:opacity-40 text-[15px] font-bold shrink-0"
+                >
+                  Set
+                </button>
+              </div>
+              {sent && (
+                <p
+                  role="status"
+                  className="inline-flex items-center min-h-[30px] px-3 rounded-full bg-ok-tint text-ok text-[13px] tabular-nums"
+                >
+                  {sent}
+                </p>
+              )}
+              <p className="text-xs text-faint">
+                1 to 99,999. TikTok cannot set a variation to zero — remove it instead. If sales
+                have moved it off {now} by the time this arrives, nothing changes and you are told.
+              </p>
+              <button
+                onClick={() => setMode('add')}
+                disabled={locked}
+                className="min-h-11 w-full text-xs text-muted underline disabled:opacity-40"
+              >
+                Back to adding and taking off
+              </button>
+            </div>
+          )}
+
+          {priceOffered && (
+            <>
+              <div className="h-px bg-hair" />
+              <div className="space-y-2">
+                <label htmlFor="stock-sheet-price" className={`block ${eyebrow}`}>
+                  Price · buyers pay
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="stock-sheet-price"
+                    inputMode="decimal"
+                    value={priceText}
+                    onChange={(e) => {
+                      // As Classic: a decimal comma, and a typed "$", are read out.
+                      setPriceText(e.target.value.replace(/,/g, '.').replace(/^\s*\$/, ''))
+                      setConfirming(false)
+                    }}
+                    disabled={locked}
+                    aria-label="New price"
+                    className={`flex-1 min-w-0 bg-sunken border ${
+                      priceChanged ? 'border-accent' : 'border-line'
+                    } rounded-[16px] px-4 h-[52px] text-lg text-fg tabular-nums outline-none focus:border-accent disabled:opacity-60`}
+                  />
+                  <button
+                    onClick={() => void savePrice()}
+                    // Off while it asks, as in Classic: a double tap's second
+                    // tap must not be the confirmation.
+                    disabled={locked || !priceChanged || confirming}
+                    className="min-h-[52px] px-[18px] rounded-[16px] bg-accent hover:bg-accent-hover disabled:opacity-40 text-[15px] font-bold text-ink whitespace-nowrap shrink-0"
+                  >
+                    {priceAction}
+                  </button>
+                </div>
+                {/* The design's helper. "Tap again" only where the sheet
+                    really asks again — a price far from the current one. */}
+                <p className="text-xs text-faint tabular-nums">
+                  Now ${currentText}.{farOff && !confirming ? ' You will be asked to confirm.' : ''} Goes live straight
+                  away.
+                </p>
+                {confirming && currentCents !== null && nextCents !== null && (
+                  <div className="space-y-2">
+                    <p className="text-xs text-warn">
+                      {nextCents > currentCents
+                        ? `That is more than three times the current $${currentText}.`
+                        : `That is under a third of the current $${currentText}.`}{' '}
+                      Check it, then confirm if ${nextText} is right.
+                    </p>
+                    <button
+                      onClick={() => void savePrice()}
+                      disabled={locked}
+                      className="min-h-[52px] w-full rounded-[16px] bg-warn-solid text-on-warn disabled:opacity-40 text-[15px] font-bold"
+                    >
+                      Yes, set ${nextText}
+                    </button>
+                  </div>
+                )}
+                {priceProblem && priceText.trim() !== v.price.trim() && (
+                  <p className="text-xs text-bad">{priceProblem}</p>
+                )}
+              </div>
+            </>
+          )}
+
+          {showCost && (
+            <div className="space-y-2">
+              <p id="stock-sheet-cost" className={eyebrow}>
+                Cost each · never on TikTok
+              </p>
+              <div role="group" aria-labelledby="stock-sheet-cost" className="flex items-stretch gap-2">
+                <p
+                  className={`flex-1 min-w-0 flex items-center bg-sunken border border-line rounded-[16px] px-4 h-[52px] text-lg tabular-nums ${
+                    v.cost ? 'text-fg' : 'text-warn'
+                  }`}
+                >
+                  {v.cost || 'No cost typed'}
+                </p>
+                {/* The currency the cost was typed in, drawn as the design's
+                    toggle but not a control: there is nothing to switch. */}
+                <span className="sr-only">in {costCurrency}</span>
+                <span aria-hidden="true" className="flex shrink-0 p-1 rounded-[16px] bg-chip2">
+                  {(['SGD', 'USD'] as const).map((c) => (
+                    <span
+                      key={c}
+                      className={`w-[52px] flex items-center justify-center rounded-[12px] text-[13px] ${
+                        c === costCurrency ? 'bg-fg text-ink font-semibold' : 'text-ghost'
+                      }`}
+                    >
+                      {c}
+                    </span>
+                  ))}
+                </span>
+              </div>
+              <p className="text-xs text-faint">
+                As typed when it was listed. It goes to the purchase order only.
+              </p>
+            </div>
+          )}
+
+          {notes}
+        </div>
+      </div>
     )
   }
 
@@ -1868,18 +2168,7 @@ export function StockSheet({
           </div>
         )}
 
-        {busy && !retrying && <p className="text-xs text-info">{busy}</p>}
-        {retrying && <p className="text-xs text-warn">{retrying}</p>}
-        {unknown && (
-          <p className="text-xs text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2">
-            {unknown}
-          </p>
-        )}
-        {error && <p className="text-xs text-bad">{error}</p>}
-        <p className="text-xs text-ghost">
-          Stock and price changes publish immediately. Adding a variation is what sends the
-          listing back through review; this does not.
-        </p>
+        {notes}
       </div>
     </div>
   )

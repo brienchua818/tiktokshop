@@ -1343,6 +1343,43 @@ var LAST_RETURNS_PREFIX = 'LAST_RETURNS_';
 var SYNC_RETURNS_BACKFILL_H = 720;
 
 /**
+ * The returns pass runs at most this often per shop, whatever the shop's tier
+ * (30 Nov).
+ *
+ * It ran on every firing a shop was synced — once a minute through a stream —
+ * and the Log showed TS-ORD-30 "Too many requests (TikTok 36009002)" a few
+ * times a day: the orders pass, the pushes and the returns pass all draw on the
+ * same per-shop allowance. A refund is decided over days, not minutes, and
+ * nothing on screen during a broadcast waits on one, so ten minutes late costs
+ * nothing; the orders pass, which the live sold count does wait on, keeps its
+ * every-minute pace untouched.
+ */
+var RETURNS_EVERY_MIN = 10;
+
+/**
+ * After TikTok throttles the returns pass (36009002 or HTTP 429), the next try
+ * waits 10, 20, 40, then 60 minutes, and the first success puts it back on
+ * RETURNS_EVERY_MIN.
+ *
+ * The first step is the normal cadence, not five minutes: a shop that has just
+ * been throttled must never be asked sooner than a healthy one would be. Each
+ * step is one attempt and one Log line, where a throttled shop used to write a
+ * failure every minute.
+ */
+var RETURNS_BACKOFF_FIRST_MIN = 10;
+var RETURNS_BACKOFF_MAX_MIN = 60;
+
+/**
+ * Every shop's returns pace, in ONE Script Property as JSON:
+ * `{ "HZ": { "at": <ms of the last attempt>, "throttles": <in a row> } }`.
+ *
+ * One key for all shops, not one per shop: the project is near the point where
+ * the Script Properties editor turns read-only (Brien hit it at 50+), and a
+ * pace is a few dozen characters.
+ */
+var RETURNS_PACE_KEY = 'RETURNS_PACE';
+
+/**
  * How far behind its watermark each sync asks again.
  *
  * TikTok does not index a change the instant it stamps it. An order whose
@@ -1526,6 +1563,50 @@ function syncEveryMinutes_(sinceActivityMs) {
   if (hours <= SYNC_TAIL_HOURS) return SYNC_TAIL_EVERY_MIN;
   if (hours <= SYNC_DORMANT_DAYS * 24) return SYNC_DORMANT_EVERY_MIN;
   return 0;
+}
+
+/**
+ * Every shop's returns pace from its one property (RETURNS_PACE_KEY). Anything
+ * unreadable is "no pace yet", which only means the next pass runs: never a
+ * reason to skip one.
+ */
+function returnsPace_(text) {
+  try {
+    var parsed = JSON.parse(String(text || '{}'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+/** Minutes to wait after an attempt, from how many throttles in a row ended it. */
+function returnsWaitMin_(throttles) {
+  var n = Number(throttles) || 0;
+  if (n <= 0) return RETURNS_EVERY_MIN;
+  return Math.min(RETURNS_BACKOFF_MAX_MIN, RETURNS_BACKOFF_FIRST_MIN * Math.pow(2, n - 1));
+}
+
+/**
+ * Whether the returns pass is due for this shop now. Pure, so the cadence and
+ * the back-off can be asserted without a clock.
+ *
+ * The same thirty seconds of slack as shopsToSync_, and for the same reason:
+ * the timer does not fire on the second, and a pass stamped at 10:00:05 is due
+ * at the firing near 10:10, not the one near 10:11. A stamp in the future (a
+ * clock that went back) is treated as due rather than waited out.
+ */
+function returnsDue_(pace, shopId, nowMs) {
+  var entry = pace && pace[shopId];
+  var at = Number(entry && entry.at) || 0;
+  if (!at || at > nowMs) return true;
+  return nowMs - at >= returnsWaitMin_(entry.throttles) * 60000 - 30000;
+}
+
+/** TikTok said "too many requests": business code 36009002 or HTTP 429. */
+function returnsThrottled_(err) {
+  if (!err) return false;
+  if (err.throttled) return true;
+  return /\(TikTok 36009002\)/.test(String(err.message || err));
 }
 
 /**
@@ -1946,12 +2027,16 @@ function syncRecentOrdersOnce_() {
     var at = Number(listed[id] || 0);
     return Boolean(at) && syncEveryMinutes_(startedMs - at) === SYNC_EVERY_MINUTES;
   };
+  // Read from the run's one snapshot and kept here as the run changes it, so
+  // every shop's write carries the others' paces too (RETURNS_PACE_KEY).
+  var pace = returnsPace_(snapshot[RETURNS_PACE_KEY]);
 
   shops.forEach(function (shopId) {
     try {
       // Stamped before the work, so a shop whose sync keeps failing is still
       // retried at its tier's pace rather than on every firing.
-      props.setProperty(LAST_SYNC_RUN_PREFIX + shopId, String(Date.now()));
+      var shopStartMs = Date.now();
+      props.setProperty(LAST_SYNC_RUN_PREFIX + shopId, String(shopStartMs));
 
       /**
        * Ask only for what has changed. Usually nothing.
@@ -2001,7 +2086,21 @@ function syncRecentOrdersOnce_() {
        * past. Separate here also means a shop whose returns scope is not yet
        * granted still gets its orders — the failure is contained to the pass
        * that needs the permission.
+       *
+       * At most every RETURNS_EVERY_MIN, and further apart after a throttle
+       * (30 Nov). A pass not yet due is skipped whole: no request, no write.
+       * Its watermark and memo are untouched, and the query has no upper
+       * bound, so the next pass that does run asks from that same watermark
+       * and nothing changed in between is skipped.
        */
+      if (!returnsDue_(pace, shopId, shopStartMs)) return;
+      var throttlesBefore = Number(pace[shopId] && pace[shopId].throttles) || 0;
+      // Stamped with when this shop's turn began, not when the pass starts: a
+      // shop in the ten-minute tier whose orders pass took a few minutes
+      // would otherwise find its returns not yet due at its next turn, and
+      // read refunds every twenty minutes instead of ten.
+      pace[shopId] = { at: shopStartMs, throttles: throttlesBefore };
+      props.setProperty(RETURNS_PACE_KEY, JSON.stringify(pace));
       try {
         var returnsKey = LAST_RETURNS_PREFIX + shopId;
         var returnsSeenKey = RETURNS_SEEN_PREFIX + shopId;
@@ -2050,8 +2149,26 @@ function syncRecentOrdersOnce_() {
             props.setProperty(returnsSeenKey, keptReturns.text);
           }
         }
+        // Back on the normal pace. Written only when it was off it, so a
+        // healthy pass costs the one write above.
+        if (throttlesBefore) {
+          pace[shopId] = { at: shopStartMs, throttles: 0 };
+          props.setProperty(RETURNS_PACE_KEY, JSON.stringify(pace));
+        }
       } catch (e) {
-        warn_('TS-ORD-30', shopId + ': returns sync failed (orders are unaffected): ' + e);
+        var throttled = returnsThrottled_(e);
+        var detail = shopId + ': returns sync failed (orders are unaffected): ' + e;
+        if (throttled) {
+          // One step of the back-off, one Log line. The next attempt is the
+          // next step, so a throttle that lasts an hour writes three or four
+          // lines, not sixty. Any other failure keeps the pace it had.
+          var throttles = throttlesBefore + 1;
+          pace[shopId] = { at: shopStartMs, throttles: throttles };
+          props.setProperty(RETURNS_PACE_KEY, JSON.stringify(pace));
+          detail += '. Rate-limited ' + throttles + ' time(s) in a row; the returns pass waits ' +
+            returnsWaitMin_(throttles) + ' min before trying again.';
+        }
+        warn_('TS-ORD-30', detail);
       }
     } catch (e) {
       // One shop failing must not stop the others, and must not disable the
@@ -2222,7 +2339,13 @@ function ttSearchReturns_(prefix, sinceEpoch, pageToken) {
   var r = ttFetch_(prefix, 'post', '/return_refund/202309/returns/search', query, {
     update_time_ge: Number(sinceEpoch)
   });
-  if (r.code !== 0) throw fail_('TS-ORD-28', 'Could not read returns: ' + ttReason_(r));
+  // Marked, so the background sync can tell a throttle (back off) from any
+  // other failure (try again at the normal pace). See RETURNS_BACKOFF_FIRST_MIN.
+  if (r.code !== 0) {
+    throw fail_('TS-ORD-28', 'Could not read returns: ' + ttReason_(r), {
+      throttled: r.code === 36009002 || Number(r.httpStatus) === 429
+    });
+  }
   var data = r.data || {};
   return { returns: data.return_orders || [], nextPageToken: data.next_page_token || '' };
 }

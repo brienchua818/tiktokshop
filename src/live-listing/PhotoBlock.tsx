@@ -201,8 +201,11 @@ function StudioPhotoBlock({
   const tapArea = 'absolute inset-x-0 top-0 bottom-[4.5rem]'
   return (
     <div className="space-y-2">
+      {/* `studio-photo-square`: beside the list on a landscape iPad the
+          square is capped by the screen's height, so the fields and List fit
+          under it without scrolling (index.css, Studio iPad, 30 Nov). */}
       <div
-        className={`relative w-full aspect-square overflow-hidden rounded-[28px] border bg-sunken ${
+        className={`studio-photo-square relative w-full aspect-square overflow-hidden rounded-[28px] border bg-sunken ${
           preview || camera.live ? 'border-line2' : 'border-dashed border-line3'
         }`}
       >

@@ -158,7 +158,7 @@ ${src}
     photoCandidates_, PHOTO_FETCH_PX, identifierFromVariation_, describeResolution_,
     MAX_SKUS_PER_PRODUCT, VALUE_NAME_MAX, VARIANT_ATTRIBUTE_NAME,
     normaliseRole_, canList_, isAdmin_, ROLE_ADMIN, ROLE_LISTER, ROLE_PENDING, ROLE_BLOCKED,
-    skuImageUrl_,
+    skuImageUrl_, ttProductFrom_,
     groupVariationSales_, salesIndex_, salesFor_, UNSOLD_STATUSES,
     withVariantImages_, touchLastSeen_, LAST_SEEN_TTL_S,
     findUser_, usersForAuth_, invalidateUsersCache_, USERS_CACHE_TTL_S, usersVersion_,
@@ -196,6 +196,10 @@ ${src}
     SYNC_FILTER_TOLERANCE_S: typeof SYNC_FILTER_TOLERANCE_S === 'number' ? SYNC_FILTER_TOLERANCE_S : undefined,
     SYNC_BUDGET_MS: typeof SYNC_BUDGET_MS === 'number' ? SYNC_BUDGET_MS : undefined,
     SYNC_STATE_MAX_CHARS: typeof SYNC_STATE_MAX_CHARS === 'number' ? SYNC_STATE_MAX_CHARS : undefined,
+    returnsPace_: typeof returnsPace_ === 'function' ? returnsPace_ : undefined,
+    returnsDue_: typeof returnsDue_ === 'function' ? returnsDue_ : undefined,
+    returnsWaitMin_: typeof returnsWaitMin_ === 'function' ? returnsWaitMin_ : undefined,
+    RETURNS_PACE_KEY: typeof RETURNS_PACE_KEY === 'string' ? RETURNS_PACE_KEY : undefined,
     // The real column lists, captured before any test narrows one with
     // __setHeaders, so a test that needs the true shape of a tab can have it.
     __realHeaders: JSON.parse(JSON.stringify(HEADERS)),
@@ -3086,6 +3090,12 @@ function describe_backgroundSync() {
       return { code: 0, data: { orders: p.items, next_page_token: p.next } }
     }
     if (path === '/return_refund/202309/returns/search') {
+      // A throttle, as TikTok sends it: business code 36009002 on a 200, or
+      // HTTP 429. ttFetch_ asks once more, so one pass is two of these.
+      const throttle = typeof st.throttleReturns === 'function' ? st.throttleReturns(query.shop_cipher) : st.throttleReturns
+      if (throttle === 429) return { __http: 429, code: 1, message: 'Too many requests (stub)' }
+      if (throttle) return { code: 36009002, message: 'Too many requests (stub)' }
+      if (st.failReturns) return { code: 12019999, message: 'returns scope not granted (stub)' }
       const list = st.returns.filter((r) => r.update_time >= body.update_time_ge)
         .sort((a, b) => b.create_time - a.create_time)
       const p = slice(list)
@@ -3094,7 +3104,7 @@ function describe_backgroundSync() {
     if (path.indexOf('/product/202309/products/') === 0 && st.product) return { code: 0, data: st.product }
     return { code: 12052001, message: 'not stubbed: ' + path }
   }
-  const reply = (body) => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(body) })
+  const reply = (body) => ({ getResponseCode: () => body.__http || 200, getContentText: () => JSON.stringify(body) })
   const tiktok = {
     fetch: (url, opts) => reply(answer(url, opts)),
     fetchAll: (batch) => batch.map((b) => reply(answer(b.url, b))),
@@ -3129,6 +3139,7 @@ function describe_backgroundSync() {
       clockMs: T * 1000, run: 0, calls: [], orders: [], returns: [], strays: [], product: null,
       perCallMs: 0, ignoreUpdateFilter: false, tokensDieBetweenRuns: false,
       orderSearches: 0, onOrderSearch: null, ordersFor: null, beforeWrite: null, failOn: null,
+      throttleReturns: false, failReturns: false,
     })
     lockState.refused = false
     lockState.acquisitions = 0
@@ -3225,10 +3236,11 @@ function describe_backgroundSync() {
     eq(searches('returns/search').pop().body.update_time_ge, T - 600 - OVERLAP)
     eq(authState.props.LAST_RETURNS_HZ, String(T - 300), 'TikTok\'s stamp, not ours')
     st.returns.push(ret('r2', T - 350))
-    run()
+    // Ten minutes on: the returns pass runs at most every RETURNS_EVERY_MIN (30 Nov).
+    run(T + 600)
     eq(rowsOf('Returns').map((r) => r.return_id).sort(), ['r1', 'r2'])
     eq(logs.filter((l) => l[2] === 'sync_returns').length, 2, 'r2 written, r1 not again')
-    run()
+    run(T + 1200)
     eq(logs.filter((l) => l[2] === 'sync_returns').length, 2, 'an idle run writes no returns')
   })
 
@@ -3331,6 +3343,146 @@ function describe_backgroundSync() {
     eq(cacheState.store.sync_running, undefined, 'and it is released when the run ends')
   })
 
+  // ── the returns pass's own pace (30 Nov) ──
+  //
+  // "[TS-ORD-30] HZ: returns sync failed (orders are unaffected): Error: Could
+  // not read returns: Too many requests ... (TikTok 36009002)", a few times a
+  // day: the pass ran on every one-minute firing through a stream.
+
+  const returnsRuns = () => [...new Set(searches('returns/search').map((c) => c.run))]
+  const paceOf = () => JSON.parse(authState.props[gs.RETURNS_PACE_KEY] || '{}')
+
+  test('the returns wait: ten minutes, then 10, 20, 40 and at most 60 after throttles in a row', () => {
+    eq([0, 1, 2, 3, 4, 5, 9].map((n) => gs.returnsWaitMin_(n)), [10, 10, 20, 40, 60, 60, 60])
+    eq(gs.returnsPace_('not json'), {}, 'an unreadable pace is "none yet": the pass runs')
+    eq(gs.returnsPace_('[1]'), {})
+    eq(gs.returnsPace_(''), {})
+    const at = T * 1000
+    eq(gs.returnsDue_({}, 'HZ', at), true, 'never run: due')
+    eq(gs.returnsDue_({ HZ: { at, throttles: 0 } }, 'HZ', at + 9 * 60000), false)
+    eq(gs.returnsDue_({ HZ: { at: at + 5000, throttles: 0 } }, 'HZ', at + 10 * 60000), true,
+      'thirty seconds of slack: a firing a few seconds early is not pushed back ten minutes')
+    eq(gs.returnsDue_({ HZ: { at, throttles: 2 } }, 'HZ', at + 19 * 60000), false)
+    eq(gs.returnsDue_({ HZ: { at, throttles: 2 } }, 'HZ', at + 20 * 60000), true)
+    eq(gs.returnsDue_({ HZ: { at: at + 3600000, throttles: 4 } }, 'HZ', at), true, 'a stamp in the future is not waited out')
+    eq(gs.returnsDue_({ TM: { at, throttles: 4 } }, 'HZ', at + 60000), true, 'per shop')
+  })
+
+  test('during a stream orders are read every minute and returns every ten', () => {
+    install()
+    st.orders = [order('o1', T - 30)]
+    for (let i = 0; i <= 20; i++) run(T + i * 60)
+    eq(new Set(searches('orders/search').map((c) => c.run)).size, 21, 'orders: every firing, unchanged')
+    eq(returnsRuns(), [1, 11, 21], 'returns: at 0, 10 and 20 minutes')
+    eq(warned('TS-ORD-30'), 0)
+  })
+
+  test('a shop on the ten-minute tier still reads returns every ten minutes, not every twenty', () => {
+    // The pace is stamped when the shop's turn starts, so a slow orders pass
+    // does not push its returns to the following turn.
+    install({ LAST_LISTED_HZ: String((T - 20 * 3600) * 1000) })
+    st.perCallMs = 90 * 1000
+    run(T)
+    for (let i = 1; i <= 20; i++) run(T + i * 60)
+    eq(returnsRuns(), [1, 11, 21])
+  })
+
+  test('a throttled returns pass backs off 10, 20, 40, 60 min with one warning a step, and resets on success', () => {
+    install()
+    st.throttleReturns = true
+    const start = T
+    // Every minute for three and a quarter hours, still inside the live tier.
+    for (let m = 0; m <= 195; m++) run(start + m * 60)
+    eq(returnsRuns().map((r) => r - 1), [0, 10, 30, 70, 130, 190], 'minutes of each attempt')
+    eq(new Set(searches('orders/search').map((c) => c.run)).size, 196, 'orders asked every minute throughout')
+    eq(warned('TS-ORD-30'), 6, 'one Log line per attempt, not one per minute')
+    const lines = logs.filter((l) => String(l[4]).indexOf('[TS-ORD-30]') === 0).map((l) => String(l[4]))
+    eq(lines[0].indexOf('36009002') > 0, true, "TikTok's number is kept")
+    eq(lines.map((l) => (l.match(/waits (\d+) min/) || [])[1]), ['10', '20', '40', '60', '60', '60'])
+    eq(paceOf().HZ.throttles, 6)
+
+    st.throttleReturns = false
+    st.returns = [ret('r1', start + 100)]
+    let m = 196
+    while (returnsRuns().length === 6) run(start + (m++) * 60)
+    eq(m - 1, 250, 'tried again 60 minutes after the last throttle')
+    eq(rowsOf('Returns').map((r) => r.return_id), ['r1'])
+    eq(paceOf().HZ.throttles, 0, 'a success puts it back on the normal pace')
+    eq(warned('TS-ORD-30'), 6, 'and says nothing')
+    for (let k = 0; k < 10; k++) run(start + (m++) * 60)
+    eq(returnsRuns().length, 8, 'ten minutes later, not sixty')
+  })
+
+  test('HTTP 429 is a throttle too', () => {
+    install()
+    st.throttleReturns = 429
+    run(T)
+    eq(paceOf().HZ.throttles, 1)
+    run(T + 600)
+    eq(paceOf().HZ.throttles, 2)
+  })
+
+  test('a failure that is not a throttle keeps the normal pace and does not back off', () => {
+    install()
+    st.failReturns = true
+    for (let m = 0; m <= 20; m++) run(T + m * 60)
+    eq(returnsRuns(), [1, 11, 21])
+    eq(paceOf().HZ.throttles, 0)
+    // Logged as before; warn_ folds the same words repeated inside ten minutes.
+    eq(warned('TS-ORD-30') >= 1, true)
+  })
+
+  test('every shop shares one pace property, and the pass adds no other key', () => {
+    install({
+      TM_APP_KEY: 'k', TM_APP_SECRET: 's', TM_ACCESS_TOKEN: 't', TM_SHOP_CIPHER: 'c-tm',
+      TM_ACCESS_EXPIRES: String(T + 60 * 86400), LAST_LISTED_TM: String((T - 60) * 1000),
+      PM_APP_KEY: 'k', PM_APP_SECRET: 's', PM_ACCESS_TOKEN: 't', PM_SHOP_CIPHER: 'c-pm',
+      PM_ACCESS_EXPIRES: String(T + 60 * 86400), LAST_LISTED_PM: String((T - 120) * 1000),
+    })
+    // PM throttled, the others not: the back-off is per shop.
+    st.throttleReturns = (cipher) => cipher === 'c-pm'
+    const before = Object.keys(authState.props)
+    for (let m = 0; m <= 10; m++) run(T + m * 60)
+    const added = Object.keys(authState.props).filter((k) => before.indexOf(k) < 0)
+    eq(added.filter((k) => /PACE/.test(k)), [gs.RETURNS_PACE_KEY], 'one pace key for three shops')
+    eq(added.filter((k) => /RETURN/.test(k) && k !== gs.RETURNS_PACE_KEY &&
+      !/^(LAST_RETURNS_|RETURNS_SEEN_)/.test(k)), [], 'and no new per-shop key')
+    const pace = paceOf()
+    eq(Object.keys(pace).sort(), ['HZ', 'PM', 'TM'])
+    eq([pace.HZ.throttles, pace.TM.throttles, pace.PM.throttles], [0, 0, 2])
+    eq(authState.props[gs.RETURNS_PACE_KEY].length < 200, true, 'a few dozen characters a shop')
+    const perShop = (cipher) => [...new Set(searches('returns/search')
+      .filter((c) => c.query.shop_cipher === cipher).map((c) => c.run))]
+    eq(perShop('c'), [1, 11])
+    eq(perShop('c-tm'), [1, 11])
+    eq(perShop('c-pm'), [1, 11], 'PM: first throttle waits ten minutes, like a healthy shop')
+  })
+
+  test('a deferred or throttled pass resumes from its watermark: nothing is skipped', () => {
+    install({ LAST_RETURNS_HZ: String(T - 600) })
+    st.returns = [ret('r1', T - 300)]
+    run(T)
+    eq(authState.props.LAST_RETURNS_HZ, String(T - 300))
+    // Changed while the pass is not due, and one indexed late, inside the overlap.
+    st.returns.push(ret('r2', T + 100), ret('late', T - 330))
+    for (let m = 1; m < 10; m++) run(T + m * 60)
+    eq(searches('returns/search').filter((c) => c.run > 1).length, 0, 'deferred: not asked')
+    eq(authState.props.LAST_RETURNS_HZ, String(T - 300), 'and the watermark has not moved')
+    // Throttled when it comes due: the watermark still does not move.
+    st.throttleReturns = true
+    run(T + 600)
+    eq(authState.props.LAST_RETURNS_HZ, String(T - 300))
+    eq(rowsOf('Returns').map((r) => r.return_id), ['r1'])
+    st.throttleReturns = false
+    st.returns.push(ret('r3', T + 900))
+    for (let m = 11; m <= 20; m++) run(T + m * 60)
+    const resumed = searches('returns/search').filter((c) => c.run === 21)
+    eq(resumed.length, 1, 'the next attempt is ten minutes after the throttle')
+    eq(resumed[0].body.update_time_ge, T - 300 - OVERLAP, 'from the same watermark, with the overlap')
+    eq(rowsOf('Returns').map((r) => r.return_id).sort(), ['late', 'r1', 'r2', 'r3'])
+    eq(authState.props.LAST_RETURNS_HZ, String(T + 900))
+  })
+
   test('the morning after, TikTok is asked every ten minutes, not every minute', () => {
     install({ LAST_LISTED_HZ: String((T - 20 * 3600) * 1000) })
     run(T)
@@ -3360,7 +3512,7 @@ function describe_backgroundSync() {
     const count = () => withClock(() => gs.salesFor_(gs.variationSalesCached_('P1'), 'S1', 'A1'))
     eq(count().units, 1)
     st.returns = [ret('r1', T + 30, 'li-o1')]
-    run()
+    run(T + 600)
     eq(count().units, 0)
     eq(count().refunded, 1)
   })
@@ -7782,6 +7934,200 @@ function describe_collision() {
     gs.__setHeaders('SKUs', realSkus); gs.__setSheetImpl(realSheet); gs.invalidateRead_(); CACHE.store = {}
   }
 }
+
+// ---------------------------------------------------------------------------
+// Products with two or more sales attributes (India, 2 Dec).
+//
+// A product made in Seller Center with Color + Pack: two SKUs share Color
+// "Black w Strap" and differ by Pack. Re-sending only the first attribute
+// collapsed them into duplicates and TikTok refused every append with 12052251
+// "A value for sale attribute ... is already in use". Every attribute of every
+// SKU is now restated; a shape that cannot be restated safely is refused.
+// ---------------------------------------------------------------------------
+console.log('\nmulti-attribute products — every attribute is kept')
+
+const rawSku = (id, sellerSku, attrs, qty) => ({
+  id, seller_sku: sellerSku, price: { amount: '499' },
+  inventory: [{ warehouse_id: 'WH-IN', quantity: qty || 3 }], sales_attributes: attrs,
+})
+const color = (vid, vname, img) => ({ id: 'c1', name: 'Color', value_id: vid, value_name: vname, sku_img: { uri: img } })
+const pack = (vid, vname) => ({ id: 'p1', name: 'Pack', value_id: vid, value_name: vname })
+const twoAttr = (skus) => gs.ttProductFrom_({ code: 0, data: { id: 'IN1', title: 'Bottle', main_images: [{ uri: 'main' }], skus } }, 'IN1')
+const india = () => twoAttr([
+  rawSku('s1', 'K1', [color('cv-black', 'Black w Strap ', 'img-black'), pack('pv-1', 'Pack of 1')]),
+  rawSku('s2', 'K2', [color('cv-black', 'Black w Strap ', 'img-black'), pack('pv-2', 'Pack of 2')]),
+  rawSku('s3', 'K3', [color('cv-red', 'Red', 'img-red'), pack('pv-1', 'Pack of 1')]),
+])
+const addIn = { identifier: 'A9', variantName: 'Green', price: '15.50', stock: 30, imageUri: 'img-new' }
+
+check('ttProductFrom_ keeps the first-attribute fields and adds every attribute', () => {
+  const s = india().skus[1]
+  eq([s.attributeId, s.attributeName, s.valueId, s.valueName, s.skuImgUri],
+     ['c1', 'Color', 'cv-black', 'Black w Strap ', 'img-black'])
+  eq(s.attributes, [
+    { id: 'c1', name: 'Color', valueId: 'cv-black', valueName: 'Black w Strap ', skuImgUri: 'img-black' },
+    { id: 'p1', name: 'Pack', valueId: 'pv-2', valueName: 'Pack of 2', skuImgUri: '' },
+  ])
+})
+
+check('append restates every attribute of every existing SKU, by value_id', () => {
+  const p = gs.buildAppendPayload_(india(), addIn, [])
+  eq(p.skus.slice(0, 3).map((s) => s.sales_attributes), [
+    [{ id: 'c1', value_id: 'cv-black', sku_img: { uri: 'img-black' } }, { id: 'p1', value_id: 'pv-1' }],
+    [{ id: 'c1', value_id: 'cv-black', sku_img: { uri: 'img-black' } }, { id: 'p1', value_id: 'pv-2' }],
+    [{ id: 'c1', value_id: 'cv-red', sku_img: { uri: 'img-red' } }, { id: 'p1', value_id: 'pv-1' }],
+  ])
+  eq(p.skus.filter((s) => s.id).map((s) => s.id), ['s1', 's2', 's3'])
+})
+
+check('the new SKU gets a new primary value and the first SKU\'s Pack value_id', () => {
+  const p = gs.buildAppendPayload_(india(), addIn, [])
+  const added = p.skus[p.skus.length - 1]
+  eq(added.id, undefined)
+  eq(added.seller_sku, 'A9')
+  eq(added.sales_attributes, [
+    { id: 'c1', value_name: 'A9 Green', sku_img: { uri: 'img-new' } },
+    { id: 'p1', value_id: 'pv-1' },
+  ])
+})
+
+check('a carried-forward SKU on such a product carries the first SKU\'s other values', () => {
+  const p = gs.buildAppendPayload_(india(), addIn, [keep({ id: 'tt-b1', sellerSku: 'B1' })])
+  const b1 = p.skus.find((s) => s.id === 'tt-b1')
+  eq(b1.sales_attributes, [
+    { id: 'c1', value_name: 'B1 Blue Mug', sku_img: { uri: 'img-b1' } },
+    { id: 'p1', value_id: 'pv-1' },
+  ])
+})
+
+check('an extra attribute without ids is restated by name', () => {
+  const snap = twoAttr([
+    rawSku('s1', 'K1', [color('cv-black', 'Black', 'i'), { name: 'Pack', value_name: 'Pack of 1' }]),
+    rawSku('s2', 'K2', [color('cv-black', 'Black', 'i'), { name: 'Pack', value_name: 'Pack of 2' }]),
+  ])
+  const p = gs.buildAppendPayload_(snap, addIn, [])
+  eq(p.skus[1].sales_attributes[1], { name: 'Pack', value_name: 'Pack of 2' })
+  eq(p.skus[2].sales_attributes[1], { name: 'Pack', value_name: 'Pack of 1' })
+})
+
+check('the duplicate-name guard still works on the primary attribute', () =>
+  throws(() => gs.buildAppendPayload_(twoAttr([
+    rawSku('s1', 'K1', [color('cv-a', 'A9 Green', 'i'), pack('pv-1', 'Pack of 1')]),
+    rawSku('s2', 'K2', [color('cv-a', 'A9 Green', 'i'), pack('pv-2', 'Pack of 2')]),
+  ]), addIn, []), /already on this listing/))
+
+check('the identifier guard still works on a multi-attribute product', () =>
+  throws(() => gs.buildAppendPayload_(india(), { ...addIn, identifier: 'K2' }, []), /already on this listing/))
+
+check('remove keeps every attribute on the survivors', () => {
+  const p = gs.buildRemovePayload_(india(), [], 's3')
+  eq(p.skus.map((s) => [s.id, s.sales_attributes]), [
+    ['s1', [{ id: 'c1', value_id: 'cv-black', sku_img: { uri: 'img-black' } }, { id: 'p1', value_id: 'pv-1' }]],
+    ['s2', [{ id: 'c1', value_id: 'cv-black', sku_img: { uri: 'img-black' } }, { id: 'p1', value_id: 'pv-2' }]],
+  ])
+})
+
+check('remove of one of two SKUs sharing a Color keeps the other whole', () => {
+  const p = gs.buildRemovePayload_(india(), [keep({ id: 'tt-b1', sellerSku: 'B1' })], 's1')
+  eq(p.skus.map((s) => s.id), ['s2', 's3', 'tt-b1'])
+  eq(p.skus[0].sales_attributes[1], { id: 'p1', value_id: 'pv-2' })
+  eq(p.skus[2].sales_attributes[1], { id: 'p1', value_id: 'pv-2' }, 'carried takes the first survivor\'s')
+})
+
+check('restore (an append from a record) keeps every attribute too', () => {
+  // restoreVariation_ builds through buildAppendPayload_; the stored variant
+  // name is stripped of its identifier before it gets here.
+  const p = gs.buildAppendPayload_(india(), { identifier: 'B3', variantName: 'Steel', price: '9', stock: 2, imageUri: 'img-b3' }, [])
+  p.skus.forEach((s) => eq(s.sales_attributes.length, 2, (s.seller_sku || '') + ' lost an attribute'))
+  eq(p.skus[3].sales_attributes, [
+    { id: 'c1', value_name: 'B3 Steel', sku_img: { uri: 'img-b3' } },
+    { id: 'p1', value_id: 'pv-1' },
+  ])
+})
+
+console.log('\nmulti-attribute products — refused before TikTok is called')
+
+check('SKUs with different numbers of attributes are refused', () => {
+  const snap = twoAttr([
+    rawSku('s1', 'K1', [color('cv-black', 'Black', 'i'), pack('pv-1', 'Pack of 1')]),
+    rawSku('s2', 'K2', [color('cv-red', 'Red', 'i')]),
+  ])
+  let err = null
+  try { gs.buildAppendPayload_(snap, addIn, []) } catch (e) { err = e }
+  eq(gs.codeOf_(err), 'TS-PRD-42')
+  if (!/listing made in the app/.test(err.message)) throw new Error('no advice: ' + err.message)
+  if (!/K2/.test(err.message)) throw new Error('does not name the variation: ' + err.message)
+  throws(() => gs.buildRemovePayload_(snap, [], 's1'), /more than one sales attribute/)
+})
+
+check('SKUs with different attribute sets are refused', () => {
+  const snap = twoAttr([
+    rawSku('s1', 'K1', [color('cv-black', 'Black', 'i'), pack('pv-1', 'Pack of 1')]),
+    rawSku('s2', 'K2', [color('cv-red', 'Red', 'i'), { id: 'z9', name: 'Size', value_id: 'zv', value_name: 'L' }]),
+  ])
+  throws(() => gs.buildAppendPayload_(snap, addIn, []), /same attributes/)
+})
+
+check('SKUs leading with different attributes are refused', () => {
+  const snap = twoAttr([
+    rawSku('s1', 'K1', [color('cv-black', 'Black', 'i'), pack('pv-1', 'Pack of 1')]),
+    rawSku('s2', 'K2', [pack('pv-2', 'Pack of 2'), color('cv-red', 'Red', 'i')]),
+  ])
+  throws(() => gs.buildAppendPayload_(snap, addIn, []), /same attribute/)
+})
+
+check('an extra attribute with no value is refused', () => {
+  const snap = twoAttr([
+    rawSku('s1', 'K1', [color('cv-black', 'Black', 'i'), { id: 'p1', name: 'Pack' }]),
+    rawSku('s2', 'K2', [color('cv-red', 'Red', 'i'), pack('pv-2', 'Pack of 2')]),
+  ])
+  throws(() => gs.buildAppendPayload_(snap, addIn, []), /no value for Pack/)
+})
+
+check('two existing SKUs with the same full combination are refused', () => {
+  const snap = twoAttr([
+    rawSku('s1', 'K1', [color('cv-black', 'Black', 'i'), pack('pv-1', 'Pack of 1')]),
+    rawSku('s2', 'K2', [color('cv-black', 'Black', 'i'), pack('pv-1', 'Pack of 1')]),
+  ])
+  throws(() => gs.buildAppendPayload_(snap, addIn, []), /same combination/)
+})
+
+console.log('\nsingle-attribute products — payloads byte-identical to before')
+
+// Pinned from the code as it was before multi-attribute support. Every listing
+// the app creates, and every live listing, takes this path.
+const singleRaw = {
+  code: 0,
+  data: {
+    id: 'P1', title: 'Mug', status: 'ACTIVATE', main_images: [{ uri: 'main' }],
+    skus: [
+      { id: 's1', seller_sku: 'A1', price: { amount: '10.00', sale_price: '9.90' },
+        inventory: [{ warehouse_id: 'WH1', quantity: 5 }],
+        sales_attributes: [{ id: '100089', name: 'Design', value_id: 'v1', value_name: 'A1 Blue', sku_img: { uri: 'i1' } }] },
+      { id: 's2', seller_sku: 'A2', price: { amount: '12.00' },
+        inventory: [{ warehouse_id: 'WH1', quantity: 7 }],
+        sales_attributes: [{ id: '100089', name: 'Design', value_id: 'v2', value_name: 'A2 Red', sku_img: { uri: 'i2' } }] },
+    ],
+  },
+}
+const singleCarry = [{ id: 'tt-b1', sellerSku: 'B1', valueName: 'B1 Blue Mug', skuImgUri: 'img-b1', priceAmount: '199', quantity: 1 }]
+
+check('append payload is byte-identical', () => {
+  const snap = gs.ttProductFrom_(singleRaw, 'P1')
+  const got = JSON.stringify(gs.buildAppendPayload_(snap, addIn, singleCarry))
+  eq(got, '{"skus":[{"id":"s1","seller_sku":"A1","price":{"amount":"9.90","currency":"SGD"},"inventory":[{"warehouse_id":"WH1","quantity":5}],"sales_attributes":[{"id":"100089","value_id":"v1","sku_img":{"uri":"i1"}}]},{"id":"s2","seller_sku":"A2","price":{"amount":"12.00","currency":"SGD"},"inventory":[{"warehouse_id":"WH1","quantity":7}],"sales_attributes":[{"id":"100089","value_id":"v2","sku_img":{"uri":"i2"}}]},{"id":"tt-b1","seller_sku":"B1","price":{"amount":"199","currency":"SGD"},"inventory":[{"warehouse_id":"WH1","quantity":1}],"sales_attributes":[{"id":"100089","value_name":"B1 Blue Mug","sku_img":{"uri":"img-b1"}}]},{"seller_sku":"A9","price":{"amount":"15.50","currency":"SGD"},"inventory":[{"warehouse_id":"WH1","quantity":30}],"sales_attributes":[{"id":"100089","value_name":"A9 Green","sku_img":{"uri":"img-new"}}]}],"category_version":"v2"}')
+})
+
+check('remove payload is byte-identical', () => {
+  const snap = gs.ttProductFrom_(singleRaw, 'P1')
+  const got = JSON.stringify(gs.buildRemovePayload_(snap, singleCarry, 's2').skus)
+  eq(got, '[{"id":"s1","seller_sku":"A1","price":{"amount":"9.90","currency":"SGD"},"inventory":[{"warehouse_id":"WH1","quantity":5}],"sales_attributes":[{"id":"100089","value_id":"v1","sku_img":{"uri":"i1"}}]},{"id":"tt-b1","seller_sku":"B1","price":{"amount":"199","currency":"SGD"},"inventory":[{"warehouse_id":"WH1","quantity":1}],"sales_attributes":[{"id":"100089","value_name":"B1 Blue Mug","sku_img":{"uri":"img-b1"}}]}]')
+})
+
+check('a snapshot without an attributes list (older shape) builds as before', () => {
+  const p = gs.buildAppendPayload_({ productId: 'P', skus: [sku({ id: '1' })] }, addIn, [])
+  eq(p.skus.map((s) => s.sales_attributes.length), [1, 1])
+})
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')
 process.exit(fail ? 1 : 0)

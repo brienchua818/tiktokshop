@@ -364,6 +364,24 @@ function ttProductFrom_(r, productId) {
       valueName: attribute.value_name || '',
       skuImgUri: (attribute.sku_img && attribute.sku_img.uri) || '',
       skuImgUrl: skuImageUrl_(attribute),
+      /**
+       * EVERY sales attribute of the SKU, the primary one first.
+       *
+       * The flat fields above are the first attribute only, which is all a
+       * listing made in this app has. A product made in Seller Center can have
+       * two or more (Color + Size). An edit must send each SKU back with all of
+       * them, or two SKUs sharing a Color collapse into duplicates and TikTok
+       * refuses the whole edit (12052251, India, 2 Dec). See salesShape_.
+       */
+      attributes: (raw.sales_attributes || []).map(function (a) {
+        return {
+          id: a.id || '',
+          name: a.name || '',
+          valueId: a.value_id || '',
+          valueName: a.value_name || '',
+          skuImgUri: (a.sku_img && a.sku_img.uri) || ''
+        };
+      }),
       priceAmount: String((raw.price && (raw.price.sale_price || raw.price.amount)) || ''),
       quantity: Number(inventory.quantity || 0),
       warehouseId: inventory.warehouse_id || '',
@@ -1440,6 +1458,110 @@ function removedVariations_(listingId, limit) {
 }
 
 /**
+ * Whether a product has more than one sales attribute, and if so whether its
+ * shape is one an edit can safely restate.
+ *
+ * Every listing this app creates has ONE sales attribute, and for those this
+ * returns false and every payload is built exactly as it always was. A product
+ * made in Seller Center can have two or more (Color + Size). Each SKU of such a
+ * product has to be sent back with ALL its attributes: send only the first and
+ * two SKUs sharing a Color become duplicates, and TikTok refuses the edit with
+ * 12052251 "A value for sale attribute ... is already in use".
+ *
+ * Restating is only safe when every SKU carries the same attributes, each with
+ * an attribute id or name and a value id or name, and no two SKUs share a full
+ * combination. Anything else is refused here, before TikTok is called: a
+ * payload built on a guess could drop or merge variations on a live listing.
+ */
+function salesShape_(skus, listingId, doing) {
+  var multi = skus.some(function (s) { return (s.attributes || []).length > 1; });
+  if (!multi) return false;
+
+  function refuse(problem) {
+    throw fail_('TS-PRD-42', 'Listing ' + (listingId || '') + ' was made in Seller Center with more than one ' +
+      'sales attribute, and ' + problem + '. This app cannot ' + doing + ' it without risking dropping or ' +
+      'merging existing variations, so nothing was sent to TikTok. ' +
+      (/^add/.test(doing) ? 'Add this variation to a listing made in the app instead.'
+                          : 'Make this change in Seller Center instead.'));
+  }
+  function label(a) { return a.name || a.id || '(unnamed)'; }
+
+  var shape = skus[0].attributes || [];
+  var primaryKey = attributeKey_(shape[0] || {});
+  var extraKeys = shape.slice(1).map(attributeKey_).sort();
+  var combos = {};
+  skus.forEach(function (sku) {
+    var attrs = sku.attributes || [];
+    var who = sku.sellerSku || sku.id || '(unnamed)';
+    if (attrs.length !== shape.length) {
+      refuse('variation ' + who + ' has ' + attrs.length + ' attribute(s) where others have ' + shape.length);
+    }
+    if (attributeKey_(attrs[0]) !== primaryKey) {
+      refuse('variation ' + who + ' does not lead with the same attribute (' + label(attrs[0]) +
+        ' instead of ' + label(shape[0]) + ')');
+    }
+    var keys = attrs.slice(1).map(attributeKey_).sort();
+    if (keys.join('|') !== extraKeys.join('|')) {
+      refuse('variation ' + who + ' does not have the same attributes as the others (' +
+        attrs.map(label).join(', ') + ' against ' + shape.map(label).join(', ') + ')');
+    }
+    attrs.forEach(function (a) {
+      if (!a.id && !a.name) refuse('variation ' + who + ' has an attribute with neither an id nor a name');
+      if (!a.valueId && !a.valueName) {
+        refuse('variation ' + who + ' has no value for ' + label(a));
+      }
+    });
+    var combo = attrs.map(function (a) {
+      return attributeKey_(a) + '=' + (a.valueId ? 'id:' + a.valueId : 'name:' + String(a.valueName).toLowerCase());
+    }).sort().join('|');
+    if (combos[combo]) {
+      refuse('variations ' + combos[combo] + ' and ' + who + ' have the same combination of values');
+    }
+    combos[combo] = who;
+  });
+  return true;
+}
+
+/** An attribute's identity: its id when it has one, its name otherwise. */
+function attributeKey_(a) {
+  return a.id ? 'id:' + String(a.id) : 'name:' + String(a.name || '').toLowerCase();
+}
+
+/**
+ * A SKU's attributes after the primary one, as a payload restates them: each
+ * by id (name otherwise) and by value_id (value_name otherwise). No sku_img:
+ * an image belongs to the primary attribute only.
+ */
+function extraSalesAttributes_(sku) {
+  return (sku.attributes || []).slice(1).map(function (a) {
+    var out = a.id ? { id: a.id } : { name: a.name };
+    if (a.valueId) out.value_id = a.valueId; else out.value_name = a.valueName;
+    return out;
+  });
+}
+
+/**
+ * Last check on a multi-attribute payload: no two SKUs in it carry the same
+ * combination. The shape check covers the SKUs TikTok returned; this covers
+ * what was added to them.
+ */
+function assertUniqueCombos_(skus) {
+  var seen = {};
+  skus.forEach(function (s) {
+    var combo = (s.sales_attributes || []).map(function (a) {
+      return (a.id ? 'id:' + a.id : 'name:' + String(a.name || '').toLowerCase()) + '=' +
+        (a.value_id ? 'id:' + a.value_id : 'name:' + String(a.value_name || '').toLowerCase());
+    }).sort().join('|');
+    if (seen[combo]) {
+      throw fail_('TS-PRD-43', 'Refusing to edit: variations ' + seen[combo] + ' and ' +
+        (s.seller_sku || s.id || 'the new one') + ' would have the same attribute values, and TikTok ' +
+        'would merge or refuse them. Nothing was sent to TikTok.');
+    }
+    seen[combo] = s.seller_sku || s.id || 'the new one';
+  });
+}
+
+/**
  * The payload that removes exactly one variation.
  *
  * TikTok deletes any SKU absent from a partial_edit payload. That is the
@@ -1471,6 +1593,9 @@ function buildRemovePayload_(snapshot, alsoKeep, removeId) {
     }
   }
 
+  // Two or more sales attributes: every one is restated, or refused here.
+  var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'remove a variation from');
+
   var first = remaining[0] || snapshot.skus[0];
   var warehouseId = first.warehouseId;
   var skus = remaining.map(function (sku) {
@@ -1483,7 +1608,7 @@ function buildRemovePayload_(snapshot, alsoKeep, removeId) {
       seller_sku: sku.sellerSku || undefined,
       price: { amount: sku.priceAmount, currency: CURRENCY },
       inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
-      sales_attributes: [attribute]
+      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
     };
   });
 
@@ -1497,9 +1622,11 @@ function buildRemovePayload_(snapshot, alsoKeep, removeId) {
       id: keep.id, seller_sku: keep.sellerSku || undefined,
       price: { amount: keep.priceAmount, currency: CURRENCY },
       inventory: [{ warehouse_id: warehouseId, quantity: keep.quantity }],
-      sales_attributes: [attribute]
+      // Pushed by this app, so given the first SKU's other values then too.
+      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
     });
   });
+  if (multi) assertUniqueCombos_(skus);
 
   // Inverted guard: exactly one thing may disappear, and it is the target.
   var kept = {};
@@ -1600,6 +1727,9 @@ function buildAppendPayload_(snapshot, addition, alsoKeep) {
         'Editing this listing would drop their stock, so nothing was sent.');
     }
   }
+  // Two or more sales attributes: every one is restated, or refused here.
+  var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'add a variation to');
+
   // Counts what will actually be on the product, restored ones included.
   if (snapshot.skus.length + (alsoKeep || []).length + 1 > MAX_SKUS_PER_PRODUCT) {
     throw new Error('LISTING_FULL');
@@ -1635,7 +1765,9 @@ function buildAppendPayload_(snapshot, addition, alsoKeep) {
       seller_sku: sku.sellerSku || undefined,
       price: { amount: sku.priceAmount, currency: CURRENCY },
       inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
-      sales_attributes: [attribute]
+      // Every other attribute too, on a product with more than one. Sending
+      // only the first collapses SKUs that share it (12052251).
+      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
     };
   });
 
@@ -1664,7 +1796,8 @@ function buildAppendPayload_(snapshot, addition, alsoKeep) {
       seller_sku: keep.sellerSku || undefined,
       price: { amount: keep.priceAmount, currency: CURRENCY },
       inventory: [{ warehouse_id: warehouseId, quantity: keep.quantity }],
-      sales_attributes: [attribute]
+      // Pushed by this app, so given the first SKU's other values then too.
+      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
     });
   });
 
@@ -1718,7 +1851,12 @@ function buildAppendPayload_(snapshot, addition, alsoKeep) {
   // Drop the undefined half of the identity so TikTok sees one or the other.
   if (!added.sales_attributes[0].id) delete added.sales_attributes[0].id;
   if (!added.sales_attributes[0].name) delete added.sales_attributes[0].name;
+  // On a product with more than one attribute, the others reuse the first
+  // SKU's existing values by id. The combination is still new, because the
+  // primary value is new — checked above by name and identifier.
+  if (multi) added.sales_attributes = added.sales_attributes.concat(extraSalesAttributes_(first));
   skus.push(added);
+  if (multi) assertUniqueCombos_(skus);
 
   // Last line of defence. Everything above is meant to guarantee this, so a
   // failure here is a bug — but the cost of being wrong is a deleted

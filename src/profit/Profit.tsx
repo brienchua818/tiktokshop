@@ -646,18 +646,56 @@ function Result({
   return (
     <section className={`min-w-0 rounded-xl border bg-raised p-3 ${tone === 'host' ? 'border-host' : 'border-aff'}`} aria-label={title}>
       <p className={`text-[11px] font-bold tracking-wider uppercase truncate ${tone === 'host' ? 'text-host' : 'text-aff'}`}>{title}</p>
-      <p className={`mt-1 text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{money(net)}</p>
-      <p className="text-xs text-faint truncate">net per unit{affiliate ? ', after 17%' : ''}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className="text-sm font-semibold tabular-nums text-fg">{pct(net / price)}</span>
-        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${chip}`}>{word}</span>
+      <div className="mt-1.5 flex items-center gap-2">
+        <MarginRing margin={net / price} target={targetFor(price)} tone={net < 0 ? 'bad' : tone} />
+        <div className="min-w-0">
+          <p className={`text-base min-[380px]:text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{money(net)}</p>
+          <p className="text-xs text-faint truncate">net / unit</p>
+        </div>
       </div>
+      <span className={`mt-2 inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${chip}`}>{word}</span>
       <div className="mt-2 border-t border-hair pt-2 text-xs text-muted space-y-0.5">
         <p className="flex justify-between gap-2"><span className="truncate">Lot of {qty.toLocaleString('en-SG')}</span><span className={`tabular-nums ${net < 0 ? 'text-bad' : 'text-fg'}`}>{money(net * qty, 0)}</span></p>
         <p className="flex justify-between gap-2"><span className="truncate">Target price</span><span className="tabular-nums text-fg">{target == null ? 'not possible' : money(target)}</span></p>
         {vs && <p className="truncate text-faint">{vs}</p>}
       </div>
     </section>
+  )
+}
+
+/**
+ * The net margin as a ring, as on the public Profit Slider (Brien, 2 Dec 2026): the arc is the
+ * margin, the notch is the target for this price, the figure sits in the middle.
+ */
+function MarginRing({ margin, target, tone }: { margin: number; target: number; tone: 'host' | 'aff' | 'bad' }) {
+  const r = 26
+  const c = 2 * Math.PI * r
+  const f = Math.max(0, Math.min(1, margin))
+  const a = 2 * Math.PI * target - Math.PI / 2
+  const ink = tone === 'host' ? 'text-host' : tone === 'aff' ? 'text-aff' : 'text-bad'
+  return (
+    <div className="relative h-14 w-14 sm:h-16 sm:w-16 shrink-0" role="img" aria-label={`Net margin ${pct(margin)}, target ${pct(target)}`}>
+      <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
+        <circle cx="32" cy="32" r={r} fill="none" strokeWidth="6" stroke="currentColor" className="text-hair" />
+        <circle
+          cx="32"
+          cy="32"
+          r={r}
+          fill="none"
+          strokeWidth="6"
+          strokeLinecap="round"
+          stroke="currentColor"
+          strokeDasharray={`${f * c} ${c}`}
+          transform="rotate(-90 32 32)"
+          className={ink}
+        />
+        <circle cx={32 + r * Math.cos(a)} cy={32 + r * Math.sin(a)} r="2.5" fill="currentColor" className="text-fg" />
+      </svg>
+      <span className="absolute inset-0 flex flex-col items-center justify-center leading-none">
+        <span className="text-xs sm:text-[13px] font-bold tabular-nums text-fg">{pct(margin)}</span>
+        <span className="mt-0.5 text-[9px] font-semibold tracking-wider text-faint">NET</span>
+      </span>
+    </div>
   )
 }
 

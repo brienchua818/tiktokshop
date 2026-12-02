@@ -71,4 +71,14 @@ describe('Profit tab', () => {
     expect(el.querySelector('button[aria-label="Clear supplier cost per unit"]')).toBeNull()
     expect(el.textContent).toContain('Type a supplier cost')
   })
+
+  it('shows each seller’s net margin as a ring with the figure inside', async () => {
+    const el = await mount()
+    const rings = [...el.querySelectorAll('[role="img"][aria-label^="Net margin"]')]
+    expect(rings).toHaveLength(2)
+    // US$5 default at the S$28.88 target: we host makes 35.0%, an affiliate 18.0% (sheet QUICK PRICE).
+    expect(rings[0]!.getAttribute('aria-label')).toBe('Net margin 35.0%, target 35.0%')
+    expect(rings[0]!.textContent).toContain('35.0%')
+    expect(rings[1]!.textContent).toContain('18.0%')
+  })
 })

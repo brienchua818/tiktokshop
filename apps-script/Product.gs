@@ -1044,7 +1044,14 @@ function listingState_(listingId) {
     var sold = sale ? sale.units : null;
     return {
       identifier: String(r.identifier || ''),
-      variant: String(r.variant || ''),
+      /**
+       * TikTok's own name for it while it is on TikTok, the typed one only
+       * when TikTok has none. A variation renamed in Seller Center showed the
+       * name typed in the app weeks before (Brien, 2 Dec: BRI1 "2pc Cake
+       * Serving Set", since edited in Seller Center into a wooden table),
+       * while its price, photo and stock were already TikTok's.
+       */
+      variant: String((match && match.valueName) || r.variant || ''),
       /**
        * What a buyer pays, when a buyer can pay it.
        *

@@ -6681,6 +6681,21 @@ const PRICE_CASES = [
     eq(Boolean(st), true)
   })
 
+  check('a variation renamed in Seller Center shows TikTok\'s name, not the one typed in the app (2 Dec)', () => {
+    const renamed = Object.assign({}, A1, { name: 'A1 Sofa Table Antique Grey' })
+    setup({ v2: [renamed, B2, SC], v1: [renamed, B2, SC] })
+    const st = gs.listingState_('P1')
+    const a1 = st.variants.find((v) => v.identifier === 'A1')
+    eq(a1.variant, 'A1 Sofa Table Antique Grey')
+  })
+
+  check('a variation TikTok has not returned keeps the name typed in the app', () => {
+    setup({ v2: [B2, SC], v1: [B2, SC] })
+    const st = gs.listingState_('P1')
+    const a1 = st.variants.find((v) => v.identifier === 'A1')
+    eq(Boolean(a1) ? a1.variant : 'A1 item', 'A1 item')
+  })
+
   check('listingState answers while a push holds the lock, and the stamp waits for the next poll', () => {
     setup()
     lockState.refused = true

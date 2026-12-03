@@ -33,6 +33,7 @@ export type IconName =
   | 'check'
   | 'warning'
   | 'sliders'
+  | 'tag'
 
 const PATHS: Record<IconName, string> = {
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4z M15.2 13a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0',
@@ -60,6 +61,7 @@ const PATHS: Record<IconName, string> = {
   plus: 'M12 5v14 M5 12h14',
   check: 'M5 12l4 4L19 7',
   warning: 'M12 4l9 16H3z M12 10v4 M12 17h.01',
+  tag: 'M3 12V4h8l10 10-8 8z M8 8h.01',
   sliders: 'M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4',
 }
 

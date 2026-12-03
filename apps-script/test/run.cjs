@@ -277,7 +277,8 @@ const sandbox = stubs + src + `
     // Live sales by LIVE room, and cost per listing on the Orders screen (29 Nov).
     liveSales_, liveSalesOf_, liveSalesHours_, LIVE_SALES_MAX_HOURS, LIVE_SALES_CACHE_TTL_S,
     attachCostTotals_, orderSummary_,
-    datedPhotoFolder_, savePhoto_, PHOTO_FOLDER_TTL_S, prefetchPhotos_, placePhoto_, EXPORT_PHOTO_BUDGET_MS, PHOTO_BATCH, logEvent_, warn_, pushedToday_, listListings_
+    datedPhotoFolder_, savePhoto_, PHOTO_FOLDER_TTL_S, prefetchPhotos_, placePhoto_, EXPORT_PHOTO_BUDGET_MS, PHOTO_BATCH, logEvent_, warn_, pushedToday_, listListings_,
+    clientLog_, clientLogLine_, CLIENT_LOG_MAX, CLIENT_LOG_EVERY_S, WRITE_ACTIONS, OPEN_ACTIONS
   };
 `
 
@@ -6100,6 +6101,100 @@ console.log('\na listing renamed on TikTok is renamed in the app')
 // every call — so a listing refresh during a push could wait half a minute to
 // write one line. Sheet.appendRow is atomic, so a single row needs no lock.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// clientLog (3 Dec, India): a phone's own account of pushes that got no
+// answer, sent once a request gets through. One Log row per batch, at most 20
+// entries, rate-limited per person, behind the normal credential.
+// ---------------------------------------------------------------------------
+console.log('\nclientLog')
+
+{
+  const saved = gs.__getSheetImpl()
+  const rows = []
+  const install = () => {
+    gs.__setSheetImpl(() => ({ appendRow: (r) => rows.push(r), getLastRow: () => rows.length + 1 }))
+    rows.length = 0
+    CACHE.store = {}
+    CACHE.ttl = {}
+  }
+  const ela = { name: 'Ela', email: 'ela@example.com', role: 'lister' }
+  const entry = (i, over) => Object.assign({
+    t: Date.UTC(2026, 11, 3, 7, 48, i), action: 'pushSku', identifier: 'A' + i, ms: 120000,
+    outcome: 'timeout', probe: 'server-slow', online: true, visibility: 'visible',
+  }, over || {})
+
+  check('a batch is ONE Log row, coded TS-API-07, saying what happened to each push', () => {
+    install()
+    const out = gs.clientLog_([entry(8), entry(9, { outcome: 'offline', probe: 'offline', online: false }),
+      entry(11, { outcome: 'paused', visibility: 'hidden', ms: 400000 })], ela)
+    eq(out, { ok: true, logged: 3 })
+    eq(rows.length, 1)
+    const detail = String(rows[0][4])
+    eq(detail.indexOf('[TS-API-07] Client upload trouble: Ela, 1 timeout, 1 offline, 1 paused.'), 0, detail)
+    eq(/A8 pushSku timeout 120s probe=server-slow 15:48:08/.test(detail), true, detail)
+    eq(/A9 pushSku offline 120s probe=offline offline 15:48:09/.test(detail), true, detail)
+    eq(/A11 pushSku paused 400s probe=server-slow hidden 15:48:11/.test(detail), true, detail)
+    eq(rows[0][5], 'warn')
+  })
+
+  check('takes at most ' + gs.CLIENT_LOG_MAX + ' entries, the newest', () => {
+    install()
+    const many = []
+    for (let i = 1; i <= 35; i++) many.push(entry(i))
+    eq(gs.clientLog_(many, ela).logged, 20)
+    eq(/A16 /.test(String(rows[0][4])) || /A35 /.test(String(rows[0][4])), true)
+    eq(/ A15 pushSku/.test(String(rows[0][4])), false, 'the oldest are dropped')
+  })
+
+  check('a full batch of 20 long entries fits the row: the newest, last, is not cut off', () => {
+    install()
+    const many = []
+    for (let i = 1; i <= 20; i++) {
+      many.push(entry(i, { identifier: 'Z' + String(i).padStart(11, '0'), action: 'p'.repeat(40), ms: 9e12,
+        probe: 'server-slow', online: false, visibility: 'hidden-during' }))
+    }
+    eq(gs.clientLog_(many, { name: 'N'.repeat(200), email: 'n@example.com' }).logged, 20)
+    const detail = String(rows[0][4])
+    eq(/Z00000000020 pppppppppppppppp timeout 999999s probe=server-slow offline was-hidden 15:48:20$/.test(detail), true, detail.slice(-200))
+    eq(/Z00000000001 /.test(detail), true, 'the oldest is there too')
+  })
+
+  check('rate-limited per person: a second report within a minute writes nothing', () => {
+    install()
+    gs.clientLog_([entry(1)], ela)
+    eq(gs.clientLog_([entry(2)], ela), { ok: true, logged: 0, limited: true })
+    eq(rows.length, 1)
+    gs.clientLog_([entry(3)], { name: 'Ash', email: 'ash@example.com' })
+    eq(rows.length, 2, 'another person is not limited by Ela')
+    const key = Object.keys(CACHE.store).find((k) => k.indexOf('clientlog:') === 0)
+    eq(CACHE.ttl[key], gs.CLIENT_LOG_EVERY_S)
+  })
+
+  check('accepts the entries as a JSON string (the GET fallback), refuses anything not a list', () => {
+    install()
+    eq(gs.clientLog_(JSON.stringify([entry(1)]), ela).logged, 1)
+    throws(() => gs.clientLog_('not json', ela), /list of entries/)
+    throws(() => gs.clientLog_({ a: 1 }, ela), /list of entries/)
+    eq(gs.clientLog_([], ela), { ok: true, logged: 0 })
+    eq(gs.clientLog_([null, 5, 'x'], ela), { ok: true, logged: 0 })
+  })
+
+  check('junk in an entry cannot make the row lie or grow: unknown outcome is "error", fields are cut short', () => {
+    const line = gs.clientLogLine_({ identifier: 'X'.repeat(200), action: 'pushSku', outcome: 'pwned', ms: 'nan', t: 'never' }, 'error')
+    eq(line, 'X'.repeat(12) + ' pushSku error ?')
+  })
+
+  check('routed for an approved person, needs the normal credential, and takes no lock', () => {
+    install()
+    const res = JSON.parse(gs.route_('clientLog', {}, { entries: [entry(1)] }, ela).text)
+    eq([res.ok, res.logged], [true, 1])
+    eq(gs.WRITE_ACTIONS.clientLog, undefined, 'one Log row, not a Sheet read-modify-write')
+    eq(gs.OPEN_ACTIONS.clientLog, undefined, 'not open: a phone must be signed in to report')
+  })
+
+  gs.__setSheetImpl(saved)
+}
+
 console.log('\nlogging takes no lock')
 
 {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   api,
   ApiError,
@@ -25,7 +25,8 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { usePageVisible } from '../hooks/usePageVisible'
 import { LISTING_FULL_MARKER } from '../offline/push'
-import { kickQueue } from '../offline/runner'
+import { kickQueue, retryNow } from '../offline/runner'
+import { onUploadStatus, uploadStatus, type UploadStatus } from '../offline/reach'
 import {
   draftsTakenOver,
   driftedDrafts,
@@ -1135,7 +1136,102 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
 }
 
 /**
- * How far a burst of uploads has got, while one is going.
+ * What the upload banner says right now.
+ *
+ * It said "Uploading 0 of 5 — keep this screen open" for twenty minutes on
+ * 3 Dec while nothing moved, which told nobody whether to change wifi, wait,
+ * or wake the iPad. It now says what the queue is doing, from the sender's
+ * own state (reach.ts) and the drafts on screen:
+ *
+ *   sending        "Uploading A8 · waiting 35s"
+ *   server slow    "Server is working on A8 (TikTok slow) · 50s"   (the probe got a reply)
+ *   offline        "No connection to the server — …"               (the probe got none)
+ *   backing off    "Retrying A8 in 15s", with Retry now
+ *
+ * "keep this screen open" only while something is actually being sent.
+ */
+export interface BannerText {
+  main: string
+  /** The progress line under it; null when there is no burst to count. */
+  sub: string | null
+  /** Offer "Retry now": something is waiting out a delay it need not. */
+  retry: boolean
+  /** Say once that iOS paused the app. */
+  paused: boolean
+  /** Something is wrong enough to show the banner for a single SKU. */
+  trouble: boolean
+}
+
+export const OFFLINE_TEXT =
+  "No connection to the server — your items are saved here and will send when it's back. Try other wifi."
+export const PAUSED_TEXT = 'The iPad paused the app while it was hidden — sending again now.'
+
+const secs = (ms: number) => Math.max(0, Math.round(ms / 1000))
+
+export function bannerText(
+  drafts: readonly QueuedDraft[],
+  status: UploadStatus,
+  now: number,
+  progress: { sent: number; total: number } | null,
+): BannerText {
+  const mine = status.current && drafts.some((d) => d.draft_id === status.current!.draftId) ? status.current : null
+  const waiting = drafts
+    .filter((d) => !d.settled && d.status === 'failed' && !isStuck(d) && d.retryAfter > now && d.retryAfter !== PARKED)
+    .sort((a, b) => a.retryAfter - b.retryAfter)
+  // A verdict about a write in flight counts only if a probe made it during
+  // that write: the last one's "offline" or "slow" is kept between writes,
+  // and a retry that is going through must not open with "No connection".
+  const fresh = (w: { startedAt: number } | null) => w !== null && status.probedAt !== null && status.probedAt >= w.startedAt
+  const offline = status.reach === 'offline' && (mine ? fresh(mine) : waiting.length > 0)
+  const slow = mine !== null && status.reach === 'server-slow' && fresh(mine)
+  const count = progress ? `${progress.sent} of ${progress.total} sent` : null
+  let main: string
+  let sending = false
+  if (offline) {
+    main = OFFLINE_TEXT
+  } else if (mine) {
+    sending = true
+    const s = secs(now - mine.startedAt)
+    main =
+      slow
+        ? `Server is working on ${mine.identifier} (TikTok slow) · ${s}s`
+        : s >= 5
+          ? `Uploading ${mine.identifier} · waiting ${s}s`
+          : `Uploading ${mine.identifier}`
+  } else if (drafts.some((d) => !d.settled && d.status === 'uploading')) {
+    // In flight from another tab, or before this one's sender has said so.
+    sending = true
+    main = `Uploading ${drafts.find((d) => !d.settled && d.status === 'uploading')!.identifier}`
+  } else if (waiting.length) {
+    main = `Retrying ${waiting[0]!.identifier} in ${Math.max(1, secs(waiting[0]!.retryAfter - now))}s`
+  } else {
+    main = 'Waiting to upload'
+  }
+  const sub = count ? (sending ? `${count} — keep this screen open` : count) : null
+  return {
+    main,
+    sub,
+    retry: waiting.length > 0,
+    paused: status.paused,
+    trouble: offline || waiting.length > 0 || status.paused || slow,
+  }
+}
+
+/** Ticks once a second while `on`, so the seconds in the banner move. */
+function useSecondTick(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!on) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 1_000)
+    return () => clearInterval(t)
+  }, [on])
+  return on ? now : Date.now()
+}
+
+/**
+ * How far a burst of uploads has got, while one is going, and what it is
+ * doing right now (bannerText above).
  *
  * A Bulk Add of sixty photos sends one at a time for several minutes, and the
  * only sign of it was "Uploading…" in the header — the same word for one SKU
@@ -1148,11 +1244,14 @@ function Thumbnail({ draft, fallback }: { draft: QueuedDraft; fallback: string }
  * and a draft deleted meanwhile drops out of both numbers. Opened mid-burst,
  * it starts with what was sent after the oldest waiting draft was made, so
  * the count reads 23 of 60 rather than 0 of 37. Only shown with more than one
- * still to go: for a single SKU the header already says it.
+ * still to go — for a single SKU the header already says it — unless that one
+ * is in trouble (offline, slow, retrying, paused), which the header does not say.
  */
 export function BurstProgress({ drafts }: { drafts: QueuedDraft[] }) {
   const moving = drafts.filter((d) => !d.settled && d.status !== 'pushed' && !isStuck(d))
   const [burst, setBurst] = useState<readonly string[]>([])
+  const status = useSyncExternalStore(onUploadStatus, uploadStatus, uploadStatus)
+  const now = useSecondTick(moving.length > 0)
   let next: string[] = []
   if (moving.length > 0) {
     let seed: string[] = []
@@ -1168,7 +1267,7 @@ export function BurstProgress({ drafts }: { drafts: QueuedDraft[] }) {
   // effect, so the count is never a frame behind the list under it.
   if (next.length !== burst.length || next.some((id, i) => id !== burst[i])) setBurst(next)
 
-  if (moving.length <= 1) return null
+  if (moving.length === 0) return null
   // Counted from the burst's own list, not from the drafts on screen: a draft
   // that lands is taken over by the listing and deleted within seconds, so
   // counting what is still in the queue left "sent" near zero all the way
@@ -1178,28 +1277,43 @@ export function BurstProgress({ drafts }: { drafts: QueuedDraft[] }) {
   const stuckIds = new Set(drafts.filter((d) => !d.settled && isStuck(d)).map((d) => d.draft_id))
   const total = next.length
   const sent = next.filter((id) => !movingIds.has(id) && !stuckIds.has(id)).length
+  const text = bannerText(drafts, status, now, moving.length > 1 ? { sent, total } : null)
+  if (moving.length <= 1 && !text.trouble) return null
   return (
     <div
       role="status"
       aria-live="polite"
       className="text-xs text-info bg-info-tint border border-line2 rounded-lg px-3 py-2.5 space-y-2"
     >
-      <p className="font-medium">
-        Uploading {sent} of {total} — keep this screen open
-      </p>
-      <div
-        className="h-1.5 rounded-full bg-sunken overflow-hidden"
-        role="progressbar"
-        aria-label="Upload progress"
-        aria-valuemin={0}
-        aria-valuemax={total}
-        aria-valuenow={sent}
-      >
-        <div
-          className="h-full rounded-full bg-accent transition-[width]"
-          style={{ width: `${total ? Math.round((sent / total) * 100) : 0}%` }}
-        />
+      {text.paused && <p data-testid="paused-note">{PAUSED_TEXT}</p>}
+      <div className="flex items-start gap-2">
+        <p className="font-medium flex-1 min-w-0">{text.main}</p>
+        {text.retry && (
+          <button
+            type="button"
+            onClick={() => retryNow()}
+            className="shrink-0 min-h-8 -my-1 px-2.5 rounded-md border border-line2 bg-raised text-fg text-xs font-medium"
+          >
+            Retry now
+          </button>
+        )}
       </div>
+      {text.sub && <p>{text.sub}</p>}
+      {moving.length > 1 && (
+        <div
+          className="h-1.5 rounded-full bg-sunken overflow-hidden"
+          role="progressbar"
+          aria-label="Upload progress"
+          aria-valuemin={0}
+          aria-valuemax={total}
+          aria-valuenow={sent}
+        >
+          <div
+            className="h-full rounded-full bg-accent transition-[width]"
+            style={{ width: `${total ? Math.round((sent / total) * 100) : 0}%` }}
+          />
+        </div>
+      )}
     </div>
   )
 }

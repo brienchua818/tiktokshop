@@ -7,6 +7,8 @@ import {
   needsAttention,
   pendingCount,
   retryDelayMs,
+  MAX_RETRY_DELAY_MS,
+  backingOff,
   afterAttempt,
   revivable,
   isStuck,
@@ -160,24 +162,41 @@ describe('afterAttempt', () => {
 })
 
 describe('retryDelayMs', () => {
-  it('grows with each attempt', () => {
+  it('grows with each attempt, to 30 s', () => {
     expect(retryDelayMs(1)).toBe(5000)
     expect(retryDelayMs(2)).toBe(15_000)
-    expect(retryDelayMs(3)).toBe(45_000)
+    expect(retryDelayMs(3)).toBe(30_000)
   })
 
-  it('spreads five attempts over minutes, not seconds: retries now go the moment the wait ends', () => {
+  it('still spreads five attempts out: retries go the moment the wait ends', () => {
+    // 5 + 15 + 30 + 30 s of waiting, on top of each attempt's own time (a
+    // timed-out push is two minutes). Was 200 s of waiting; on 3 Dec a
+    // listing's queue sat behind 135 s waits for twenty minutes.
     let waited = 0
     for (let a = 1; a < 5; a++) waited += retryDelayMs(a)
-    expect(waited).toBeGreaterThanOrEqual(180_000)
+    expect(waited).toBe(80_000)
   })
 
-  it('caps at five minutes, since a livestream is finite', () => {
-    expect(retryDelayMs(30)).toBe(300_000)
+  it('caps at 30 s for a queued write (3 Dec, India): it is idempotent, so a long wait only holds the queue', () => {
+    expect(MAX_RETRY_DELAY_MS).toBe(30_000)
+    for (const a of [3, 4, 5, 30]) expect(retryDelayMs(a)).toBe(30_000)
   })
 
   it('handles a zero or negative attempt count without going negative', () => {
     expect(retryDelayMs(0)).toBeGreaterThan(0)
+  })
+})
+
+describe('backingOff', () => {
+  const NOW_ = 1_000_000
+  it('is a failed draft still within its attempts and not yet due — what Retry now sends', () => {
+    const waiting = { ...draft(), draft_id: 'w', status: 'failed' as const, attempts: 2, retryAfter: NOW_ + 15_000 }
+    const due = { ...draft(), draft_id: 'due', status: 'failed' as const, attempts: 2, retryAfter: NOW_ - 1 }
+    const parked = { ...draft(), draft_id: 'p', status: 'failed' as const, attempts: 1, retryAfter: PARKED }
+    const spent = { ...draft(), draft_id: 's', status: 'failed' as const, attempts: MAX_AUTO_ATTEMPTS, retryAfter: NOW_ + 5_000 }
+    const queued = { ...draft(), draft_id: 'q', status: 'queued' as const, retryAfter: NOW_ + 1_000 }
+    const done = { ...draft(), draft_id: 'd', status: 'pushed' as const, settled: true, retryAfter: NOW_ + 5_000 }
+    expect(backingOff([waiting, due, parked, spent, queued, done], NOW_).map((d) => d.draft_id)).toEqual(['w'])
   })
 })
 

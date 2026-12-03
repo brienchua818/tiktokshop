@@ -15,7 +15,7 @@
  * and the test suite fails if a code is used twice or is missing from the
  * registry, so the document cannot drift from the code.
  *
- * Areas: API (routing, roles), AUTH (sign-in), CFG (configuration), DEP
+ * Areas: API (routing, roles, client reports), AUTH (sign-in), CFG (configuration), DEP
  * (self-deploy from GitHub), EXP
  * (exports), LCK (locking), ORD (orders), PRC (price changes), PRD (products
  * and variations), SEQ (identifier reservation), SHT (spreadsheet), STK (stock
@@ -50,11 +50,14 @@ function codeOf_(err) {
  * silently carrying on would leave nobody able to explain the gap afterwards.
  * Goes to the Log tab with result "warn", so the log can be filtered for them.
  */
-function warn_(code, detail, shop) {
+function warn_(code, detail, shop, maxLen) {
   try {
     console.warn('[' + code + '] ' + detail);
     if (warnedRecently_(code, detail, shop)) return;
-    logEvent_('system', 'warn', shop || '', '[' + code + '] ' + String(detail || '').slice(0, 450), 'warn');
+    // 450 by default; a caller whose detail is a list it must not lose the
+    // end of (clientLog) asks for more. A Sheet cell holds 50,000.
+    var cap = maxLen || 450;
+    logEvent_('system', 'warn', shop || '', '[' + code + '] ' + String(detail || '').slice(0, cap), 'warn', cap + 20);
   } catch (e) {
     // Logging must never be the thing that fails.
   }

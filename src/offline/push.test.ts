@@ -56,13 +56,15 @@ vi.mock('../lib/bytes', async (orig) => {
   }
 })
 
-import { api, ApiError } from '../lib/api'
+import { api, ApiError, LANDED_READ } from '../lib/api'
+import { resetReachForTests, setUploadStatusForTests, uploadStatus, watchVisibility } from './reach'
+import { readPushLog, resetPushLogForTests } from './pushlog'
 import { getIdToken, getSessionToken, hasCredential, setIdToken, setSessionToken } from '../lib/script-api'
 import { AUTH_FAULT_RETRY_MS, pushOne, UNREACHED_RETRY_MS } from './push'
 import { drainQueue } from './runner'
 import {
-  allDrafts, enqueue, getDraft, isStuck, MAX_AUTO_ATTEMPTS, PARKED, resetDevice, revivable, updateDraft,
-  type QueuedDraft,
+  allDrafts, enqueue, getDraft, isStuck, MAX_AUTO_ATTEMPTS, nextBatch, PARKED, resetDevice, revivable, skipBackoff,
+  updateDraft, type QueuedDraft,
 } from './queue'
 import type { Draft } from '../types'
 
@@ -88,6 +90,9 @@ beforeEach(async () => {
   ctl.prep = null
   ctl.squares = 0
   vi.mocked(api.pushDraft).mockClear()
+  vi.mocked(api.listingState).mockClear()
+  resetReachForTests()
+  resetPushLogForTests()
   setSessionToken(null)
   setIdToken('google-id-token')                     // signed in
 })
@@ -498,5 +503,191 @@ describe('a continuation, remembered (29 Nov audit)', () => {
     ctl.push = () => Promise.resolve({ mode: 'listing_created', listing_id: 'L2', product_id: 'L2' })
     await pushOne(await row(q.draft_id))
     expect(rememberedContinuation('L1')).toBe('L2')
+  })
+})
+
+describe('a push with no reply (3 Dec, India)', () => {
+  const timeout = (waitedMs = 120_000) => {
+    const e = new ApiError(0, '"pushSku" gave no reply after 120s.', 'TIMEOUT')
+    e.waitedMs = waitedMs
+    return Promise.reject(e)
+  }
+
+  it('checks whether it landed with one short read, not two hedged 40 s ones', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = timeout
+    ctl.state = async () => ({ variants: [], checked_at: new Date().toISOString() })
+    await pushOne(await row(q.draft_id))
+    expect(vi.mocked(api.listingState).mock.calls[0]?.[1]).toBe(LANDED_READ)
+    expect(LANDED_READ).toEqual({ hedgeMs: Infinity, deadlineMs: 20_000, attempts: 1 })
+    const r = await row(q.draft_id)
+    expect([r.attempts, r.status]).toEqual([1, 'failed'])
+    expect(readPushLog().at(-1)).toMatchObject({ action: 'pushSku', identifier: r.identifier, outcome: 'timeout' })
+  })
+
+  it('found landed by that read, is live', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = timeout
+    ctl.state = async () => ({
+      variants: [{ identifier: q.identifier, push_key: q.idempotency_key }], checked_at: new Date().toISOString(),
+    })
+    await pushOne(await row(q.draft_id))
+    expect((await row(q.draft_id)).status).toBe('pushed')
+  })
+
+  it('with the server unreachable, skips the check, costs no attempt and waits only briefly', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => {
+      setUploadStatusForTests({ reach: 'offline', probedAt: Date.now() })   // the probe found no server
+      return timeout()
+    }
+    const before = Date.now()
+    await pushOne(await row(q.draft_id))
+    expect(api.listingState).not.toHaveBeenCalled()
+    const r = await row(q.draft_id)
+    expect(r.attempts).toBe(0)
+    expect(r.retryAfter).toBeGreaterThanOrEqual(before + UNREACHED_RETRY_MS)
+    expect(r.retryAfter).toBeLessThan(before + UNREACHED_RETRY_MS + 5_000)
+    expect(readPushLog().at(-1)).toMatchObject({ outcome: 'offline', probe: 'offline' })
+  })
+
+  it('cut off by the app being hidden, says so once, costs no attempt, and still asks whether it landed', async () => {
+    const stop = watchVisibility()
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      return Promise.reject(new ApiError(0, 'No connection: Load failed'))
+    }
+    await pushOne(await row(q.draft_id))
+    stop()
+    const r = await row(q.draft_id)
+    expect(r.attempts).toBe(0)
+    expect(uploadStatus().paused).toBe(true)
+    expect(readPushLog().at(-1)!.outcome).toBe('paused')
+    // The next push that gets through clears the notice.
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1' })
+    await pushOne(r)
+    expect(uploadStatus()).toMatchObject({ paused: false, current: null, reach: 'ok' })
+    expect(readPushLog().at(-1)!.outcome).toBe('ok')
+  })
+
+  it('"offline" left from before this push does not skip its landed check or spare its attempt', async () => {
+    setUploadStatusForTests({ reach: 'offline', probedAt: Date.now() - 60_000 })
+    const q = await enqueue(draft(), photo())
+    ctl.push = timeout
+    ctl.state = async () => ({ variants: [], checked_at: new Date().toISOString() })
+    await pushOne(await row(q.draft_id))
+    expect(api.listingState).toHaveBeenCalledTimes(1)
+    expect((await row(q.draft_id)).attempts).toBe(1)
+    expect(readPushLog().at(-1)!.outcome).toBe('timeout')
+  })
+
+  it('a timeout on time while the page was hidden for a moment is a timeout: it counts', async () => {
+    const stop = watchVisibility()
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      return timeout(120_020)
+    }
+    ctl.state = async () => ({ variants: [], checked_at: new Date().toISOString() })
+    await pushOne(await row(q.draft_id))
+    stop()
+    expect((await row(q.draft_id)).attempts).toBe(1)
+    expect(uploadStatus().paused).toBe(false)
+    expect(readPushLog().at(-1)).toMatchObject({ outcome: 'timeout', visibility: 'hidden-during' })
+  })
+
+  it('a slow first send and a second that timed out on time is a timeout, not a pause', async () => {
+    const t0 = Date.parse('2026-12-03T10:00:00Z')
+    let clock = t0
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => {
+      clock = t0 + 160_000                              // 40 s first leg + a 120 s second send
+      return timeout(120_000)
+    }
+    ctl.state = async () => ({ variants: [], checked_at: new Date(clock).toISOString() })
+    await pushOne(await row(q.draft_id))
+    expect((await row(q.draft_id)).attempts).toBe(1)
+    expect(readPushLog().at(-1)!.outcome).toBe('timeout')
+  })
+
+  it('a stream\'s first SKU that timed out while offline stays its head: a draft joining later cannot create a second product', async () => {
+    const creator = await enqueue({ ...draft(), listing_id: null, stream_id: 'C', continues_from: 'L1' }, photo())
+    ctl.push = () => {
+      setUploadStatusForTests({ reach: 'offline', probedAt: Date.now() })
+      return timeout()
+    }
+    await pushOne(await row(creator.draft_id))
+    const z = await row(creator.draft_id)
+    expect(z.attempts).toBe(1)                          // not spent, but "has tried to create" is kept
+    // An older draft joins the stream (Start continuation listing again).
+    const older = { ...draft(), listing_id: null, stream_id: 'C', continues_from: 'L1', created_at: '2026-01-01T00:00:00.000Z' }
+    const joiner = await enqueue(older, photo())
+    const all = await allDrafts()
+    const later = Date.now() + 3_600_000
+    const batch = nextBatch(all, later)
+    expect(batch.map((d) => d.draft_id)).toEqual([creator.draft_id])
+    expect(batch.map((d) => d.draft_id)).not.toContain(joiner.draft_id)
+    // And it does not run up its attempts while offline.
+    await pushOne(await row(creator.draft_id))
+    expect((await row(creator.draft_id)).attempts).toBe(1)
+  })
+
+  it('a clock far past the 120 s timer means the app was asleep, not that the server was slow', async () => {
+    const t0 = Date.parse('2026-12-03T10:00:00Z')
+    let clock = t0
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => {
+      clock = t0 + 400_000
+      return timeout(400_000)
+    }
+    ctl.state = async () => ({ variants: [], checked_at: new Date(clock).toISOString() })
+    await pushOne(await row(q.draft_id))
+    expect((await row(q.draft_id)).attempts).toBe(0)
+    expect(readPushLog().at(-1)).toMatchObject({ outcome: 'paused', ms: 400_000 })
+  })
+
+  it('a TikTok refusal is never called paused or offline', async () => {
+    setUploadStatusForTests({ reach: 'offline' })
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => Promise.reject(new ApiError(422, 'Title too short', 'TS-PRD-01'))
+    await pushOne(await row(q.draft_id))
+    expect(readPushLog().at(-1)!.outcome).toBe('error')
+    expect(isStuck(await row(q.draft_id))).toBe(true)
+  })
+
+  it('shows which SKU is out while it is out, and nothing once it is back', async () => {
+    const q = await enqueue(draft(), photo())
+    let during: unknown = null
+    ctl.push = async () => {
+      during = uploadStatus().current
+      return { mode: 'variation_added', listing_id: 'L1', product_id: 'L1' }
+    }
+    await pushOne(await row(q.draft_id))
+    expect(during).toMatchObject({ draftId: q.draft_id, identifier: q.identifier, listingId: 'L1' })
+    expect(uploadStatus().current).toBeNull()
+  })
+})
+
+describe('Retry now (skipBackoff)', () => {
+  it('makes a draft waiting out its delay due now, and leaves parked and spent ones alone', async () => {
+    const waiting = await enqueue(draft(), photo())
+    const parked = await enqueue(draft(), photo())
+    const spent = await enqueue(draft(), photo())
+    const later = Date.now() + 30_000
+    await updateDraft(waiting.draft_id, { status: 'failed', attempts: 2, retryAfter: later })
+    await updateDraft(parked.draft_id, { status: 'failed', attempts: 1, retryAfter: PARKED })
+    await updateDraft(spent.draft_id, { status: 'failed', attempts: MAX_AUTO_ATTEMPTS, retryAfter: later })
+    expect(await skipBackoff()).toBe(1)
+    const w = await row(waiting.draft_id)
+    expect([w.retryAfter, w.attempts, w.idempotency_key]).toEqual([0, 2, waiting.idempotency_key])
+    expect((await row(parked.draft_id)).retryAfter).toBe(PARKED)
+    expect((await row(spent.draft_id)).retryAfter).toBe(later)
   })
 })

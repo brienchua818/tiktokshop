@@ -1,4 +1,4 @@
-import { api, ApiError } from '../lib/api'
+import { api, ApiError, LANDED_READ } from '../lib/api'
 import {
   credentialEpoch,
   credentialsToSend,
@@ -24,6 +24,8 @@ import {
   waitingOnSameListing,
   type QueuedDraft,
 } from './queue'
+import { beginWrite, notePaused, offlineDuring, uploadStatus, wasPaused, type WriteWatch } from './reach'
+import { recordPush, reportFailures, type PushOutcome } from './pushlog'
 
 /**
  * Pushing one SKU, moved out of the listing screen unchanged.
@@ -106,6 +108,9 @@ function stillUploading(draft: QueuedDraft): Promise<unknown> {
   return updateDraft(draft.draft_id, { uploading_at: Date.now() })
 }
 
+/** The push request's own deadline: `timeoutMs` of api.pushDraft. */
+export const PUSH_TIMEOUT_MS = 120_000
+
 /**
  * Push one draft, recording the outcome either way.
  *
@@ -115,6 +120,44 @@ function stillUploading(draft: QueuedDraft): Promise<unknown> {
  * read-modify-write race whose consequence is a deleted variation.
  */
 export async function pushOne(draft: QueuedDraft): Promise<void> {
+  // Watched while it runs: after 12 s without a reply the phone asks whether
+  // the server is there at all (reach.ts), for the screen and for what a
+  // failure below means. The watch never touches the request itself.
+  const watch = beginWrite({ draftId: draft.draft_id, identifier: draft.identifier, listingId: draft.listing_id })
+  let ok = false
+  try {
+    ok = await pushWatched(draft, watch)
+  } finally {
+    watch.end(ok)
+  }
+}
+
+function online(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false
+}
+
+function visibility(watch: WriteWatch): string {
+  const now = typeof document === 'undefined' ? 'visible' : document.visibilityState
+  // Hidden at some point during the attempt, though visible again now.
+  return now === 'visible' && watch.wasHidden() ? 'hidden-during' : now
+}
+
+function log(draft: QueuedDraft, watch: WriteWatch, outcome: PushOutcome, error?: string): void {
+  recordPush({
+    t: Date.now(),
+    action: 'pushSku',
+    identifier: draft.identifier,
+    ms: watch.elapsed(),
+    outcome,
+    probe: uploadStatus().reach,
+    online: online(),
+    visibility: visibility(watch),
+    ...(error ? { error } : {}),
+  })
+}
+
+/** True when the push went through (or was found to have). */
+async function pushWatched(draft: QueuedDraft, watch: WriteWatch): Promise<boolean> {
   // Stamped as the push starts, so `revivable` can tell this row from one whose
   // app died mid-flight without having to know when it is being asked.
   await updateDraft(draft.draft_id, { status: 'uploading', uploading_at: Date.now() })
@@ -189,6 +232,10 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
       }),
     )
 
+    log(draft, watch, 'ok')
+    // A request just got through: the moment to report earlier trouble.
+    void reportFailures((entries) => api.clientLog(entries)).catch(() => false)
+
     // The stream now has a listing. Stamp it onto the siblings still waiting,
     // so the next one adds a variation instead of creating a second product.
     if (result.mode === 'listing_created') {
@@ -199,8 +246,33 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
         await updateDraft(sibling.draft_id, { listing_id: sibling.listing_id })
       }
     }
+    return true
   } catch (error: unknown) {
     const api_error = error instanceof ApiError ? error : null
+    const message = error instanceof Error ? error.message : String(error)
+
+    /**
+     * Why a request got no answer, when it got none (status 0: a timeout or
+     * no connection). Asleep — the timeout's timer ran far past its deadline,
+     * or the connection died while the page was hidden, so iOS had the app
+     * suspended — or offline, by the browser or by a probe made during this
+     * attempt (not one left over from before it). Neither is a verdict on the
+     * SKU, so neither costs one of its five attempts.
+     */
+    const noAnswer = api_error !== null && api_error.status === 0 && sent !== null
+    const paused = noAnswer && wasPaused(watch, api_error, PUSH_TIMEOUT_MS)
+    const offline = noAnswer && !paused && (!online() || offlineDuring(watch))
+    const outcome: PushOutcome = paused
+      ? 'paused'
+      : offline
+        ? 'offline'
+        : api_error?.code === 'TIMEOUT'
+          ? 'timeout'
+          : api_error?.status === 0 && api_error.code === undefined
+            ? 'offline'
+            : 'error'
+    log(draft, watch, outcome, message)
+    if (paused) notePaused()
 
     // Losing the race for the listing's lease is not this SKU's fault, so it
     // goes back to the queue without consuming an attempt.
@@ -214,7 +286,7 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
           contended: true,
         }),
       )
-      return
+      return false
     }
 
     // The stream has outgrown one product. Singapore allows 100 variations per
@@ -244,7 +316,7 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
       } catch {
         /* the slow path still ends in the same place */
       }
-      return
+      return false
     }
 
     // Signed out, or a session the backend no longer takes. Nothing reached
@@ -268,7 +340,7 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
         retryAfter: Date.now() + (AUTH_FAULTS.has(String(api_error.code)) ? AUTH_FAULT_RETRY_MS : UNREACHED_RETRY_MS),
         settled: false,
       })
-      return
+      return false
     }
 
     /**
@@ -284,10 +356,14 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
      * Cheap, and only on the unknown-outcome path: a rejection from TikTok is
      * a decision and needs no second opinion.
      */
-    if (api_error?.isOutcomeUnknown && draft.listing_id) {
+    // Not while offline: the check cannot get through either, and waiting
+    // for it only holds the listing's queue. The resend's idempotency key
+    // answers the same question when the connection is back. One short read
+    // otherwise (LANDED_READ, 20 s): it was two hedged 40 s ones.
+    if (api_error?.isOutcomeUnknown && draft.listing_id && !offline) {
       try {
         await stillUploading(draft)
-        const live = await api.listingState(draft.listing_id)
+        const live = await api.listingState(draft.listing_id, LANDED_READ)
         // "Recorded by the backend", not "shown by TikTok": a variation just
         // added is under review and absent from TikTok's read for minutes.
         // Asking the second question is exactly how B9 read as failed while
@@ -299,7 +375,7 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
             settled: true,
             listing_id: draft.listing_id,
           })
-          return
+          return true
         }
       } catch {
         // The check itself failed. Falls through and is reported as before —
@@ -312,16 +388,23 @@ export async function pushOne(draft: QueuedDraft): Promise<void> {
     const retryable = api_error ? api_error.isRetryable : true
     const next = afterAttempt(draft, {
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: message,
       retryable,
     })
     // The connection failed outright ("No connection", no code — a timeout is
-    // coded and still counts). Any copy that did reach the backend is caught
-    // by the idempotency key, so going again costs nothing.
-    const unreached = api_error?.status === 0 && api_error.code === undefined
+    // coded and still counts, unless the probe found no server either or the
+    // app was asleep). Any copy that did reach the backend is caught by the
+    // idempotency key, so going again costs nothing.
+    const unreached = (api_error?.status === 0 && api_error.code === undefined) || paused || offline
+    // Except the record that a stream's first SKU has tried to create the
+    // listing: `nextBatch` keeps a creator with attempts > 0 at the head, so
+    // a draft joining the stream later cannot create a second product while
+    // this one's create may already be on TikTok (29 Nov audit).
+    const kept = draft.listing_id === null && api_error?.isOutcomeUnknown ? Math.max(1, draft.attempts) : draft.attempts
     await recordFailure(
       draft,
-      unreached ? { ...next, attempts: draft.attempts, retryAfter: Date.now() + UNREACHED_RETRY_MS } : next,
+      unreached ? { ...next, attempts: kept, retryAfter: Date.now() + UNREACHED_RETRY_MS } : next,
     )
+    return false
   }
 }

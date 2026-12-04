@@ -41,6 +41,7 @@ import {
 import { MAX_SKUS_PER_PRODUCT, validatePrice } from '../lib/tiktok-rules'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
+import PhotoViewer from '../ui/PhotoViewer'
 import { useSkin } from '../lib/skin'
 
 /** Between reads while something on the listing has not settled. */
@@ -1612,6 +1613,8 @@ export function StockSheet({
    */
   onStale?: () => void
 }) {
+  const [photoOpen, setPhotoOpen] = useState(false)
+  const closePhoto = useCallback(() => setPhotoOpen(false), [])
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   /** Said while a busy write waits for its next try. */
@@ -1877,10 +1880,18 @@ export function StockSheet({
           aria-label={`${priceOffered ? 'Stock and price' : 'Stock'} for ${label}`}
           className="relative w-full sm:max-w-[390px] max-h-full overflow-y-auto bg-surface border-t sm:border border-line rounded-t-[2rem] sm:rounded-[2rem] px-[18px] pt-2.5 pb-[max(1.375rem,env(safe-area-inset-bottom))] space-y-4"
         >
+          {photoOpen && v.image_url && <PhotoViewer src={v.image_url} alt={label} onClose={closePhoto} />}
           <span aria-hidden="true" className="block mx-auto w-10 h-[5px] rounded-full bg-line3" />
           <div className="flex items-start gap-3">
             {v.image_url ? (
-              <img src={v.image_url} alt="" className="w-16 h-16 rounded-[18px] object-cover shrink-0" />
+              <button
+                type="button"
+                onClick={() => setPhotoOpen(true)}
+                aria-label={`Show photo of ${label} full screen`}
+                className="w-16 h-16 rounded-[18px] overflow-hidden shrink-0"
+              >
+                <img src={v.image_url} alt="" className="w-full h-full object-cover" />
+              </button>
             ) : (
               <div className="w-16 h-16 rounded-[18px] shrink-0 bg-chip flex items-center justify-center text-ghost text-xs">
                 {v.external ? 'SC' : '—'}

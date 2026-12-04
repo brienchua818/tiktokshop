@@ -21,6 +21,8 @@ import Icon, { type IconName } from './ui/Icon'
 import ErrorBoundary from './ui/ErrorBoundary'
 import { apply, readChoice, resolve, store, systemPrefersDark, watchSystem, type ThemeChoice } from './lib/theme'
 import { useAppUpdate } from './lib/pwa'
+import { useTopRefresh } from './lib/top-refresh'
+import { CheckedAge } from './ui/CheckedAge'
 
 /** How often the header re-reads the queue when nothing has said it changed. */
 const QUEUE_FALLBACK_POLL_MS = 10_000
@@ -501,6 +503,7 @@ export default function App() {
                 {stuck} need{stuck === 1 ? 's' : ''} you
               </span>
             )}
+            <TopRefreshControl />
           </div>
         </div>
       </header>
@@ -651,3 +654,27 @@ function UpdateBar() {
   )
 }
 
+/**
+ * The listing screen's "updated … ago" and refresh, in the sticky top bar's right corner
+ * (Brien, 4 Dec 2026). Shown only while the listing screen publishes it; same read, same
+ * button rules as the one above the list.
+ */
+export function TopRefreshControl() {
+  const t = useTopRefresh()
+  if (!t) return null
+  return (
+    <span className="flex items-center gap-0.5 min-w-0">
+      {t.at > 0 && <CheckedAge at={t.at} warnAfterMs={t.warnAfterMs} short={false} word="updated" title={t.title} />}
+      <button
+        type="button"
+        onClick={t.refresh}
+        disabled={t.busy}
+        className={`min-h-11 min-w-11 -mr-2 inline-flex items-center justify-center rounded-lg disabled:opacity-50 ${t.stale ? 'text-warn' : 'text-fg2'}`}
+        aria-label="Check TikTok for this listing (top bar)"
+        title="Check TikTok for this listing"
+      >
+        <Icon name="refresh" size={20} className={t.checking ? 'animate-spin' : ''} />
+      </button>
+    </span>
+  )
+}

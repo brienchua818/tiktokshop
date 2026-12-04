@@ -23,7 +23,6 @@ import {
 import type { QueuedDraft } from '../offline/queue'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
-import { usePageVisible } from '../hooks/usePageVisible'
 import { LISTING_FULL_MARKER } from '../offline/push'
 import { kickQueue, retryNow } from '../offline/runner'
 import { onUploadStatus, uploadStatus, type UploadStatus } from '../offline/reach'
@@ -42,6 +41,8 @@ import { MAX_SKUS_PER_PRODUCT, validatePrice } from '../lib/tiktok-rules'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 import PhotoViewer from '../ui/PhotoViewer'
+import { CheckedAge } from '../ui/CheckedAge'
+import { publishTopRefresh } from '../lib/top-refresh'
 import { useSkin } from '../lib/skin'
 
 /** Between reads while something on the listing has not settled. */
@@ -478,6 +479,35 @@ export default function DraftQueue({
         timeZone: 'Asia/Singapore',
       })
     : ''
+
+  /**
+   * The same "updated … ago" and refresh, mirrored into the sticky top bar so a refresh is one
+   * tap away wherever the list is scrolled (Brien, 4 Dec 2026). Same read, same rules: off only
+   * while this tap's own read is out.
+   */
+  const tapRefresh = useRef<() => void>(() => {})
+  tapRefresh.current = () => {
+    setTapped(true)
+    void refresh().finally(() => {
+      if (alive.current) setTapped(false)
+    })
+  }
+  useEffect(() => {
+    publishTopRefresh(
+      listingId
+        ? {
+            at: readAt,
+            warnAfterMs: 2 * pollMs,
+            checking,
+            busy: tapped,
+            stale,
+            title: `TikTok last checked at ${checkedAt}`,
+            refresh: () => tapRefresh.current(),
+          }
+        : null,
+    )
+  }, [listingId, readAt, pollMs, checking, tapped, stale, checkedAt])
+  useEffect(() => () => publishTopRefresh(null), [])
 
   /**
    * Nudge the app's sender whenever this listing's queue changes.
@@ -1366,59 +1396,6 @@ function withStock(state: ListingState, v: LiveVariant, after: number): ListingS
   }
 }
 
-/**
- * How long ago TikTok was last read, as an age rather than a clock time.
- *
- * "checked 14:02" asks the reader to know what time it is now, mid-broadcast;
- * "checked 2 min ago" does not. Counted from when the answer reached this
- * phone, on this phone's clock — the backend's `checked_at` is on Google's,
- * and the two need not agree. It turns to the warning colour once it is older
- * than two polls, which means reads have stopped landing.
- */
-function CheckedAge({
-  at,
-  warnAfterMs,
-  short,
-  title,
-  word = 'checked',
-}: {
-  at: number
-  warnAfterMs: number
-  /** Without "checked", for when the two tabs share the strip. */
-  short: boolean
-  title: string
-  /** The word before the age: Studio says "updated 20 s ago", as in its design. */
-  word?: string
-}) {
-  const visible = usePageVisible()
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!visible) return
-    setNow(Date.now())
-    // An interval is fine here, unlike for the reads: this only redraws a
-    // label, so a late tick cannot pile up behind a slow one.
-    const timer = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [visible])
-  const age = Math.max(0, now - at)
-  return (
-    <span
-      className={`text-xs whitespace-nowrap shrink-0 ${age > warnAfterMs ? 'text-warn' : 'text-faint'}`}
-      title={title}
-    >
-      {short ? ageText(age) : `${word} ${ageText(age)}`}
-    </span>
-  )
-}
-
-function ageText(ms: number): string {
-  const s = Math.floor(ms / 1000)
-  if (s < 5) return 'just now'
-  if (s < 60) return `${s} s ago`
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m} min ago`
-  return `${Math.floor(m / 60)} h ago`
-}
 
 
 

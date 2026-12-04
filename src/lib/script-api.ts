@@ -43,6 +43,13 @@ export class ScriptError extends Error {
   }
 
   /**
+   * A TIMEOUT only: wall-clock ms the timed-out send actually waited (the last
+   * send, when `call` made two). Far past its deadline means the timer could
+   * not run on time — iOS had the app suspended — rather than a slow server.
+   */
+  waitedMs?: number
+
+  /**
    * What to show a person: the message, then the code in brackets.
    *
    * The code is the handle for diagnosis — TS-EXP-13 is one line of the
@@ -500,15 +507,17 @@ interface Attempt {
  * sites with the same wording, and the first attempt at this fixed one of
  * them. Two copies of a sentence is one copy too many.
  */
-function timedOut(action: string, timeoutMs: number): ScriptError {
+function timedOut(action: string, timeoutMs: number, sentAt?: number): ScriptError {
   const seconds = Math.round(timeoutMs / 1000)
-  return new ScriptError(
+  const error = new ScriptError(
     0,
     WRITE_ACTIONS.has(action)
       ? `"${action}" gave no reply after ${seconds}s. It may still have gone through, so check before repeating it.`
       : `"${action}" gave no reply after ${seconds}s. Nothing was changed, so it is safe to try again.`,
     'TIMEOUT',
   )
+  if (sentAt !== undefined) error.waitedMs = Date.now() - sentAt
+  return error
 }
 
 async function send(
@@ -519,6 +528,7 @@ async function send(
   timeoutMs: number,
 ): Promise<Attempt> {
   const controller = new AbortController()
+  const sentAt = Date.now()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   const url =
     method === 'GET'
@@ -549,7 +559,7 @@ async function send(
     // completion on the backend. Status 0 keeps it "outcome unknown" and
     // retryable; the code lets the screen say what actually happened.
     if (controller.signal.aborted) {
-      throw timedOut(action, timeoutMs)
+      throw timedOut(action, timeoutMs, sentAt)
     }
     // "No signal" and "the server said no" are different problems: the first
     // is what the offline queue exists to absorb and must not read as an error.
@@ -565,7 +575,7 @@ async function send(
       // Names the action, because a photographed banner is the only diagnosis
       // anybody gets mid-broadcast, and "no reply after 25s" on its own does
       // not say which of a dozen calls gave up.
-      throw timedOut(action, timeoutMs)
+      throw timedOut(action, timeoutMs, sentAt)
     }
     throw new ScriptError(0, `No connection: ${(cause as Error).message}`)
   }

@@ -632,6 +632,17 @@ export const HEAVY_READ: ReadPlan = { hedgeMs: 20_000, deadlineMs: 40_000, attem
  */
 export const POLL_READ: ReadPlan = { hedgeMs: Infinity, deadlineMs: 40_000, attempts: 1 }
 
+/**
+ * "Did the push that timed out land anyway?" — asked by the queue, nobody
+ * watching the clock but the SKUs behind it.
+ *
+ * HEAVY_READ's two hedged 40 s attempts held the listing's queue for up to
+ * ~81 s after every timed-out push (3 Dec, India): one request, no hedge,
+ * 20 s. If it cannot answer, the push is sent again under the same
+ * idempotency key, which is the real safety — the backend dedupes it.
+ */
+export const LANDED_READ: ReadPlan = { hedgeMs: Infinity, deadlineMs: 20_000, attempts: 1 }
+
 /** Refusals about the journey, not the person: the twin may still land. */
 const TRIP_REFUSALS = new Set(['CREDENTIAL_LOST_IN_TRANSIT', 'GOOGLE_UNREACHABLE'])
 
@@ -1156,6 +1167,13 @@ export const api = {
     tiktok_image_uri?: string
     idempotency_key: string
   }) => call<PushResult>('pushSku', { body, timeoutMs: 120_000 }),
+
+  /**
+   * Report this phone's recent upload trouble to the backend Log (one row per
+   * batch, rate-limited there). Sent only after a request has got through.
+   */
+  clientLog: (entries: readonly object[]) =>
+    call<{ ok: boolean; logged: number }>('clientLog', { body: { entries }, timeoutMs: 15_000 }),
 
   /**
    * Photo to variant name — the name of one variation within a listing.

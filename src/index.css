@@ -214,10 +214,20 @@ html {
      and stop rubber-banding over a fixed header. */
   -webkit-text-size-adjust: 100%;
   overscroll-behavior-y: none;
+  /* Brien, 3 Dec: lock zoom and sideways scroll on the iPad. `manipulation`
+     drops double-tap zoom (pinch is blocked in main.tsx, since iOS ignores
+     user-scalable=no). `clip` stops the page sliding left and right without
+     making html a scroll container, so sticky headers keep working; inner
+     strips that scroll sideways on purpose still do. */
+  touch-action: manipulation;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 
 body {
   margin: 0;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   background: var(--c-ink);
   color: var(--c-fg);
   font-family:

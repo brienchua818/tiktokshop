@@ -547,6 +547,11 @@ function route_(action, params, body, user) {
       if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
       return json_(setRole_(params.email || body.email, params.role || body.role, user));
 
+    // A phone reporting its own upload trouble (3 Dec, India). Not a write:
+    // one Log row, no lock. See clientLog_.
+    case 'clientLog':
+      return json_(clientLog_(body.entries || params.entries, user));
+
     // Which build is live and whether self-deploy is running (AutoDeploy.gs).
     case 'deployStatus':
       if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
@@ -555,6 +560,72 @@ function route_(action, params, body, user) {
     default:
       return json_({ error: 'Unknown action: ' + action }, 400);
   }
+}
+
+/**
+ * A phone's own account of pushes that got no answer.
+ *
+ * 3 Dec, India live: on the iPad no push reached this backend for 33 minutes,
+ * then all five landed in three. Whether that was the wifi, a slow backend or
+ * iOS pausing the app could not be told from here, because a request that
+ * never arrives leaves nothing in the Log. The phone keeps a small record of
+ * each attempt and, once a request gets through again, sends the failures:
+ * up to CLIENT_LOG_MAX of them, written as ONE Log row, at most once per
+ * CLIENT_LOG_EVERY_S per person so a phone in a bad state cannot flood it.
+ */
+var CLIENT_LOG_MAX = 20;
+var CLIENT_LOG_EVERY_S = 60;
+/**
+ * The row's length cap. warn_'s usual 450 kept only the first seven of twenty
+ * entries — and the newest are last. Each line is at most ~95 chars, so
+ * twenty and the summary fit.
+ */
+var CLIENT_LOG_DETAIL_MAX = 2200;
+var CLIENT_LOG_OUTCOMES = { ok: 1, timeout: 1, offline: 1, paused: 1, error: 1 };
+
+function clientLog_(raw, user) {
+  var entries = raw;
+  if (typeof entries === 'string') {
+    try { entries = JSON.parse(entries); } catch (e) { entries = null; }
+  }
+  if (!Array.isArray(entries)) throw fail_('TS-API-08', 'clientLog needs a list of entries.');
+  entries = entries.slice(-CLIENT_LOG_MAX).filter(function (x) { return x && typeof x === 'object'; });
+  if (!entries.length) return { ok: true, logged: 0 };
+
+  var who = String((user && (user.email || user.name)) || 'unknown');
+  try {
+    var cache = CacheService.getScriptCache();
+    var key = 'clientlog:' + textHash_(who);
+    if (cache.get(key)) return { ok: true, logged: 0, limited: true };
+    cache.put(key, '1', CLIENT_LOG_EVERY_S);
+  } catch (e) { /* no cache: log it */ }
+
+  var counts = {};
+  var lines = entries.map(function (x) {
+    var outcome = CLIENT_LOG_OUTCOMES[x.outcome] ? String(x.outcome) : 'error';
+    counts[outcome] = (counts[outcome] || 0) + 1;
+    return clientLogLine_(x, outcome);
+  });
+  var summary = Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ');
+  var detail = String((user && user.name) || who).slice(0, 40) + ', ' + summary + '. ' + lines.join('; ');
+  warn_('TS-API-07', 'Client upload trouble: ' + detail, '', CLIENT_LOG_DETAIL_MAX);
+  return { ok: true, logged: entries.length };
+}
+
+/** One attempt, short: "A8 pushSku timeout 120s probe=server-slow 15:48:02". */
+function clientLogLine_(x, outcome) {
+  var t = Number(x.t);
+  var when = isFinite(t) && t > 0
+    ? Utilities.formatDate(new Date(t), 'Asia/Singapore', 'yyyy-MM-dd HH:mm:ss').slice(11)
+    : '?';
+  var ms = Number(x.ms);
+  return String(x.identifier || '?').slice(0, 12) + ' ' + String(x.action || '?').slice(0, 16) + ' ' + outcome +
+    (isFinite(ms) && ms >= 0 ? ' ' + Math.min(Math.round(ms / 1000), 999999) + 's' : '') +
+    (x.probe ? ' probe=' + String(x.probe).slice(0, 12) : '') +
+    (x.online === false ? ' offline' : '') +
+    (x.visibility === 'hidden' ? ' hidden' : x.visibility === 'hidden-during' ? ' was-hidden' : '') +
+    ' ' + when +
+    (x.error ? ' "' + String(x.error).slice(0, 60) + '"' : '');
 }
 
 /**

@@ -43,6 +43,10 @@ describe('call() gives up on a stalled request', () => {
     expect(err.isRetryable).toBe(true)
     expect(err.isOutcomeUnknown).toBe(true)
     expect(err.message).toMatch(/5s/)
+    // How long the send really waited: on time here. Far past it would mean
+    // the timer could not run (iOS had the app suspended).
+    expect(err.waitedMs).toBeGreaterThanOrEqual(5_000)
+    expect(err.waitedMs).toBeLessThan(5_200)
   })
 
   it('does not fire the deadline on a request that answered', async () => {

@@ -53,12 +53,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:629 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:636 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:653 | No such user: |
+| `TS-API-01` | Api.gs:700 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:707 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:724 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:632 | No email given, so there is nobody to change. |
+| `TS-API-05` | Api.gs:703 | No email given, so there is nobody to change. |
 | `TS-API-06` | Api.gs:173 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-API-07` | Api.gs:611 | Client upload trouble: |
+| `TS-API-08` | Api.gs:591 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-DEP-01` | AutoDeploy.gs:546 | Could not read DEPLOY.json from GitHub: |
 | `TS-DEP-02` | AutoDeploy.gs:553 | DEPLOY.json is not valid JSON: |
@@ -196,14 +198,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-42` | Product.gs:1488 | Listing was made in Seller Center with more than one sales attribute, and . This app cannot it without risking dropping or merging existing variations, so nothing was sent to TikTok. Add this variation to a listing made … |
 | `TS-PRD-43` | Product.gs:1563 | Refusing to edit: variations and the new one would have the same attribute values, and TikTok would merge or refuse them. Nothing was sent to TikTok. |
 | `TS-SEQ-01` | Product.gs:3393 | An identifier has to be reserved against a listing. |
-| `TS-SHT-01` | Sheet.gs:481 | Unknown shop: |
-| `TS-SHT-04` | Sheet.gs:839 | SKU cache unavailable for : |
-| `TS-SHT-05` | Sheet.gs:857 | Could not cache SKUs for : |
-| `TS-SHT-06` | Sheet.gs:951 | No column called on |
-| `TS-SHT-07` | Sheet.gs:631 | Unknown shop: |
-| `TS-SHT-08` | Sheet.gs:654 | : could not read listing names from TikTok: |
-| `TS-SHT-12` | Sheet.gs:527 | Which listing? No listing id was sent. |
-| `TS-SHT-13` | Sheet.gs:534 | Listing is not on the app\'s list. |
+| `TS-SHT-01` | Sheet.gs:482 | Unknown shop: |
+| `TS-SHT-04` | Sheet.gs:840 | SKU cache unavailable for : |
+| `TS-SHT-05` | Sheet.gs:858 | Could not cache SKUs for : |
+| `TS-SHT-06` | Sheet.gs:952 | No column called on |
+| `TS-SHT-07` | Sheet.gs:632 | Unknown shop: |
+| `TS-SHT-08` | Sheet.gs:655 | : could not read listing names from TikTok: |
+| `TS-SHT-12` | Sheet.gs:528 | Which listing? No listing id was sent. |
+| `TS-SHT-13` | Sheet.gs:535 | Listing is not on the app\'s list. |
 | `TS-STK-01` | Product.gs:3007 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:2718 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:2724 | That variation has no warehouse on TikTok, so its stock cannot be changed. |

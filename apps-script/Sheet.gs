@@ -418,7 +418,7 @@ function readAll_(name) {
  * who did it, so "who listed this, and when" has an answer — the app being
  * replaced had no notion of a user at all.
  */
-function logEvent_(actor, action, shop, detail, result) {
+function logEvent_(actor, action, shop, detail, result, maxLen) {
   /**
    * One row, appended atomically, without the script lock.
    *
@@ -446,7 +446,8 @@ function logEvent_(actor, action, shop, detail, result) {
       actor || 'unknown',
       action,
       shop || '',
-      String(detail || '').slice(0, 500),
+      // 500 unless the caller needs more (clientLog's batch of 20 attempts).
+      String(detail || '').slice(0, maxLen || 500),
       result || ''
     ]);
   } catch (e) {

@@ -9,7 +9,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   drainQueue, isDraining, kickQueue, onQueueChange, screenKeeper, startQueueRunner, stillMoving, type RunnerDeps,
 } from './runner'
-import { afterAttempt, MAX_AUTO_ATTEMPTS, PARKED, type QueuedDraft } from './queue'
+import { afterAttempt, backingOff, MAX_AUTO_ATTEMPTS, PARKED, type QueuedDraft } from './queue'
+import { probe, resetReachForTests, setUploadStatusForTests } from './reach'
 
 function draft(i: number, over: Partial<QueuedDraft> = {}): QueuedDraft {
   return {
@@ -25,8 +26,14 @@ function draft(i: number, over: Partial<QueuedDraft> = {}): QueuedDraft {
 /** A queue in memory, pushed by a fake that records concurrency. */
 function world(rows: QueuedDraft[], pushMs = 5) {
   const store = new Map(rows.map((d) => [d.draft_id, d]))
-  const state = { inflight: 0, peak: 0, pushed: [] as string[], online: true, now: Date.now(), fail: new Set<string>(), throwOn: new Set<string>() }
+  const state = { inflight: 0, peak: 0, pushed: [] as string[], online: true, now: Date.now(), fail: new Set<string>(), throwOn: new Set<string>(), skips: 0 }
   const deps: RunnerDeps = {
+    skip: async (now) => {
+      state.skips++
+      const due = backingOff([...store.values()], now)
+      for (const d of due) store.set(d.draft_id, { ...d, retryAfter: 0 })
+      return due.length
+    },
     drafts: async () => [...store.values()].map((d) => ({ ...d })),
     revive: async () => 0,
     online: () => state.online,
@@ -415,5 +422,86 @@ describe('reopening after the app was killed mid-push (29 Nov audit)', () => {
       vi.unstubAllGlobals()
     }
     expect(seen).toEqual([7])
+  })
+})
+
+describe('waking up (3 Dec, India)', () => {
+  const backing = () => draft(1, { status: 'failed', attempts: 2, retryAfter: Date.now() + 30_000, error: 'no reply' })
+  const setVisibility = (v: 'visible' | 'hidden') =>
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
+  const settle = () => new Promise((r) => setTimeout(r, 60))
+
+  afterEach(() => {
+    resetReachForTests()
+    setVisibility('visible')
+  })
+
+  it('the connection coming back sends what was waiting out a retry, now', async () => {
+    resetReachForTests()
+    const w = world([backing()], 1)
+    const stop = startQueueRunner(w.deps)
+    await settle()
+    expect(w.state.pushed).toEqual([])                 // still inside its wait
+    window.dispatchEvent(new Event('online'))
+    await settle()
+    stop()
+    expect(w.state.pushed).toEqual(['A1'])
+  })
+
+  it('back on screen after iOS paused the app: sends at once, without waiting out the delay', async () => {
+    resetReachForTests()
+    const w = world([backing()], 1)
+    const stop = startQueueRunner(w.deps)
+    await settle()
+    setUploadStatusForTests({ paused: true })
+    setVisibility('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    stop()
+    expect(w.state.pushed).toEqual(['A1'])
+  })
+
+  it('back on screen with nothing wrong: looks again, but a retry still waits its turn', async () => {
+    resetReachForTests()
+    const w = world([backing(), draft(2, { listing_id: 'L2', stream_id: 'L2' })], 1)
+    const stop = startQueueRunner(w.deps)
+    await settle()
+    expect(w.state.pushed).toEqual(['A2'])
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle()
+    stop()
+    expect(w.state.skips).toBe(0)
+    expect(w.state.pushed).toEqual(['A2'])
+  })
+
+  it('a page restored by iOS (pageshow) re-takes the screen lock and pushes', async () => {
+    resetReachForTests()
+    let resumed = 0
+    const keeper = { want: () => {}, resume: () => { resumed++ }, stop: () => {}, held: () => false }
+    const w = world([], 1)
+    const stop = startQueueRunner(w.deps, keeper)
+    await settle()
+    w.store.set('d1', draft(1))
+    window.dispatchEvent(new Event('pageshow'))
+    await settle()
+    stop()
+    expect(resumed).toBe(1)
+    expect(w.state.pushed).toEqual(['A1'])
+  })
+
+  it('the server answering again after "offline" sends what was waiting', async () => {
+    let up = false
+    resetReachForTests({ ping: async () => (up ? 'ok' : 'none') })
+    const w = world([backing()], 1)
+    const stop = startQueueRunner(w.deps)
+    await settle()
+    await probe()                                      // nobody there
+    await settle()
+    expect(w.state.pushed).toEqual([])
+    up = true
+    await probe()                                      // back
+    await settle()
+    stop()
+    expect(w.state.pushed).toEqual(['A1'])
   })
 })

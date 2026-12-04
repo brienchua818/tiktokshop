@@ -16,6 +16,7 @@ import More from './more/More'
 import Users from './more/Users'
 import About from './more/About'
 import Profit from './profit/Profit'
+import Prices from './prices/Prices'
 import Icon, { type IconName } from './ui/Icon'
 import ErrorBoundary from './ui/ErrorBoundary'
 import { apply, readChoice, resolve, store, systemPrefersDark, watchSystem, type ThemeChoice } from './lib/theme'
@@ -470,6 +471,7 @@ export default function App() {
             <TopTab to="/live-listing">Listing</TopTab>
             <TopTab to="/orders">Orders</TopTab>
             <TopTab to="/profit">Profit</TopTab>
+            <TopTab to="/prices">Prices</TopTab>
             <TopTab to="/more">More</TopTab>
           </nav>
 
@@ -540,6 +542,7 @@ export default function App() {
             />
             <Route path="/orders" element={shop ? <Orders shop={shop} /> : null} />
             <Route path="/profit" element={<Profit />} />
+            <Route path="/prices" element={<Prices />} />
             <Route
               path="/more"
               element={
@@ -576,6 +579,7 @@ function TabBar({ pending }: { pending: number }) {
     { to: '/live-listing', label: 'Listing', icon: 'list', badge: pending },
     { to: '/orders', label: 'Orders', icon: 'receipt' },
     { to: '/profit', label: 'Profit', icon: 'sliders' },
+    { to: '/prices', label: 'Prices', icon: 'tag' },
     { to: '/more', label: 'More', icon: 'dots' },
   ]
   return (

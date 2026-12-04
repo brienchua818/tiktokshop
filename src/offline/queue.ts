@@ -795,18 +795,49 @@ export function pendingCount(drafts: readonly QueuedDraft[]): number {
 }
 
 /**
- * Backoff for a failed push. Grows quickly but caps at five minutes, since a
- * livestream is finite and an item stuck behind a ten-minute wait is
- * effectively lost.
+ * Backoff for a failed push: 5, 15, then 30 s at most.
  *
- * 5, 15, 45, 135 s: the fifth attempt comes about three and a half minutes
- * after the first. It was 2, 4, 8, 16 s, which only worked because nothing
- * retried on time — a retry waited for the next save. Now the sender's
- * heartbeat retries the moment the wait is over, and at those waits a
- * thirty-second blip on the backend parked every SKU in the queue.
+ * It was 5, 15, 45, 135 s (capped at five minutes). On 3 Dec, India live, a
+ * listing's queue sat for twenty minutes: each failed push held the listing
+ * for its 120 s deadline, then a landed-check, then a wait that grew to over
+ * two minutes, with the SKUs behind it queued the whole time. A queued write
+ * is safe to send again — it carries its idempotency key — so the wait only
+ * spaces attempts out; it is not what keeps them safe.
+ *
+ * Kept from being too short by the attempts themselves: a timed-out push is
+ * already two minutes, and a failure that reached nobody (no connection, the
+ * probe says offline, the app was paused) costs none of the five attempts.
  */
+export const MAX_RETRY_DELAY_MS = 30_000
 export function retryDelayMs(attempts: number): number {
-  return Math.min(5000 * 3 ** Math.max(0, attempts - 1), 300_000)
+  return Math.min(5000 * 3 ** Math.max(0, attempts - 1), MAX_RETRY_DELAY_MS)
+}
+
+/**
+ * Drafts waiting out a retry delay that could go now: failed, still within
+ * their automatic attempts, not parked, and not yet due.
+ */
+export function backingOff(drafts: readonly QueuedDraft[], now: number = Date.now()): QueuedDraft[] {
+  return drafts.filter(
+    (d) => !d.settled && d.status === 'failed' && !isStuck(d) && d.retryAfter > now && d.retryAfter !== PARKED,
+  )
+}
+
+/**
+ * Send those now instead of after their wait ("Retry now", or the connection
+ * coming back). Safe: each carries its idempotency key, so one that did land
+ * is answered by the backend with the original rather than listed twice. Not
+ * an attempt reset — a SKU TikTok keeps refusing still stops at five.
+ */
+export async function skipBackoff(now: number = Date.now(), only?: ReadonlySet<string>): Promise<number> {
+  const due = backingOff(await allDrafts(), now).filter((d) => !only || only.has(d.draft_id))
+  for (const d of due) {
+    // Read again inside the write: a push may have settled it meanwhile.
+    const cur = await getDraft(d.draft_id)
+    if (!cur || cur.settled || cur.status !== 'failed' || isStuck(cur)) continue
+    await updateDraft(d.draft_id, { retryAfter: 0 })
+  }
+  return due.length
 }
 
 /**

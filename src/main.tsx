@@ -9,6 +9,12 @@ import { applySkin, readSkin } from './lib/skin'
 // Before the first paint, so a Studio phone never flashes the Classic look.
 applySkin(readSkin())
 
+// No pinch zoom (Brien, 3 Dec). iOS Safari ignores user-scalable=no, but it
+// still fires its own gesture events, and cancelling them stops the zoom.
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+  document.addEventListener(type, (e) => e.preventDefault(), { passive: false })
+}
+
 const root = document.getElementById('root')
 if (!root) throw new Error('No #root element to mount into.')
 

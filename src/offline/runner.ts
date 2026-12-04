@@ -1,5 +1,8 @@
-import { allDrafts, forgetConnection, isStuck, nextBatch, reviveOrphanedUploads, type QueuedDraft } from './queue'
+import {
+  allDrafts, forgetConnection, isStuck, nextBatch, reviveOrphanedUploads, skipBackoff, type QueuedDraft,
+} from './queue'
 import { PREP_DEADLINE_MS, pushOne, withDeadline } from './push'
+import { noteOnline, onReachBack, probeIfOffline, uploadStatus, watchVisibility } from './reach'
 
 /**
  * The queue's one sender: a single loop for the whole app, not a screen effect.
@@ -54,6 +57,12 @@ export interface RunnerDeps {
   now: () => number
   /** When this page loaded, epoch ms. Overridable for tests. */
   pageStart?: () => number
+  /**
+   * Make every draft waiting out a retry delay due now. Used when the
+   * connection comes back, the app returns from being paused, or a person
+   * taps Retry now. Defaults to `skipBackoff`.
+   */
+  skip?: (now: number) => Promise<number>
 }
 
 /**
@@ -70,6 +79,7 @@ const defaults: RunnerDeps = {
   online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
   now: () => Date.now(),
   pageStart: () => (typeof performance !== 'undefined' && performance.timeOrigin ? performance.timeOrigin : LOADED_AT),
+  skip: (now) => skipBackoff(now),
 }
 
 /** How often the runner looks for due work when nothing has prompted it. */
@@ -77,7 +87,7 @@ export const HEARTBEAT_MS = 2_000
 /**
  * The longest one push may hold the sender before it moves on.
  *
- * A push is bounded inside — a 120 s network deadline, an 80 s check of what
+ * A push is bounded inside — a 120 s network deadline, a 20 s check of what
  * landed, 30 s for each step on the phone — so this should never fire. It
  * exists because "should never" is how the queue stopped last time. Past
  * every legitimate path, the sender stops waiting and carries on with other
@@ -370,6 +380,23 @@ export function kickQueue(deps: RunnerDeps = defaults): void {
 }
 
 /**
+ * Send now what is waiting out a retry delay, then push. For the connection
+ * coming back, the app waking from a pause, and "Retry now". Safe because
+ * every queued write carries its idempotency key. Never throws.
+ */
+export function wakeQueue(deps: RunnerDeps = defaults): void {
+  const skip = deps.skip ?? ((now: number) => skipBackoff(now))
+  void skip(deps.now())
+    .catch(() => 0)
+    .then(() => kickQueue(deps))
+}
+
+/** The "Retry now" button: skip the wait and send. */
+export function retryNow(): void {
+  wakeQueue(defaults)
+}
+
+/**
  * Start the heartbeat and the wake-up listeners. Returns a stop function.
  * Started once by the app shell for a signed-in person, so it is never torn
  * down by a screen changing.
@@ -379,30 +406,57 @@ export function startQueueRunner(
   keeper: ScreenKeeper = screenKeeper(),
 ): () => void {
   const kick = () => kickQueue(deps)
+  const wake = () => wakeQueue(deps)
+  let moving = 0
+  /**
+   * Back on screen (visibilitychange, and pageshow for a page restored from
+   * iOS's back-forward cache): re-take the wake lock and push at once. If the
+   * last write was cut off by the app being paused, or the server could not
+   * be reached, what it left waiting goes now rather than after its delay.
+   */
   const onVisible = () => {
     if (typeof document === 'undefined' || document.visibilityState === 'visible') {
       keeper.resume()
-      kick()
+      const s = uploadStatus()
+      if (s.paused || s.reach === 'offline') wake()
+      else kick()
     }
   }
+  const onOnline = () => {
+    noteOnline()
+    wake()
+  }
+  const beat = () => {
+    kick()
+    // Offline with work waiting: ask every 15 s whether the server is back,
+    // so the queue moves the moment it is (onReachBack below).
+    if (moving > 0) probeIfOffline()
+  }
   const watch = (all: readonly QueuedDraft[]) => {
+    moving = stillMoving(all)
     try {
-      keeper.want(stillMoving(all) > 0)
+      keeper.want(moving > 0)
     } catch {
       /* the screen staying on must never stop the sender */
     }
   }
   observer = watch
   kick()
-  const timer = setInterval(kick, HEARTBEAT_MS)
-  window.addEventListener('online', kick)
+  const timer = setInterval(beat, HEARTBEAT_MS)
+  const offBack = onReachBack(wake)
+  const offHidden = watchVisibility()
+  window.addEventListener('online', onOnline)
   window.addEventListener('focus', kick)
+  window.addEventListener('pageshow', onVisible)
   document.addEventListener('visibilitychange', onVisible)
   return () => {
     generation++
     clearInterval(timer)
-    window.removeEventListener('online', kick)
+    offBack()
+    offHidden()
+    window.removeEventListener('online', onOnline)
     window.removeEventListener('focus', kick)
+    window.removeEventListener('pageshow', onVisible)
     document.removeEventListener('visibilitychange', onVisible)
     if (observer === watch) observer = null
     keeper.stop()

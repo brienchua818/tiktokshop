@@ -59,5 +59,18 @@ describe.each(['studio', 'classic'] as const)('stock sheet photo (%s)', (skin) =
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close photo"]')!.click())
     expect(document.querySelector('[aria-label^="Photo:"]')).toBeNull()
     expect(onClose).not.toHaveBeenCalled()
+
+    // Tapping the enlarged photo itself (or the black around it) also closes it.
+    await act(async () => open!.click())
+    await act(async () => document.querySelector<HTMLImageElement>('[aria-label^="Photo:"] img')!.click())
+    expect(document.querySelector('[aria-label^="Photo:"]')).toBeNull()
+    await act(async () => open!.click())
+    await act(async () => document.querySelector<HTMLElement>('[aria-label^="Photo:"]')!.click())
+    expect(document.querySelector('[aria-label^="Photo:"]')).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // And the sheet can still be closed normally afterwards.
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click())
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

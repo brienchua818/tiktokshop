@@ -5,6 +5,7 @@ import App from './App'
 import ErrorBoundary, { RootFallback } from './ui/ErrorBoundary'
 import './index.css'
 import { applySkin, readSkin } from './lib/skin'
+import { installRotationReset } from './lib/rotation'
 
 // Before the first paint, so a Studio phone never flashes the Classic look.
 applySkin(readSkin())
@@ -14,6 +15,13 @@ applySkin(readSkin())
 for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
   document.addEventListener(type, (e) => e.preventDefault(), { passive: false })
 }
+
+// Turning the iPad (Brien, 4 Dec): Safari keeps the old orientation's zoom
+// across a turn, and with pinch locked nobody can undo it. This makes Safari
+// work the viewport out again (scale clamped to 1 by the tag's lock, which is
+// never lifted), once at the turn and once after it settles, and scrolls any
+// sideways offset back to the left edge. See lib/rotation.ts.
+installRotationReset()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('No #root element to mount into.')

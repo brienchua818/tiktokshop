@@ -25,6 +25,7 @@
  *
  *   node tools/ui-audit.mjs           every device
  *   node tools/ui-audit.mjs --shots   and write screenshots to dist/ui-audit
+ *   node tools/ui-audit.mjs --rotation-only   only the iPad rotation check
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -32,6 +33,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const SHOTS = process.argv.includes('--shots')
+const ROTATION_ONLY = process.argv.includes('--rotation-only')
 const OUT = new URL('../dist/ui-audit', import.meta.url).pathname
 if (SHOTS) fs.mkdirSync(OUT, { recursive: true })
 
@@ -483,7 +485,7 @@ const PASSES = [
   { theme: 'day', skin: 'classic' },
   { theme: 'dark', skin: 'studio' },
 ]
-for (const { theme, skin } of PASSES) {
+for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
   for (const device of DEVICES) {
     // Only sweep every device in dark; day is about colour, not layout, so one
     // phone and one tablet prove it without quintupling the run.
@@ -727,57 +729,240 @@ const REQUIRED = [
   ['button', /^sgd$/i, 'Cost currency SGD'],
   ['button', /^usd$/i, 'Cost currency USD'],
 ]
-const fieldsBy = {}
-for (const look of ['classic', 'studio']) {
-  const context = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
-  await context.route('**script.google.com/**', (route) => {
-    const action = new URL(route.request().url()).searchParams.get('action') ?? ''
-    const body = REPLIES[action]
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
-  })
-  await context.addInitScript(([tok, s]) => {
-    localStorage.setItem('tikshop.session', tok)
-    localStorage.setItem('tikshop.shop', 'HZ')
-    localStorage.setItem('tikshop.skin', s)
-  }, [session, look])
-  const page = await context.newPage()
-  await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
-  const row = page.locator('text=I12 Clearance Sale').first()
-  if (await row.count()) await row.click()
-  await page.waitForTimeout(800)
-  fieldsBy[look] = await page.evaluate(() => {
-    const name = (el) => (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '').replace(/\s+/g, ' ').trim()
-    return {
-      button: [...document.querySelectorAll('button')].map(name),
-      input: [...document.querySelectorAll('input:not([type=file]):not([type=checkbox])')].map(name),
-      rows: document.querySelectorAll('button[aria-label^="Stock and price for"]').length,
-    }
-  })
-  await context.close()
-}
-let missingFields = 0
-for (const [kind, re, what, studioAlt] of REQUIRED) {
+if (!ROTATION_ONLY) {
+  const fieldsBy = {}
   for (const look of ['classic', 'studio']) {
-    const found = fieldsBy[look][kind].some(
-      (n) =>
-        re.test(n) ||
-        (what === 'List button' && /to list [a-z]+\d+$/i.test(n)) ||
-        (look === 'studio' && studioAlt !== undefined && studioAlt.test(n)),
-    )
-    if (!found) {
-      failures++
-      missingFields++
-      console.log(`FAIL fields/${look}: no ${what} on the add screen`)
+    const context = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok, s]) => {
+      localStorage.setItem('tikshop.session', tok)
+      localStorage.setItem('tikshop.shop', 'HZ')
+      localStorage.setItem('tikshop.skin', s)
+    }, [session, look])
+    const page = await context.newPage()
+    await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+    const row = page.locator('text=I12 Clearance Sale').first()
+    if (await row.count()) await row.click()
+    await page.waitForTimeout(800)
+    fieldsBy[look] = await page.evaluate(() => {
+      const name = (el) => (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '').replace(/\s+/g, ' ').trim()
+      return {
+        button: [...document.querySelectorAll('button')].map(name),
+        input: [...document.querySelectorAll('input:not([type=file]):not([type=checkbox])')].map(name),
+        rows: document.querySelectorAll('button[aria-label^="Stock and price for"]').length,
+      }
+    })
+    await context.close()
+  }
+  let missingFields = 0
+  for (const [kind, re, what, studioAlt] of REQUIRED) {
+    for (const look of ['classic', 'studio']) {
+      const found = fieldsBy[look][kind].some(
+        (n) =>
+          re.test(n) ||
+          (what === 'List button' && /to list [a-z]+\d+$/i.test(n)) ||
+          (look === 'studio' && studioAlt !== undefined && studioAlt.test(n)),
+      )
+      if (!found) {
+        failures++
+        missingFields++
+        console.log(`FAIL fields/${look}: no ${what} on the add screen`)
+      }
     }
   }
+  if (missingFields) {
+    // Reported above, field by field.
+  } else if (fieldsBy.classic.rows !== fieldsBy.studio.rows) {
+    failures++
+    console.log(`FAIL fields: Classic shows ${fieldsBy.classic.rows} variation rows, Studio ${fieldsBy.studio.rows}`)
+  } else {
+    console.log(`ok   fields: all ${REQUIRED.length} fields and actions in both styles, ${fieldsBy.studio.rows} variation rows in each`)
+  }
 }
-if (missingFields) {
-  // Reported above, field by field.
-} else if (fieldsBy.classic.rows !== fieldsBy.studio.rows) {
-  failures++
-  console.log(`FAIL fields: Classic shows ${fieldsBy.classic.rows} variation rows, Studio ${fieldsBy.studio.rows}`)
-} else {
-  console.log(`ok   fields: all ${REQUIRED.length} fields and actions in both styles, ${fieldsBy.studio.rows} variation rows in each`)
+
+/**
+ * Turning the iPad: landscape, then portrait, without a reload (Brien, 4 Dec).
+ *
+ * "When I rotate from landscape to portrait, the app doesn't snap to its
+ * correct size and width." Every check above loads each screen fresh at one
+ * size, so a page that is right in both orientations but stays wide after
+ * turning from one to the other passed all of them. Something laid out or
+ * measured for 1194 px that does not give the width back at 834 px makes
+ * Safari widen the layout viewport, and with pinch locked the person cannot
+ * zoom back out of it.
+ *
+ * Each screen is opened on a landscape iPad Pro 11, in Classic and in Studio,
+ * then turned to portrait, back to landscape and to portrait again. After each
+ * turn the page must be exactly the new width: nothing scrolls sideways,
+ * nothing visible ends past the right edge (a strip that scrolls sideways on
+ * purpose is its own business), and the viewport is the device's width at
+ * scale 1, not zoomed out to fit something wider.
+ */
+const ROTATION_INSPECT = (expected) => {
+  const describe = (el) => {
+    let s = el.tagName.toLowerCase()
+    if (el.id) s += `#${el.id}`
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 4) : []
+    if (cls.length) s += `.${cls.join('.')}`
+    const label = el.getAttribute('aria-label') || (el.children.length === 0 ? (el.textContent || '').trim() : '')
+    if (label) s += ` "${label.replace(/\s+/g, ' ').slice(0, 30)}"`
+    const parent = el.parentElement
+    if (parent && parent !== document.body) {
+      const pc = typeof parent.className === 'string' ? parent.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : []
+      s = `${parent.tagName.toLowerCase()}${pc.length ? `.${pc.join('.')}` : ''} > ${s}`
+    }
+    return s
+  }
+  const visible = (el, r) => {
+    if (r.width <= 0 || r.height <= 0) return false
+    const cs = getComputedStyle(el)
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.01
+  }
+  /** Inside a strip that scrolls (or clips) sideways on purpose, whose own box is on screen. */
+  const contained = (el) => {
+    for (let n = el.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const ox = getComputedStyle(n).overflowX
+      // A strip that scrolls or clips sideways is fine only if the strip itself
+      // ends on screen; one that is itself 1194 px wide is the problem.
+      if ((ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip') && n.getBoundingClientRect().right <= window.innerWidth + 1) return true
+    }
+    return false
+  }
+  const doc = document.documentElement
+  const offenders = []
+  for (const el of document.querySelectorAll('body *')) {
+    const r = el.getBoundingClientRect()
+    if (r.right <= window.innerWidth + 1) continue
+    if (!visible(el, r)) continue
+    if (contained(el)) continue
+    // Report the outermost offender only: its children follow it out.
+    const parent = el.parentElement
+    if (parent && parent !== document.body && parent.getBoundingClientRect().right > window.innerWidth + 1 && !contained(parent)) continue
+    offenders.push(`${describe(el)} right=${Math.round(r.right)}px width=${Math.round(r.width)}px`)
+  }
+  const vv = window.visualViewport
+  // The page's own frame, to set against a fresh load at the same size.
+  const frame = ['header', 'main', 'nav']
+    .map((sel) => {
+      const el = document.querySelector(sel)
+      return el ? `${sel}=${Math.round(el.getBoundingClientRect().width)}` : null
+    })
+    .filter(Boolean)
+    .join(' ')
+  // Heights too: Studio's add screen is a fixed 100dvh frame, and a dvh that
+  // is not worked out again after a turn would leave it the landscape height.
+  const detail = document.querySelector('.listing-detail')
+  const heights = `viewportH=${doc.clientHeight}${detail ? ` detailH=${Math.round(detail.getBoundingClientRect().height)}` : ''}`
+  return {
+    frame,
+    heights,
+    viewportTag: document.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? null,
+    innerWidth: window.innerWidth,
+    expected,
+    docScroll: doc.scrollWidth,
+    bodyScroll: document.body.scrollWidth,
+    scrollX: Math.round(window.scrollX),
+    vvWidth: vv ? Math.round(vv.width) : null,
+    vvScale: vv ? Math.round(vv.scale * 100) / 100 : null,
+    offenders: offenders.slice(0, 6),
+  }
+}
+
+{
+  // iPad mini, iPad Pro 11 and iPad Pro 12.9. The 12.9 matters most for
+  // Studio: its landscape layout starts at exactly 1024 px wide, which is the
+  // 12.9's portrait width, so only the orientation test keeps it off there.
+  const IPADS = [
+    { name: 'iPad mini', portrait: { width: 744, height: 1133 } },
+    { name: 'iPad Pro 11', portrait: { width: 834, height: 1194 } },
+    { name: 'iPad Pro 12.9', portrait: { width: 1024, height: 1366 } },
+  ]
+  for (const ipad of IPADS) for (const skin of ['classic', 'studio']) {
+    const PORTRAIT = ipad.portrait
+    const LANDSCAPE = { width: PORTRAIT.height, height: PORTRAIT.width }
+    const TURNS = [['portrait', PORTRAIT], ['landscape', LANDSCAPE], ['portrait again', PORTRAIT]]
+    for (const screen of SCREENS) {
+      const context = await browser.newContext({
+        viewport: LANDSCAPE,
+        screen: PORTRAIT,
+        deviceScaleFactor: 2,
+        hasTouch: true,
+        isMobile: true,
+      })
+      await context.route('**script.google.com/**', (route) => {
+        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+        const body = REPLIES[action]
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+      })
+      await context.addInitScript(([tok, look]) => {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+        localStorage.setItem('tikshop.theme', 'dark')
+        localStorage.setItem('tikshop.skin', look)
+      }, [session, skin])
+      const page = await context.newPage()
+      const errors = []
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.waitForTimeout(250)
+      await screen.setup(page)
+
+      const label = `rotation/${skin}/${ipad.name}/${screen.id}`
+      const issues = []
+      const shippedTag = await page.evaluate(() => document.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? null)
+      let lastPortrait = null
+      for (const [name, size] of TURNS) {
+        await page.setViewportSize(size)
+        // Layout, the resize and orientation handlers, then one more frame
+        // for anything they changed.
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+        await page.waitForTimeout(350)
+        const got = await page.evaluate(ROTATION_INSPECT, size.width)
+        if (SHOTS) await page.screenshot({ path: `${OUT}/rotation-${skin}-${ipad.name.replace(/\s+/g, '-')}-${screen.id}-${name.replace(/\s+/g, '-')}.png` })
+        const at = `after turning to ${name} (${size.width}px)`
+        if (got.innerWidth > size.width + 1) issues.push(`${at}: the viewport stayed ${got.innerWidth}px wide (zoomed out to fit something wider)`)
+        if (got.vvScale !== null && Math.abs(got.vvScale - 1) > 0.01) issues.push(`${at}: the page is at scale ${got.vvScale}, not 1`)
+        if (got.docScroll > got.innerWidth + 1) issues.push(`${at}: the page is ${got.docScroll}px wide in a ${got.innerWidth}px viewport`)
+        if (got.bodyScroll > got.innerWidth + 1) issues.push(`${at}: the body is ${got.bodyScroll}px wide in a ${got.innerWidth}px viewport`)
+        if (got.scrollX !== 0) issues.push(`${at}: the page is scrolled ${got.scrollX}px sideways`)
+        got.offenders.forEach((o) => issues.push(`${at}: past the right edge: ${o}`))
+        // The reset in lib/rotation.ts loosens the tag for one frame; it must
+        // always be back to what the page shipped with, or the zoom lock is off.
+        if (got.viewportTag !== shippedTag) issues.push(`${at}: the viewport tag was left as "${got.viewportTag}"`)
+        if (size === PORTRAIT) lastPortrait = got
+      }
+
+      // Turned to portrait must look like opened in portrait: the header, page
+      // and tab bar the same width as on a fresh load at that size.
+      const fresh = await context.newPage()
+      await fresh.setViewportSize(PORTRAIT)
+      await fresh.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await fresh.waitForTimeout(250)
+      await screen.setup(fresh)
+      const want = await fresh.evaluate(ROTATION_INSPECT, PORTRAIT.width)
+      await fresh.close()
+      if (lastPortrait && want.frame !== lastPortrait.frame) {
+        issues.push(`turned to portrait is not the same as opened in portrait: ${lastPortrait.frame} against ${want.frame}`)
+      }
+      if (lastPortrait && want.heights !== lastPortrait.heights) {
+        issues.push(`turned to portrait is not the same height as opened in portrait: ${lastPortrait.heights} against ${want.heights}`)
+      }
+      errors.forEach((e) => issues.push(e.slice(0, 120)))
+      if (issues.length) {
+        failures += issues.length
+        console.log(`FAIL ${label}`)
+        issues.slice(0, 12).forEach((i) => console.log(`       ${i}`))
+      } else {
+        console.log(`ok   ${label}  (landscape, portrait, landscape, portrait)`)
+      }
+      await context.close()
+    }
+  }
 }
 
 await browser.close()
@@ -786,7 +971,7 @@ server.close()
 console.log(`\n${checked} control renders inspected, ${clicked} clicked, ${seenControls.size} distinct controls`)
 console.log(
   failures === 0
-    ? 'No dead links, unnamed or undersized controls, no overlap or spilled text, nothing hidden behind a bottom bar, and nothing broke on click.'
+    ? 'No dead links, unnamed or undersized controls, no overlap or spilled text, nothing hidden behind a bottom bar, nothing broke on click, and no layout stays wide or tall after turning an iPad (Chromium relays out at scale 1, so this guards layout only; Safari keeping its zoom across a turn is not reproduced here).'
     : `${failures} problems`,
 )
 process.exit(failures === 0 ? 0 : 1)

@@ -11,10 +11,14 @@
  *     chips, no long-press menu, no Customise screen;
  *   - Bulk Add has no word strip: each photo keeps its own suffix box, Qty
  *     stepper and a small remove (with Undo);
- *   - the pad's code (WordPad, BulkStrip, Customise) is never imported;
+ *   - the single listing keeps the pad field's two warnings (the full name
+ *     past TikTok's 50, and a name an earlier variation already has);
+ *   - the pad's code (WordPad, BulkStrip, Customise) is never imported, and
+ *     the service worker does not precache its chunks (vite.config.ts);
  *   - nothing writes to the team's word list (no queued edits are sent, no
  *     words are learned). Voice and AI name still tidy their answer with the
- *     word list this phone already has (or the built-in one).
+ *     team's words: Studio's listing screen reads the list once a session,
+ *     silently (refreshWordList in store.ts).
  *
  * Classic never had the word pad and is unchanged.
  */

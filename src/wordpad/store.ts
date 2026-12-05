@@ -104,39 +104,55 @@ let flushing = false
  * backend; every call sends whatever edits are still queued.
  */
 export function ensureWordPad(): void {
-  // Switched off (flag.ts): no read and no queued edit goes out.
+  // Switched off (flag.ts): no read and no queued edit goes out from here.
   if (!WORDPAD_ON) return
   if (!fetched && !fetching) {
-    fetching = true
-    api
-      .wordPad()
-      .then((r) => {
-        fetched = true
-        if (!r) return
-        const model = isModel(r.model) ? r.model : state.model
-        // A read answered after an edit's reply can carry an older config
-        // (it was read before the edit saved), and a backend that could not
-        // read its property serves the suggested set at version 0. Neither
-        // may replace a newer copy this phone already has; the model is
-        // still taken.
-        if (isConfig(r.config) && Number(r.config.version) >= Number(state.base.version || 0)) {
-          adopt(r.config, model, state.pending)
-        } else {
-          writeStored(CACHE_KEY, { config: state.base, model, at: Date.now() })
-          set({ model })
-        }
-      })
-      .catch(() => {
-        // Offline or slow: the pad goes on with what it has. Asked again on
-        // the next open.
-      })
-      .finally(() => {
-        fetching = false
-        void flushWordPad()
-      })
+    readWordList()
     return
   }
   void flushWordPad()
+}
+
+/**
+ * With the pad switched off (flag.ts): the team's current word list, read
+ * once a session for voice and AI name to tidy with. Read only: no queued
+ * edit is sent (flushWordPad is gated off too) and nothing is learned. A
+ * no-op while the pad is on, where ensureWordPad does the read.
+ */
+export function refreshWordList(): void {
+  if (WORDPAD_ON || fetched || fetching) return
+  readWordList()
+}
+
+function readWordList(): void {
+  fetching = true
+  api
+    .wordPad()
+    .then((r) => {
+      fetched = true
+      if (!r) return
+      const model = isModel(r.model) ? r.model : state.model
+      // A read answered after an edit's reply can carry an older config
+      // (it was read before the edit saved), and a backend that could not
+      // read its property serves the suggested set at version 0. Neither
+      // may replace a newer copy this phone already has; the model is
+      // still taken.
+      if (isConfig(r.config) && Number(r.config.version) >= Number(state.base.version || 0)) {
+        adopt(r.config, model, state.pending)
+      } else {
+        writeStored(CACHE_KEY, { config: state.base, model, at: Date.now() })
+        set({ model })
+      }
+    })
+    .catch(() => {
+      // Offline or slow: the pad goes on with what it has. Asked again on
+      // the next open.
+    })
+    .finally(() => {
+      fetching = false
+      // Gated: sends nothing while the pad is switched off.
+      void flushWordPad()
+    })
 }
 
 /** A fresh op id: the backend skips a resend of an op it already handled. */

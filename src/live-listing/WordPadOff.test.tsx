@@ -4,8 +4,8 @@
  * across the whole app first"), with its one flag, wordpad/flag.ts, as the
  * app ships it. Studio's name fields are plain boxes; Bulk Add keeps the
  * camera, a suffix and a Qty per photo, and a way to remove a photo; voice
- * and AI name still fill the field; nothing reads or writes the team's words
- * over the network.
+ * and AI name still fill the field, tidied with the team's current words (one
+ * silent read); nothing writes to the team's words.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
@@ -93,7 +93,8 @@ vi.mock('./PhotoBlock', () => ({
 import { WORDPAD_ON } from '../wordpad/flag'
 import ListingDetail from './ListingDetail'
 import BulkAdd from './BulkAdd'
-import { editWordPad, PENDING_KEY, resetWordPadStore } from '../wordpad/store'
+import { editWordPad, getWordPadState, PENDING_KEY, resetWordPadStore } from '../wordpad/store'
+import { allDrafts } from '../offline/queue'
 
 const flush = () =>
   act(async () => {
@@ -226,8 +227,61 @@ describe('Studio single listing, word pad off', () => {
     await act(async () => type(field, 'x'.repeat(60)))
     expect(document.body.textContent).toMatch(/50/)
     expectNoPad()
-    expect(wordPad).not.toHaveBeenCalled()
     expect(wordPadEdit).not.toHaveBeenCalled()
+  })
+
+  it('warns when the full name runs past TikTok’s 50, though the preview is already clipped', async () => {
+    setSkin('studio')
+    await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="Variant name"]')!
+    await act(async () => type(field, 'Seat cushion velvet blue with tassels'))
+    expect(document.body.textContent).not.toContain('Too long for TikTok')
+    await act(async () => type(field, 'Seat cushion velvet blue with tassels extra large set of two'))
+    expect(document.body.textContent).toContain('Too long for TikTok: buyers see the first 50 characters')
+    expectNoPad()
+  })
+
+  it('warns when an earlier variation of this listing already has the name', async () => {
+    vi.mocked(allDrafts).mockResolvedValue([
+      { identifier: 'A0', listing_id: 'L1', variant_name: 'Seat cushion velvet blue', created_at: '2026-12-05T10:00:00Z' },
+    ] as never)
+    try {
+      setSkin('studio')
+      await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Variant name"]')!
+      await act(async () => type(field, 'Seat cushion velvet green'))
+      expect(document.body.textContent).not.toContain('Same name as')
+      await act(async () => type(field, '  seat cushion  Velvet blue '))
+      expect(document.body.textContent).toContain('Same name as A0 — change a word so buyers can tell them apart.')
+      expectNoPad()
+    } finally {
+      vi.mocked(allDrafts).mockResolvedValue([])
+    }
+  })
+
+  it('reads the team’s current words once, silently, and sends no queued edit', async () => {
+    localStorage.setItem(PENDING_KEY, JSON.stringify([{ op: 'addWord', tab: 'Items', word: 'Zebra', id: 'z1' }]))
+    resetWordPadStore()
+    wordPad.mockResolvedValueOnce({
+      config: { ...getWordPadState().base, version: 99 },
+      model: null,
+    } as never)
+    setSkin('studio')
+    await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
+    expect(wordPad).toHaveBeenCalledTimes(1)
+    expect(getWordPadState().base.version).toBe(99)
+    await act(async () => root?.unmount())
+    await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
+    expect(wordPad).toHaveBeenCalledTimes(1)
+    expect(wordPadEdit).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(PENDING_KEY)!)).toHaveLength(1)
+  })
+
+  it('Classic never reads the word list', async () => {
+    setSkin('classic')
+    await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
+    expect(wordPad).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('Too long for TikTok')
   })
 
   it('voice still fills the field, tidied, with Undo snap', async () => {

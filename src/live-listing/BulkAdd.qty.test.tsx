@@ -196,7 +196,10 @@ describe('Studio: a quantity per photo', () => {
       await act(async () => type(qty('BRI6'), bad))
       expect(list().disabled).toBe(true)
       expect(qty('BRI6').getAttribute('aria-invalid')).toBe('true')
-      expect(el.querySelector('[aria-label="Why List is not ready"]')?.textContent).toMatch(/BRI6: Stock/)
+      // Worded for the box it is about (review, 5 Dec): it says Qty.
+      const why = el.querySelector('[aria-label="Why List is not ready"]')?.textContent ?? ''
+      expect(why).toContain('BRI6: Qty must be a whole number from 1 to 99,999.')
+      expect(why).not.toMatch(/Stock/)
     }
     await act(async () => type(qty('BRI6'), '4'))
     expect(list().disabled).toBe(false)
@@ -208,7 +211,17 @@ describe('Studio: a quantity per photo', () => {
     await pick(['a.jpg'])
     await waitFor(() => qty('BRI5'))
     expect((btn('One fewer for BRI5') as HTMLButtonElement).disabled).toBe(true)
+    // From a garbled or blank box, + and − both start again at 1 (review,
+    // 5 Dec: clearing the box and tapping + for one piece listed 2).
     await act(async () => type(qty('BRI5'), 'abc'))
+    await click('One more for BRI5')
+    expect(qty('BRI5').value).toBe('1')
+    await act(async () => type(qty('BRI5'), ''))
+    await click('One more for BRI5')
+    expect(qty('BRI5').value).toBe('1')
+    await act(async () => type(qty('BRI5'), 'x'))
+    await click('One fewer for BRI5')
+    expect(qty('BRI5').value).toBe('1')
     await click('One more for BRI5')
     expect(qty('BRI5').value).toBe('2')
     await click('One fewer for BRI5')
@@ -235,6 +248,21 @@ describe('Studio: a quantity per photo', () => {
     const details: unknown[] = []
     await render({ initial: { name: 'Tray', price: '12', stock: '4', cost: '' }, onDetailsChange: (d) => details.push(d) })
     expect(details.at(-1)).toMatchObject({ name: 'Tray', price: '12', stock: '4' })
+    // Studio's Clear details leaves Classic's hidden stock alone (review, 5 Dec).
+    await click('Clear details')
+    expect(details.at(-1)).toMatchObject({ name: '', price: '', stock: '4' })
+  })
+
+  it('Studio asks for the general name before the camera and the photos', async () => {
+    setSkin('studio')
+    fakeMedia('ok')
+    await render()
+    const nameBox = await (async () => {
+      await waitFor(() => el.querySelector('[aria-label="Variant name — shared by every photo"]'))
+      return el.querySelector('[aria-label="Variant name — shared by every photo"]')!
+    })()
+    const take = btn('Take photo')!
+    expect(nameBox.compareDocumentPosition(take) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
 
@@ -261,14 +289,30 @@ describe('Studio: the in-app camera', () => {
     const proto = HTMLCanvasElement.prototype as unknown as { getContext: unknown }
     const orig = proto.getContext
     proto.getContext = () => ctx
+    // The design strip appearing under the first shot must not scroll the
+    // sheet away from Take (review, 5 Dec: iPhone SE).
+    const scrolled: Element[] = []
+    const proto2 = Element.prototype as unknown as { scrollIntoView?: unknown }
+    const origScroll = proto2.scrollIntoView
+    proto2.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000)
     try {
       await click('Take')
+      now.mockReturnValue(10_500)
       await click('Take')
       await waitFor(() => el.querySelectorAll('input[aria-label^="Qty for"]').length === 2)
     } finally {
       proto.getContext = orig
+      now.mockRestore()
     }
+    await waitFor(() => strip())
+    proto2.scrollIntoView = origScroll
+    const st = strip()!
+    expect(scrolled.filter((x) => x.contains(st) || st.contains(x))).toEqual([])
     expect(el.querySelectorAll('input[aria-label^="Qty for"]').length).toBe(2)
+    // One set of camera controls while it is open: no second "Close camera".
+    expect(btn('Close camera')).toBeUndefined()
+    expect(btn('Take photo')).toBeUndefined()
     // Still open, counting, and showing the next number.
     expect(el.querySelector('[data-testid="bulk-viewfinder"]')).not.toBeNull()
     expect(el.textContent).toContain('2 in batch')

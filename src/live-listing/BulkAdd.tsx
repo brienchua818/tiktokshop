@@ -43,6 +43,9 @@ export function parseQty(qty: string): number {
   return /^\d+$/.test(t) ? Number(t) : Number.NaN
 }
 
+/** What a per-photo quantity must be, in the row's own word (Studio). */
+export const QTY_RULE = `Qty must be a whole number from ${STOCK_MIN} to ${STOCK_MAX.toLocaleString('en-US')}.`
+
 /** How many recent shots the camera's strip shows. */
 const CAMERA_THUMBS = 12
 
@@ -201,6 +204,8 @@ export default function BulkAdd({
   // row to row with the active photo, and React remounts it each time it
   // changes parent, which would turn Auto next back on and lose Undo.
   const [stripAuto, setStripAuto] = useState(true)
+  // Studio's camera is open: the design strip leaves the sheet's scroll alone.
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [stripUndo, setStripUndoState] = useState<StripUndo | null>(null)
   const stripUndoRef = useRef<StripUndo | null>(null)
 
@@ -287,9 +292,11 @@ export default function BulkAdd({
         ? validateVariantName(full).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
         : []
     // Studio: this photo's own quantity, checked as the shared stock was.
-    const qtyProblems: Violation[] = studio
-      ? validateStock(parseQty(photo.qty)).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
-      : []
+    // Worded for the box it is about: it says Qty, and Studio has no Stock.
+    const qtyProblems: Violation[] =
+      studio && validateStock(parseQty(photo.qty)).length > 0
+        ? [{ field: 'stock', message: `${identifier}: ${QTY_RULE}` }]
+        : []
     return { identifier, words, full, valueName, problems: tileProblems, qtyProblems }
   })
 
@@ -462,7 +469,9 @@ export default function BulkAdd({
   function clearDetails() {
     setName('')
     setPrice('')
-    setStock('1')
+    // Studio has no shared stock to clear: Classic's, carried through
+    // untouched, is not Studio's to reset.
+    if (!studio) setStock('1')
     // The currency is kept, as on the single form.
     unitCost.setCost('')
   }
@@ -672,6 +681,40 @@ export default function BulkAdd({
         )}
       </div>
 
+      {/* Studio: the general name first, then each photo with its own design
+          and qty (Brien, 5 Dec: "We write the general description, then with
+          every photo … the suffix and also qty"), so the name is never below
+          the camera and the growing list. */}
+      {studio && (
+        // Studio: the shared name with the word pad. No "same name as A13"
+        // warning: each photo's identifier and design make its name unique.
+        <Suspense
+          fallback={
+            <label className="flex flex-col gap-1 text-xs text-muted">
+              Variant name — shared by every photo
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Say it, or type it"
+                aria-label="Variant name — shared by every photo"
+                className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
+              />
+            </label>
+          }
+        >
+          <WordPadField
+            identifier={idAt(0)}
+            value={name}
+            onChange={setName}
+            earlier={earlier ?? NO_EARLIER}
+            label="Variant name — shared by every photo"
+            checkDuplicate={false}
+            labelClassName="flex flex-col gap-1 text-xs text-muted"
+            inputClassName="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
+          />
+        </Suspense>
+      )}
+
       {/* Two buttons, because one picker cannot be both. A multi-select
           picker on Android often skips the camera altogether, so "Choose
           photos" never offered one (Brien, 29 Nov). "Take photo" opens the
@@ -684,7 +727,8 @@ export default function BulkAdd({
           onFallback={() => shootRef.current?.click()}
           count={photos.length}
           thumbs={photos.slice(-CAMERA_THUMBS).map((p) => p.url)}
-          nextIdentifier={idAt(photos.length)}
+          identifierAt={idAt}
+          onOpenChange={setCameraOpen}
           disabled={pickDisabled}
         />
       ) : (
@@ -779,6 +823,7 @@ export default function BulkAdd({
                       canUndo={stripUndo !== null}
                       onTapped={stripTapped}
                       onUndo={stripUndoNow}
+                      follow={!cameraOpen}
                     />
                   </Suspense>
                 ),
@@ -844,35 +889,7 @@ export default function BulkAdd({
         </p>
       )}
 
-      {studio ? (
-        // Studio: the shared name with the word pad. No "same name as A13"
-        // warning: each photo's identifier and design make its name unique.
-        <Suspense
-          fallback={
-            <label className="flex flex-col gap-1 text-xs text-muted">
-              Variant name — shared by every photo
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Say it, or type it"
-                aria-label="Variant name — shared by every photo"
-                className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
-              />
-            </label>
-          }
-        >
-          <WordPadField
-            identifier={idAt(0)}
-            value={name}
-            onChange={setName}
-            earlier={earlier ?? NO_EARLIER}
-            label="Variant name — shared by every photo"
-            checkDuplicate={false}
-            labelClassName="flex flex-col gap-1 text-xs text-muted"
-            inputClassName="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
-          />
-        </Suspense>
-      ) : (
+      {!studio && (
         <div className="flex flex-col gap-1">
           <label className="text-xs text-muted">Variant name — used for every photo</label>
           <input
@@ -1000,8 +1017,13 @@ const StudioTile = memo(function StudioTile({
   const design = photo.design.trim()
   const n = parseQty(photo.qty)
   const step = (by: number) => {
-    const from = Number.isFinite(n) ? n : 1
-    onQty(photo.id, String(Math.min(STOCK_MAX, Math.max(STOCK_MIN, from + by))))
+    // From a blank or garbled box, either way starts again at 1: an operator
+    // who clears the box and taps + for a single piece means 1, not 2.
+    if (!Number.isFinite(n)) {
+      onQty(photo.id, String(STOCK_MIN))
+      return
+    }
+    onQty(photo.id, String(Math.min(STOCK_MAX, Math.max(STOCK_MIN, n + by))))
   }
   return (
     <div

@@ -170,18 +170,47 @@ export function waitForFrame(video: HTMLVideoElement, timeoutMs = 5000): Promise
   })
 }
 
+/**
+ * The centre square of a video's current frame, drawn now, at full size up to
+ * the upload target, into a canvas of its own.
+ *
+ * Synchronous, so Bulk Add's shutter keeps the frame that was in view at the
+ * tap. Straight from the video into the square, with no full-frame canvas in
+ * between: that one was never released, ~11 MB a shot at 1920x1440, and iOS
+ * caps canvas memory, so thirty quick Bulk Add shots ran out (review, 5 Dec).
+ * The caller sets the returned canvas's width and height to 0 once encoded.
+ */
+export function grabSquare(video: HTMLVideoElement): HTMLCanvasElement {
+  if (!video.videoWidth || !video.videoHeight) throw new Error('The camera is not ready yet.')
+  const { sx, sy, size, out } = squareCropRect(video.videoWidth, video.videoHeight)
+  const canvas = document.createElement('canvas')
+  canvas.width = out
+  canvas.height = out
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    canvas.width = 0
+    canvas.height = 0
+    throw new Error('Could not get a 2D canvas context.')
+  }
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(video, sx, sy, size, size, 0, 0, out, out)
+  return canvas
+}
+
 /** Grab a still from a live video element and encode it. */
 export async function captureFrame(video: HTMLVideoElement): Promise<Blob> {
   // Waits rather than refusing. Being half a second early is not a mistake
   // worth making someone repeat mid-broadcast.
   await waitForFrame(video)
-  const canvas = document.createElement('canvas')
-  canvas.width = video.videoWidth
-  canvas.height = video.videoHeight
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Could not get a 2D canvas context.')
-  ctx.drawImage(video, 0, 0)
-  return toSquareJpeg(canvas)
+  const canvas = grabSquare(video)
+  try {
+    // Already square and at size, so this only encodes.
+    return await toSquareJpeg(canvas)
+  } finally {
+    canvas.width = 0
+    canvas.height = 0
+  }
 }
 
 export function stopStream(stream: MediaStream | null): void {

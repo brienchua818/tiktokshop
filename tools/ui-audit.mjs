@@ -350,8 +350,18 @@ const SCREENS = [
       const open = page.getByRole('button', { name: 'Bulk add', exact: true }).first()
       if (await open.count()) await open.click()
       await page.waitForTimeout(300)
+      // The general description first, as Brien writes it, then the shots:
+      // the name sits above the camera, so Take stays in view (review, 5 Dec).
+      const name = page.getByLabel('Variant name — shared by every photo')
+      if (await name.count()) await name.fill('Storage box w wheel')
       const take = page.getByRole('button', { name: 'Take photo', exact: true }).first()
       if (await take.count()) await take.click()
+      // Leaving the name asks once whether to learn its new word, in a toast
+      // over the lower screen for 9 s (WordPad). Answered, as the operator
+      // would, so it is not read as a bar hiding the page behind the sheet.
+      const notNow = page.getByRole('button', { name: 'No', exact: true })
+      await notNow.first().waitFor({ timeout: 1500 }).catch(() => {})
+      if (await notNow.count()) await notNow.first().click().catch(() => {})
       const shutter = page.locator('[data-testid="bulk-viewfinder"]').getByRole('button', { name: 'Take', exact: true })
       await shutter.waitFor({ timeout: 5000 }).catch(() => {})
       await page.waitForFunction(() => {
@@ -359,13 +369,13 @@ const SCREENS = [
         return b && !b.disabled
       }, null, { timeout: 8000 }).catch(() => {})
       for (let i = 0; i < 2; i++) {
-        if (await shutter.count()) await shutter.click().catch(() => {})
-        await page.waitForTimeout(400)
+        // Clicked without Playwright scrolling it into view: the operator
+        // cannot scroll mid-batch either, and the check below needs it seen.
+        await shutter.dispatchEvent('click').catch(() => {})
+        // Further apart than a double tap (BulkCamera SHUTTER_GAP_MS, 400).
+        await page.waitForTimeout(600)
       }
       await page.waitForFunction(() => document.querySelectorAll('input[aria-label^="Qty for"]').length >= 2, null, { timeout: 5000 }).catch(() => {})
-      // The general description, as Brien writes it first.
-      const name = page.getByLabel('Variant name — shared by every photo')
-      if (await name.count()) await name.fill('Storage box w wheel')
       await page.waitForTimeout(300)
     },
   },
@@ -821,6 +831,21 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
             vh: window.innerHeight,
             height: r ? Math.round(r.height) : 0,
             qty: document.querySelectorAll('input[aria-label^="Qty for"]').length,
+            // Take, under the thumb, inside the visible part of the sheet.
+            shutter: (() => {
+              const b = [...(finder?.querySelectorAll('button') ?? [])].find((x) => x.textContent?.trim() === 'Take')
+              if (!b) return null
+              const t = b.getBoundingClientRect()
+              let box = { top: 0, bottom: window.innerHeight }
+              for (let p = b.parentElement; p; p = p.parentElement) {
+                const o = getComputedStyle(p).overflowY
+                if (o === 'auto' || o === 'scroll') {
+                  const pr = p.getBoundingClientRect()
+                  box = { top: Math.max(box.top, pr.top), bottom: Math.min(box.bottom, pr.bottom) }
+                }
+              }
+              return { top: Math.round(t.top), bottom: Math.round(t.bottom), boxTop: Math.round(box.top), boxBottom: Math.round(box.bottom) }
+            })(),
             count: finder?.querySelector('[role="status"]')?.textContent?.match(/(\d+) in batch/)?.[1] ?? null,
           }
         })
@@ -830,6 +855,10 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           if (got.width >= got.vw && got.height >= got.vh) issues.push(`bulk camera: viewfinder fills the screen (${got.width}x${got.height})`)
           if (got.qty !== 2) issues.push(`bulk camera: expected 2 photos with a quantity after two shots, found ${got.qty}`)
           if (got.count !== '2') issues.push(`bulk camera: the count reads ${got.count ?? 'nothing'}, expected 2`)
+          const s = got.shutter
+          if (!s) issues.push('bulk camera: no Take button in the viewfinder')
+          else if (s.top < s.boxTop - 1 || s.bottom > s.boxBottom + 1)
+            issues.push(`bulk camera: Take is out of view after the shots (y ${s.top}–${s.bottom}, visible ${s.boxTop}–${s.boxBottom})`)
         }
       }
 

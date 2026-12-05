@@ -24,14 +24,18 @@ import { ActionButton } from './PhotoBlock'
  * keeps it square in either orientation; nothing here touches the viewport
  * or the zoom lock (lib/rotation.ts, main.tsx).
  */
+/** Taps on Take closer together than this are one tap. */
+export const SHUTTER_GAP_MS = 400
+
 export default function BulkCamera({
   onShot,
   onChoose,
   onFallback,
   count,
   thumbs,
-  nextIdentifier,
+  identifierAt,
   disabled,
+  onOpenChange,
 }: {
   /** A square JPEG from the shutter. Resolves once its tile is in the batch. */
   onShot: (blob: Blob) => Promise<void>
@@ -43,15 +47,30 @@ export default function BulkCamera({
   count: number
   /** The most recent photos' previews, newest last. */
   thumbs: readonly string[]
-  /** The identifier the next shot becomes, for the "Next" pill. */
-  nextIdentifier: string
+  /** The identifier the photo at this place in the batch gets, for the "Next" pill. */
+  identifierAt: (index: number) => string
   /** Saving or reading photos: no new photos meanwhile. */
   disabled: boolean
+  /** The viewfinder opened or closed. */
+  onOpenChange?: (open: boolean) => void
 }) {
   const camera = useCamera(onShot, { continuous: true })
   const [open, setOpen] = useState(false)
   const [flash, setFlash] = useState(0)
   const strip = useRef<HTMLDivElement | null>(null)
+  const frame = useRef<HTMLDivElement | null>(null)
+  /** When the shutter last fired, to drop the second half of a double tap. */
+  const lastShot = useRef(-Infinity)
+  // Shots taken but still encoding count already: "Next" and the count move
+  // on at the tap, so the box in front of the lens gets the right number.
+  const taken = count + camera.pending
+
+  // Opened from below the name: the whole square, Take included, in view.
+  useEffect(() => {
+    if (open) frame.current?.scrollIntoView?.({ block: 'nearest' })
+    onOpenChange?.(open)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   // The newest shot in view at the end of the strip.
   useEffect(() => {
@@ -83,6 +102,12 @@ export default function BulkCamera({
   }
 
   function shutter() {
+    // A firm or double tap on an iPad is two clicks: without this it added
+    // two near-identical photos, two SKUs (review, 5 Dec). Swapping in the
+    // next item takes far longer than this.
+    const now = Date.now()
+    if (now - lastShot.current < SHUTTER_GAP_MS) return
+    lastShot.current = now
     setFlash((n) => n + 1)
     void camera.shoot()
   }
@@ -93,14 +118,16 @@ export default function BulkCamera({
 
   return (
     <div className="space-y-2">
+      {/* While the viewfinder is open its own Done and Photos do these jobs:
+          one set of camera controls, as on the single listing. */}
+      {!open && (
       <div className="grid grid-cols-2 gap-2">
         <button
-          onClick={open ? done : takePhoto}
-          disabled={disabled && !open}
-          aria-pressed={open}
+          onClick={takePhoto}
+          disabled={disabled}
           className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
         >
-          {open ? 'Close camera' : 'Take photo'}
+          Take photo
         </button>
         <button
           onClick={onChoose}
@@ -110,11 +137,18 @@ export default function BulkCamera({
           Choose photos
         </button>
       </div>
+      )}
+      {/* A shot that failed after Done still says so. */}
+      {!open && camera.error && <p className="text-xs text-bad">{camera.error}</p>}
 
       {open && (
         <div className="space-y-2" data-testid="bulk-viewfinder">
+          {/* Capped by height too (bulk-camera-square, index.css): in a
+              phone held sideways the sheet is ~330 px tall, and Take sits
+              at the bottom of the square. */}
           <div
-            className="relative w-full max-w-[26rem] mx-auto aspect-square overflow-hidden rounded-[28px] border border-line2 bg-sunken"
+            ref={frame}
+            className="bulk-camera-square relative w-full mx-auto aspect-square overflow-hidden rounded-[28px] border border-line2 bg-sunken"
           >
             {camera.live && (
               <video
@@ -155,13 +189,13 @@ export default function BulkCamera({
                 eye already is. Not controls: taps go through them. */}
             <span className="pointer-events-none absolute top-3 left-3 h-[30px] px-3 rounded-full bg-ink/80 border border-line3 font-mono text-xs flex items-center gap-1.5">
               <span className="text-muted">Next</span>
-              <span className="text-identifier font-semibold">{nextIdentifier}</span>
+              <span className="text-identifier font-semibold">{identifierAt(taken)}</span>
             </span>
             <span
               role="status"
               className="pointer-events-none absolute top-3 right-3 h-[30px] px-3 rounded-full bg-ink/80 border border-line3 text-xs text-white flex items-center"
             >
-              {count} in batch
+              {taken} in batch
             </span>
 
             {/* Done, Photos, Take: the shutter at the right, under the thumb,
@@ -189,7 +223,7 @@ export default function BulkCamera({
           {thumbs.length > 0 && (
             <div
               ref={strip}
-              className="flex gap-1.5 overflow-x-auto max-w-[26rem] mx-auto"
+              className="bulk-camera-square flex gap-1.5 overflow-x-auto mx-auto"
               aria-label={`${count} photos in this batch`}
             >
               {thumbs.map((url, i) => (

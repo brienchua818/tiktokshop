@@ -66,6 +66,7 @@ export default function BulkStrip({
   canUndo,
   onTapped,
   onUndo,
+  follow = true,
 }: {
   /** The shared name every photo starts with. */
   name: string
@@ -91,6 +92,12 @@ export default function BulkStrip({
   /** A word was tapped for photo `id`, whose design was `before`. */
   onTapped: (id: number, before: string) => void
   onUndo: () => void
+  /**
+   * Scroll the strip into view as it moves. Off while Bulk Add's camera is
+   * open: the strip appearing under the first shot pulled the sheet down and
+   * hid Take on a small phone (review, 5 Dec).
+   */
+  follow?: boolean
 }) {
   const { config, model } = useWordPad()
   const ref = useRef<HTMLDivElement>(null)
@@ -106,7 +113,9 @@ export default function BulkStrip({
 
   // Keep the strip in view as it moves from row to row.
   useEffect(() => {
-    ref.current?.scrollIntoView?.({ block: 'nearest' })
+    if (follow) ref.current?.scrollIntoView?.({ block: 'nearest' })
+    // Only when the active photo moves, not when following is turned back on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId])
 
   // Every design so far, joined to the shared name: this batch's names, so a

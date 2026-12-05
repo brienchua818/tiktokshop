@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   captureFrame,
   describeMediaError,
+  grabSquare,
   openCamera,
   stopStream,
   toSquareJpeg,
@@ -53,6 +54,18 @@ export function useCamera(
   const alive = useRef(true)
   /** Continuous mode: shots run one after another, so tiles keep shutter order. */
   const chain = useRef<Promise<void>>(Promise.resolve())
+  /**
+   * Continuous mode: the operator still wants the camera. Cleared by stop(),
+   * so a stream that arrives after Done (tapped while "Starting…") is stopped
+   * at once rather than kept running behind a closed viewfinder (review, 5 Dec).
+   */
+  const wanted = useRef(false)
+  /**
+   * Continuous mode: shots taken but not yet in the batch. The frame is
+   * grabbed at the tap; the encode follows. Lets "Next" and the count move on
+   * with each tap instead of lagging behind the encodes.
+   */
+  const [pending, setPending] = useState(0)
 
   useEffect(() => {
     alive.current = true
@@ -113,7 +126,13 @@ export function useCamera(
    * phones then refused the next getUserMedia as busy (audit, 29 Nov).
    */
   async function start() {
-    if (starting.current) return
+    if (continuous) wanted.current = true
+    if (starting.current) {
+      // Done then Take photo again while the first request is still out: that
+      // request's stream is wanted again, so show "Starting…" for it.
+      if (continuous) setOpening(true)
+      return
+    }
     starting.current = true
     setError('')
     setReady(false)
@@ -124,11 +143,20 @@ export function useCamera(
         stopStream(stream)
         return
       }
+      // Continuous mode: Done was tapped while it started, or the app went to
+      // the background meanwhile (the visibility handler had no stream to
+      // stop yet). Either way nothing would show it or stop it later.
+      if (continuous && (!wanted.current || document.visibilityState === 'hidden')) {
+        stopStream(stream)
+        return
+      }
       stopStream(streamRef.current)
       streamRef.current = stream
       setLive(true)
     } catch (e: unknown) {
       if (!alive.current) return
+      // Nobody is waiting for it any more: no error for a closed viewfinder.
+      if (continuous && !wanted.current) return
       setError(e instanceof Error ? e.message : describeMediaError(e, 'camera'))
       setLive(false)
     } finally {
@@ -138,6 +166,10 @@ export function useCamera(
   }
 
   function stop() {
+    if (continuous) {
+      wanted.current = false
+      setOpening(false)
+    }
     stopStream(streamRef.current)
     streamRef.current = null
     setLive(false)
@@ -147,14 +179,30 @@ export function useCamera(
   async function shoot() {
     if (!videoRef.current) return
     if (continuous) {
-      const video = videoRef.current
+      // The frame is taken now, at the tap, not when the shots before it have
+      // finished encoding: by then the next item may be in front of the lens,
+      // or Done may have stopped the stream (review, 5 Dec). Only the encode
+      // and the hand-over wait their turn, so tiles keep shutter order.
+      let square: HTMLCanvasElement
+      try {
+        square = grabSquare(videoRef.current)
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : String(e))
+        return
+      }
+      setPending((n) => n + 1)
       const next = chain.current.then(async () => {
         try {
-          const blob = await captureFrame(video)
+          const blob = await toSquareJpeg(square)
           if (!alive.current) return
           await onCapture(blob)
         } catch (e: unknown) {
           if (alive.current) setError(e instanceof Error ? e.message : String(e))
+        } finally {
+          // Release the backing store now (iOS frees canvases lazily).
+          square.width = 0
+          square.height = 0
+          if (alive.current) setPending((n) => n - 1)
         }
       })
       chain.current = next
@@ -181,5 +229,5 @@ export function useCamera(
     }
   }
 
-  return { live, ready, opening, error, videoRef, fileRef, start, stop, shoot, fromFile }
+  return { live, ready, opening, pending, error, videoRef, fileRef, start, stop, shoot, fromFile }
 }

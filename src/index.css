@@ -849,6 +849,17 @@ html.wp-open .wp-sheet-spacer {
 }
 
 /* ===========================================================================
+   Studio Bulk Add's camera square, in the 85dvh sheet (review, 5 Dec).
+   26 rem at most, as before, and no taller than the sheet less its padding,
+   so Take (at the bottom of the square) is on screen with the top of the
+   frame on a phone held sideways (~330 px of sheet). Never under 12 rem,
+   where Done, Photos and Take still fit across it. Only rendered in Studio.
+   =========================================================================== */
+.bulk-camera-square {
+  width: min(100%, 26rem, max(12rem, 85dvh - 3rem));
+}
+
+/* ===========================================================================
    Studio iPad: the Listing screen on a landscape iPad on a stand beside the
    camera, as in the iPad design (1194 x 834, 30 Nov).
 

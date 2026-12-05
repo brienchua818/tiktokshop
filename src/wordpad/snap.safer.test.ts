@@ -13,11 +13,10 @@ const voice = (s: string, identifier = '') => snapSpoken(s, { config, identifier
 const ai = (s: string, identifier = 'A3') => finishAiName(s, { config, identifier }).name
 
 describe('a stock heard is not taken off a count that is part of the name', () => {
-  it('keeps the number after of/set/pack/pair/box/x', () => {
+  it('keeps the number after of/x/by/plus/size', () => {
     expect(voice('bowls set of four')).toBe('Bowls set of 4')
     expect(withoutPriceAndStock('Bowls set of 4', { stock: 4, price: '20' })).toBe('Bowls set of 4')
     expect(withoutPriceAndStock('Cushion pack of 2', { stock: 2 })).toBe('Cushion pack of 2')
-    expect(withoutPriceAndStock('Coaster box 6', { stock: 6 })).toBe('Coaster box 6')
     expect(withoutPriceAndStock('Plate x 2', { stock: 2 })).toBe('Plate x 2')
     expect(withoutPriceAndStock('Bowls set of 12', { price: '12' })).toBe('Bowls set of 12')
   })
@@ -195,5 +194,123 @@ describe('learning a word', () => {
   it('never offers a word over the pad limit (the backend would refuse it)', () => {
     expect(learnCandidate('Supercalifragilisticexpialidocious cushion', config, new Set())).toBeNull()
     expect(learnCandidate('Supercalifragilisticexpialidocious kori', config, new Set())).toBe('kori')
+  })
+})
+
+describe('second pass (5 Dec): what the first pass broke or missed', () => {
+  it('reads a double prime as inches', () => {
+    expect(ai('Frame 8″×10″')).toBe('(8x10inch) Frame')
+    expect(ai('Tray 10″')).toBe('Tray 10inch')
+    expect(ai('Frame 8″ black')).toBe('Frame 8inch black')
+    expect(voice('tray 10″')).toBe('Tray 10inch')
+    expect(ai('Rug 6′')).toBe('Rug 6ft')
+  })
+  it('keeps a comma list a list; thousands and decimal commas only where they are plainly that', () => {
+    expect(ai('Sizes 100,200,300cm')).toBe('Sizes 100 200 300cm')
+    expect(ai('Bowls 300,500,700ml set')).toBe('Bowls 300 500 700ml set')
+    expect(ai('Sizes 20,30,40cm')).toBe('Sizes 20 30 40cm')
+    expect(ai('Pot 20,24cm set')).toBe('Pot 20 24cm set')
+    expect(ai('Plates 8,10inch')).toBe('Plates 8 10inch')
+    expect(ai('Power bank 10,000mAh')).toBe('Power bank 10000mAh')
+    expect(ai('Price 12,500')).toBe('Price 12500')
+    expect(ai('Pot 1,5 L white')).toBe('Pot 1.5L white')
+    expect(ai('Rug 1,2 x 1,6 m')).toBe('(1.2x1.6mtr) Rug')
+    expect(voice('bowl 1,5 L')).toBe('Bowl 1.5L')
+  })
+  it('reads "in" as inches only glued to a number or after a size', () => {
+    expect(ai('Hooks 6 in a pack')).toBe('Hooks 6 in a pack')
+    expect(ai('Bowls 4 in box')).toBe('Bowls 4 in box')
+    expect(ai('Organiser 3 in white')).toBe('Organiser 3 in white')
+    expect(ai('Set of 3 in gift box')).toBe('Set of 3 in gift box')
+    expect(ai('Set of 6 in box')).toBe('Set of 6 in box')
+    expect(ai('Bowls 4 in a set')).toBe('Bowls 4 in a set')
+    expect(ai('Cushion 2 in pack')).toBe('Cushion 2 in pack')
+    expect(ai('Cushion pack of 2 in blue')).toBe('Cushion pack of 2 in blue')
+    expect(ai('Frame 8in black')).toBe('Frame 8inch black')
+    expect(ai('Frame 5x7 in')).toBe('(5x7inch) Frame')
+    expect(ai('2 in 1 mop')).toBe('2 in 1 mop')
+  })
+  it('writes a measure plainly: no trailing or leading zeros', () => {
+    expect(ai('Rug 2.0x3.0m')).toBe('(2x3mtr) Rug')
+    expect(ai('Cushion 40.0x40.0cm velvet blue')).toBe('(40x40cm) Cushion velvet blue')
+    expect(ai('Cushion 040x040cm')).toBe('(40x40cm) Cushion')
+    expect(ai('Bowl 15.50cm')).toBe('Bowl 15.5cm')
+    expect(voice('bowl 15.50 cm')).toBe('Bowl 15.5cm')
+    expect(ai('Code 007 box')).toBe('Code 007 box')
+  })
+  it('reads a leading "point" as a decimal', () => {
+    expect(voice('bottle point seven five litre', 'A3')).toBe('Bottle 0.75L')
+    expect(voice('five point star lamp')).toBe('5 point star lamp')
+    expect(voice('cushion point blue')).toBe('Cushion point blue')
+  })
+  it('keeps X codes whole and a count after a measure a count', () => {
+    expect(ai('Model X1 lamp')).toBe('Model X1 lamp')
+    expect(ai('Lamp X5')).toBe('Lamp X5')
+    expect(ai('X2 Organizer')).toBe('X2 organizer')
+    expect(ai('Mug 350ml x2')).toBe('Mug 350ml x2')
+    expect(ai('Cushion 40x40cm x2')).toBe('(40x40cm) Cushion x2')
+    expect(ai('Bowl 15cm x 4')).toBe('Bowl 15cm x 4')
+    expect(ai('Rug 40cm x 40cm')).toBe('(40x40cm) Rug')
+  })
+  it.each([
+    ['a three door mat', 'A3', 'Door mat'],
+    ['a three cup holder', 'A3', 'Cup holder'],
+    ['a four shelf liner', 'A4', 'Shelf liner'],
+    ['a three set of two plus one', 'A3', 'Set of 2 plus one'],
+    ['a three set of bowls', 'A3', 'Set of bowls'],
+    ['a three sets of bowls', 'A3', 'Set of bowls'],
+    ['okay a three set of bowls', 'A3', 'Set of bowls'],
+    ['a three set of four bowls', 'A3', 'Set of 4 bowls'],
+    ['a three set of two cushion', 'A3', 'Set of 2 cushion'],
+    ['a three pair of socks', 'A3', 'Pair of socks'],
+    ['a three pair of cushion cover', 'A3', 'Pair of cushion cover'],
+    ['a three pack of four cushions', 'A3', 'Pack of 4 cushions'],
+    ['a three set cushion', 'A3', 'Seat cushion'],
+    ['a three in one mop', 'A3', '3 in one mop'],
+  ])('drops the spoken identifier before a name: %s on %s', (said, id, name) => {
+    expect(voice(said, id)).toBe(name)
+  })
+  it.each([
+    ['okay la seat cushion velvet blue', '', 'Seat cushion velvet blue'],
+    ['ah la cushion blue', '', 'Cushion blue'],
+    ['this one la seat cushion velvet blue', '', 'Seat cushion velvet blue'],
+    ['next item la seat cushion velvet blue', '', 'Seat cushion velvet blue'],
+    ['ok la next one seat cushion velvet blue', '', 'Seat cushion velvet blue'],
+    ['ok po basket', '', 'Basket'],
+    ['a three la seat cushion velvet blue', 'A3', 'Seat cushion velvet blue'],
+    ['A3 la seat cushion', 'A3', 'Seat cushion'],
+    ['a three po seat cushion', 'A3', 'Seat cushion'],
+    ['seat cushion la velvet blue', '', 'Seat cushion velvet blue'],
+    ['the cushion la blue one', '', 'Cushion blue'],
+    ['seat cushion blue la', '', 'Seat cushion blue'],
+    ['la la land poster', '', 'La la land poster'],
+    ['PO box organiser', '', 'PO box organizer'],
+    ['po box organiser', '', 'Po box organizer'],
+  ])('drops "la" and "po" wherever said: %s', (said, id, name) => {
+    expect(voice(said, id)).toBe(name)
+  })
+  it('takes a price off whole, word before it included, but not "hundred" alone', () => {
+    expect(voice('cushion a hundred dollars')).toBe('Cushion')
+    expect(voice('basket a thousand dollars')).toBe('Basket')
+    expect(voice('cushion at one hundred dollars')).toBe('Cushion')
+    expect(voice('cushion for one hundred dollars')).toBe('Cushion')
+    expect(voice('cushion for twenty dollars')).toBe('Cushion')
+    expect(voice('hundred dollar bill frame')).toBe('Hundred dollar bill frame')
+    expect(voice('dollar store basket')).toBe('Dollar store basket')
+  })
+  it.each([
+    ['tea set fifteen ten', { price: '15', stock: 10 }, 'Tea set'],
+    ['gift box ten twelve', { price: '10', stock: 12 }, 'Gift box'],
+    ['cushion set twenty five four', { price: '25', stock: 4 }, 'Cushion set'],
+    ['knife set thirty', { price: '30' }, 'Knife set'],
+    ['knife set four', { stock: 4 }, 'Knife set'],
+    ['knife set four pcs', { stock: 4 }, 'Knife set'],
+    ['socks pair five', { stock: 5 }, 'Socks pair'],
+    ['candle holder gold box six', { stock: 6 }, 'Candle holder gold box'],
+    ['shoe number four', { stock: 4 }, 'Shoe number'],
+    ['bowls set of four', { stock: 4 }, 'Bowls set of 4'],
+    ['bowls set of four twenty', { price: '20', stock: 4 }, 'Bowls set of 4'],
+  ])('voice end to end: %s with %o is %s', (said, heard, name) => {
+    expect(withoutPriceAndStock(voice(said), heard)).toBe(name)
   })
 })

@@ -196,7 +196,8 @@ function readNumber(
       }
       break
     }
-    if (w === 'point' && got && last !== 'hundred') {
+    // "point seven five litre" is 0.75: a leading point before digit words.
+    if (w === 'point' && ((got && last !== 'hundred') || j === i)) {
       let k = j + 1
       let frac = ''
       while (k < toks.length) {
@@ -208,7 +209,7 @@ function readNumber(
       }
       if (!frac) break
       const whole = total + cur
-      return { value: Number(`${whole}.${frac}`), end: k, single: false, words }
+      return { value: Number(`${whole}.${frac}`), end: k, single: false, words: words || !got }
     }
     if (w === 'dozen') {
       cur = (got ? cur : 1) * 12
@@ -228,6 +229,12 @@ function readNumber(
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3))))
+/**
+ * A measure's number in its plain form: "040" is 40, "2.0" is 2, "15.50" is
+ * 15.5. Only for a side of a size or a number with its unit; a number alone
+ * stays as written ("Code 007", a long code).
+ */
+const plainNum = (v: string) => (/^\d{1,9}(?:\.\d+)?$/.test(v) ? fmt(Number(v)) : v)
 
 // ---------------------------------------------------------------------------
 // Fuzzy matching
@@ -451,10 +458,22 @@ const HESITATIONS = new Set([
 ])
 /**
  * Said at the very end and dropped there only (repeatedly, so "brand new one
- * lor" loses both): "mah" may start a word pair elsewhere ("mah jong"), and
- * so may "la" and "po" ("La la land", "PO box").
+ * lor" loses both): "mah" may start a word pair elsewhere ("mah jong").
  */
 const TRAIL_PARTICLES = new Set(['mah', 'la', 'po'])
+/**
+ * Singlish particles that are also the start of a few names: dropped
+ * wherever said ("okay la seat cushion", "seat cushion la velvet blue"),
+ * but kept when written as an acronym ("PO box"), doubled ("la la land") or
+ * as "po box".
+ */
+function isParticle(t: string[], o: string[], i: number): boolean {
+  const w = t[i]
+  if (w !== 'la' && w !== 'po') return false
+  if (isAcronym(o[i] ?? '')) return false
+  if (t[i - 1] === w || t[i + 1] === w) return false
+  return !(w === 'po' && t[i + 1] === 'box')
+}
 /**
  * Words before a trailing "one" that make it part of the name: "All in one",
  * "Size one", "41", a size side ("25 by 25 by one") and an offer ("set of
@@ -465,14 +484,32 @@ const ONE_KEEPS = new Set([
   'by', 'x', 'into', 'cross', 'multiply', 'multiplied', 'times', 'bye', 'plus', 'get', 'buy',
 ])
 /**
- * Words a spoken number counts: "a four seater sofa" on A4 is a 4 seater
- * sofa, not the identifier, as "a seven piece knife set" is 7pcs.
+ * Words a spoken number counts and that never start a name on their own: "a
+ * four seater sofa" on A4 is a 4 seater sofa, not the identifier, as "a
+ * seven piece knife set" is 7pcs.
  */
 const COUNT_NOUNS = new Set([
-  'seater', 'seaters', 'tier', 'tiers', 'layer', 'layers', 'drawer', 'drawers', 'door', 'doors', 'pack', 'packs',
-  'star', 'stars', 'step', 'steps', 'shelf', 'shelves', 'piece', 'pieces', 'way', 'ways', 'ply', 'in', 'of',
-  'burner', 'burners', 'tone', 'slot', 'slots', 'compartment', 'compartments', 'hook', 'hooks', 'pocket', 'pockets',
-  'pair', 'pairs', 'speed', 'speeds', 'level', 'levels', 'cup', 'cups', 'set', 'sets',
+  'seater', 'seaters', 'tier', 'tiers', 'layer', 'layers', 'piece', 'pieces', 'pcs', 'ply', 'burner', 'burners',
+  'tone', 'way', 'ways', 'compartment', 'compartments', 'slot', 'slots', 'speed', 'speeds',
+])
+/**
+ * Words a number may count ("a two door cabinet", "a three step ladder", "a
+ * six pack") but that also start names: after the spoken identifier they are
+ * the name when "of" or a word that makes them a thing of their own follows
+ * ("a three door mat", "a three cup holder", "a four shelf liner", "a three
+ * pack of four cushions"). "Set", "sets" and "pair" are always the name ("a
+ * three set of bowls", "a three pair of socks").
+ */
+const MAYBE_COUNT_NOUNS = new Set([
+  'door', 'doors', 'drawer', 'drawers', 'star', 'stars', 'step', 'steps', 'shelf', 'shelves', 'hook', 'hooks',
+  'pocket', 'pockets', 'level', 'levels', 'cup', 'cups', 'pack', 'packs',
+])
+const NAME_AFTER_COUNT_NOUN = new Set([
+  'of', 'mat', 'mats', 'holder', 'holders', 'liner', 'liners', 'stop', 'stops', 'stopper', 'stoppers', 'hanger',
+  'hangers', 'organiser', 'organisers', 'organizer', 'organizers', 'stool', 'stools', 'knob', 'knobs', 'handle',
+  'handles', 'bracket', 'brackets', 'divider', 'dividers', 'insert', 'inserts', 'lid', 'lids', 'saucer', 'saucers',
+  'sign', 'signs', 'curtain', 'curtains', 'cover', 'covers', 'runner', 'runners', 'light', 'lights', 'lamp', 'lamps',
+  'sticker', 'stickers', 'rail', 'rails', 'tray', 'trays', 'cake', 'cakes', 'bag', 'bags', 'box', 'boxes',
 ])
 /**
  * The spoken framing before the item ("so the next item is …"): dropped only
@@ -526,10 +563,16 @@ function dropIdentifier(toks: string[], identifier: string | undefined): { start
     const num = readNumber(toks, k, false)
     return num && num.value === seq ? num.end : -1
   }
-  const e = at(0)
+  // At the front, after any hesitation said first ("okay a three …").
+  let s0 = 0
+  while (s0 < toks.length - 1 && s0 < 4 && at(s0) < 0 && (HESITATIONS.has(toks[s0]!) || isParticle(toks, toks, s0))) s0++
+  const e = at(s0)
   if (e > 0 && e < toks.length) {
     const nxt = toks[e]!
-    if (!Object.prototype.hasOwnProperty.call(UNITS, nxt) && !BY.has(nxt) && !COUNT_NOUNS.has(nxt)) {
+    // "a three in one mop" on A3 is a 3 in 1 mop.
+    const inOne = nxt === 'in' && (isNumberWord(toks[e + 1]) || DIGIT.test(toks[e + 1] ?? ''))
+    const counts = COUNT_NOUNS.has(nxt) || (MAYBE_COUNT_NOUNS.has(nxt) && !NAME_AFTER_COUNT_NOUN.has(toks[e + 1] ?? ''))
+    if (!Object.prototype.hasOwnProperty.call(UNITS, nxt) && !BY.has(nxt) && !counts && !inOne) {
       return { start: e, end: toks.length }
     }
   }
@@ -611,6 +654,7 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
       continue
     }
     if (t.length > 0 && w === t[t.length - 1] && /^[a-z]{3,}$/.test(w) && !isNumberWord(w)) continue
+    if (isParticle(toks, orig, i)) continue
     push(w, orig[i] ?? w)
   }
   // The end of what was said.
@@ -629,14 +673,28 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
     t.splice(n - cut, cut)
     o.splice(n - cut, cut)
   }
-  // Money, anywhere: a number then "dollars" (the number and the word go).
+  // Money, anywhere: a number then "dollars" (the number and the word go),
+  // with "a" before "a hundred", and a price word left before it at the end
+  // ("cushion for twenty dollars"). "Hundred" alone is not a price: "hundred
+  // dollar bill frame" stays.
   for (let i = t.length - 1; i > 0; i--) {
     if (!MONEY.has(t[i]!)) continue
     let k = i
     while (k > 0 && (isNumberWord(t[k - 1]) || /^(and|point|hundred|thousand)$/.test(t[k - 1]!))) k--
+    const span = t.slice(k, i)
+    if (span.length > 0 && span.every((w) => !isNumberWord(w) || /^(hundred|thousand)$/.test(w))) {
+      if (k > 0 && t[k - 1] === 'a' && /^(hundred|thousand)$/.test(span[0]!)) k--
+      else continue
+    }
     if (k < i) {
+      const end = i === t.length - 1
       t.splice(k, i - k + 1)
       o.splice(k, i - k + 1)
+      if (end && k > 1 && /^(at|for|only|price|is|@)$/.test(t[k - 1]!)) {
+        t.splice(k - 1, 1)
+        o.splice(k - 1, 1)
+        k--
+      }
       i = k
     }
   }
@@ -655,17 +713,25 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
     .replace(/[×✕✖]/g, ' x ')
     // Feet and inch marks straight after a number: 5'x7' is 5x7ft, 10.5" is
-    // 10.5 inch. Not an apostrophe in a word ("90's", "Rock'n'roll").
-    .replace(/(\d)\s*(?:"|”|''|″)(?!(?!x\s*\d)[a-z])/gi, '$1 inch ')
+    // 10.5 inch. Not an apostrophe in a word ("90's", "Rock'n'roll"). NFKC
+    // has already made a double prime (″) two primes (′′): inches too.
+    .replace(/(\d)\s*(?:"|”|''|″|′′)(?!(?!x\s*\d)[a-z])/gi, '$1 inch ')
     .replace(/(\d)\s*['’′](?!(?!x\s*\d)[a-z])/gi, '$1 ft ')
     .replace(/(\s(?:inch|ft)\s+)x(?=\s*\d)/gi, '$1x ')
     .replace(/[“”"‘`]/g, ' ')
   s = light ? s.replace(/’/g, "'") : s.replace(/[’']/g, '')
   s = s
     // Numbers as written: "1,200" is 1200, "30,5x20,5cm" is 30.5x20.5cm and
-    // ".75L" is 0.75L, before commas and stray dots become spaces.
-    .replace(/(^|[^\d.,])(\d{1,3}(?:,\d{3})+)(?![\d,])/g, (_m, a: string, n: string) => a + n.replace(/,/g, ''))
-    .replace(/(\d),(\d{1,2})(?=[a-z×*]|\s*x\s*\d)/gi, '$1.$2')
+    // ".75L" is 0.75L, before commas and stray dots become spaces. A list
+    // stays a list: "100,200,300cm" and "300,500ml" are three and two sizes
+    // (a thousands group starts with one or two digits, or is all zeros:
+    // "1,200", "10,000mAh", "120,000"), and a decimal comma has one digit
+    // after it, on a number not in a list, before its unit or a size's x
+    // ("1,5L", "1,5 L", "1,2 x 1,6 m"; "20,24cm" and "8,10inch" are lists).
+    .replace(/(^|[^\d.,])(\d{1,3})((?:,\d{3})+)(?![\d,])/g, (m, a: string, h: string, g: string) =>
+      h.length < 3 || /^(?:,000)+$/.test(g) ? a + h + g.replace(/,/g, '') : m,
+    )
+    .replace(/(?<![\d.,])(\d+),(\d)(?![\d,])(?=[a-z×*]|\s*[x×*]\s*\d|\s*(?:cm|mm|m|mtr|l|ltr|ml|kg|inch|ft)\b)/gi, '$1.$2')
     .replace(/(^|[\s(x*])\.(\d)/gi, '$10.$2')
     .replace(/[,;:!?()[\]{}|]/g, ' ')
     .replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
@@ -676,9 +742,16 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
   // dropped whole by dropIdentifier).
   s = s
     .replace(/(^|[^a-z\d.])(\d+(?:\.\d+)?)([a-z]+)(?![a-z\d])/gi, (m, a: string, n: string, u: string) =>
-      Object.prototype.hasOwnProperty.call(UNITS, u.toLowerCase()) || /^(in|ft)$/i.test(u) ? `${a}${n} ${u}` : m,
+      Object.prototype.hasOwnProperty.call(UNITS, u.toLowerCase()) || /^ft$/i.test(u)
+        ? `${a}${n} ${u}`
+        : // Written "8in" is 8 inch ("2in1" is a code, and a spaced "6 in a
+          // pack" is the word "in").
+          /^in$/i.test(u)
+          ? `${a}${n} inch`
+          : m,
     )
-    .replace(/(^|\s)x(?=\d)/gi, '$1x ')
+    // "x2" stays as written (a count: "Mug 350ml x2") and "X1" is a code
+    // ("Model X1 lamp"): neither is split into a size.
     .replace(/(^|\s)-+(?=\s|$)/g, ' ')
   // "fo-ty" is one number word said in two beats: joined, not split.
   if (!light) {
@@ -745,8 +818,10 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
     }
     if (j > 0 && isNumAt(j - 1) && isUnit(it.t)) {
       items[j] = { k: 'unit', u: UNITS[it.t]!, orig: it.orig }
-    } else if (light && it.t === 'in' && j > 0 && isNumAt(j - 1) && !isNumAt(j + 1)) {
-      // Written "5x7in" is inches; "2 in 1" is not.
+    } else if (light && it.t === 'in' && j > 1 && isNumAt(j - 1) && items[j - 2]?.k === 'by' && !isNumAt(j + 1)) {
+      // A written size "5x7 in" is inches ("8in" was made "8 inch" by tidy).
+      // After a lone number it is the word: "6 in a pack", "Set of 3 in
+      // gift box", "2 in 1".
       items[j] = { k: 'unit', u: 'inch', orig: it.orig }
     }
   }
@@ -813,15 +888,20 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
     let unit: string | null = null
     let k = j + 1
     if (items[k]?.k === 'unit') unit = (items[k++] as { u: string }).u
-    while (items[k]?.k === 'by' && items[k + 1]?.k === 'num') {
+    // Once a side carried its unit, another side after an "x" (or "times")
+    // must carry one too: "40cm x 40cm" is a size, "Bowl 15cm x 4" and
+    // "40x40cm x 2" are a count after it. "Ten mm by ten" is still a size.
+    const countAfter = (at: number) =>
+      !!unit && items[at + 2]?.k !== 'unit' && /^(x|\*|times|multiply|multiplied)$/i.test((items[at] as { orig: string }).orig)
+    while (items[k]?.k === 'by' && items[k + 1]?.k === 'num' && !countAfter(k)) {
       nums.push((items[k + 1] as { v: string }).v)
       k += 2
       if (items[k]?.k === 'unit') unit = (items[k++] as { u: string }).u
     }
     if (nums.length > 1) {
-      out.push({ k: 'dim', text: nums.join('x') + (unit && DIM_UNITS.has(unit) ? unit : 'cm') })
+      out.push({ k: 'dim', text: nums.map(plainNum).join('x') + (unit && DIM_UNITS.has(unit) ? unit : 'cm') })
     } else if (unit) {
-      out.push({ k: 'nu', text: nums[0] + unit })
+      out.push({ k: 'nu', text: plainNum(nums[0]!) + unit })
     } else {
       out.push({ k: 'num', v: nums[0]! })
     }
@@ -1036,7 +1116,10 @@ export function withoutPriceAndStock(name: string, heard: { price?: string; stoc
   let out = name.trim()
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // A number straight after one of these is the name's own count.
-  const counted = /(?:^|\s)(?:of|set|sets|pack|packs|pair|pairs|box|boxes|bundle|lot|x|by|plus|get|buy|size|no|number)$/i
+  // Only words that make the number a count for certain: after "set", "box",
+  // "pair" or "number" the AI's own price or stock still goes ("Tea set 15
+  // 10" with price 15 and stock 10 is "Tea set").
+  const counted = /(?:^|\s)(?:of|x|by|plus|size)$/i
   const cut = (re: RegExp) => {
     const m = re.exec(out)
     if (!m) return

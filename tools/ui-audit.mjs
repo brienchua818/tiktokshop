@@ -157,6 +157,24 @@ const REPLIES = {
     checked_at: new Date().toISOString(),
   },
   tiktokProducts: { products: [{ id: '1734903629786286062', title: 'HOUZE x Table Matters - I12 Clearance Sale', status: 'ACTIVATE', sku_count: 3 }], next_page_token: '' },
+  // The word pad (Studio, 5 Dec): the shared words and a small model, so the
+  // pad's strip has predictions to show.
+  wordPad: {
+    config: {
+      version: 3, jump: true,
+      units: ['x', 'cm', '-', '*', 'mtr', 'pcs', 'L', 'Ltr', '( )'],
+      sizes: ['(40x40cm)', '(45x45cm)', '(60x90cm)'],
+      tabs: [
+        { n: 'Items', w: ['Seat cushion', 'Cushion', 'Kantha quilt', 'Rug', 'Basket', 'Tray', 'Bowl', 'Plate', 'Lamp', 'Chopping board with handle'] },
+        { n: 'Material', w: ['velvet', 'cotton', 'jute', 'rattan', 'ceramic', 'stainless steel', 'mother of pearl'] },
+        { n: 'Colour', w: ['white', 'black', 'blue', 'green', 'floral', 'assorted'] },
+        { n: 'Style', w: ['small', 'large', 'round', 'with tassels'] },
+        { n: 'Offer', w: ['Set of', 'Bundle of', 'with', 'w/', 'free gift'] },
+      ],
+    },
+    model: { start: [['Set of', 40], ['Rattan', 3]], next: { rattan: [['Basket', 6]], basket: [['Large', 4], ['small', 3]] }, next2: {} },
+  },
+  wordPadEdit: { config: null, applied: 0, ignored: [] },
   exportOrders: { url: 'https://docs.google.com/x', name: 'HOUZE - Purchase order.xlsx', folder: 'Exports/2026/2026-09/2026-09-07', folder_url: LINKS.exports, listings: 2, units: 59, revenue: 2394.05, photos_placed: 25, photos_missing: 0 },
 }
 
@@ -222,6 +240,46 @@ const SCREENS = [
       await page.waitForTimeout(500)
       const stock = page.getByRole('button', { name: /Stock and price for/ }).first()
       if (await stock.count()) await stock.click()
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // The word pad, open (Studio only, 5 Dec). The sweep is scoped to the pad:
+    // a tap anywhere else puts it away, as a keyboard goes, so sweeping the
+    // page first would close it before a single key was pressed.
+    id: 'listing-wordpad',
+    path: '/live-listing',
+    skins: ['studio'],
+    surface: '.wp-pad',
+    setup: async (page) => {
+      const row = page.locator('text=I12 Clearance Sale').first()
+      if (await row.count()) await row.click()
+      await page.waitForTimeout(500)
+      const toggle = page.getByRole('button', { name: 'Switch to word pad' })
+      // The pad's code is loaded on demand (Studio only), so wait for it.
+      await toggle.waitFor({ timeout: 5000 }).catch(() => {})
+      if (await toggle.count()) await toggle.click()
+      // The pad settles over 650 ms, as the keyboard animation does on iOS.
+      await page.waitForTimeout(800)
+    },
+  },
+  {
+    // Its customise sheet, from ✎ Edit.
+    id: 'listing-wordpad-edit',
+    path: '/live-listing',
+    skins: ['studio'],
+    surface: '[data-wp-sheet-main]',
+    setup: async (page) => {
+      const row = page.locator('text=I12 Clearance Sale').first()
+      if (await row.count()) await row.click()
+      await page.waitForTimeout(500)
+      const toggle = page.getByRole('button', { name: 'Switch to word pad' })
+      // The pad's code is loaded on demand (Studio only), so wait for it.
+      await toggle.waitFor({ timeout: 5000 }).catch(() => {})
+      if (await toggle.count()) await toggle.click()
+      await page.waitForTimeout(400)
+      const edit = page.locator('.wp-pad').getByRole('button', { name: '✎ Edit' })
+      if (await edit.count()) await edit.click()
       await page.waitForTimeout(300)
     },
   },
@@ -295,14 +353,35 @@ const INSPECT = () => {
     }
     return null
   }
+  /**
+   * The part of a control actually drawn: its box cut by every ancestor that
+   * SCROLLS. A tab scrolled out of view inside its own sideways strip still
+   * reports its full box, which ran under the "✎ Edit" button pinned beside
+   * the word pad's tab strip (5 Dec) — not drawn there, so not an overlap.
+   * Only scrolling parents count: a control cut off by an overflow-hidden
+   * card is a fault the audit must keep finding, in either skin.
+   */
+  const scrolls = (v) => v === 'auto' || v === 'scroll'
+  const shownRect = (el, r) => {
+    let left = r.left, top = r.top, right = r.right, bottom = r.bottom
+    for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+      const cs = getComputedStyle(n)
+      if (!scrolls(cs.overflowX) && !scrolls(cs.overflowY)) continue
+      const b = n.getBoundingClientRect()
+      if (scrolls(cs.overflowX)) { left = Math.max(left, b.left); right = Math.min(right, b.right) }
+      if (scrolls(cs.overflowY)) { top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom) }
+    }
+    return { left, top, right, bottom }
+  }
   const overlapping = []
   for (let i = 0; i < controlEls.length; i++) {
     for (let j = i + 1; j < controlEls.length; j++) {
       const a = controlEls[i], b = controlEls[j]
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue
       if (layerOf(a.el) !== layerOf(b.el)) continue
-      const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left)
-      const h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top)
+      const ar = shownRect(a.el, a.r), br = shownRect(b.el, b.r)
+      const w = Math.min(ar.right, br.right) - Math.max(ar.left, br.left)
+      const h = Math.min(ar.bottom, br.bottom) - Math.max(ar.top, br.top)
       if (w > 4 && h > 4) {
         overlapping.push({
           a: a.name || `<${a.el.tagName.toLowerCase()}>`,
@@ -347,9 +426,19 @@ const INSPECT = () => {
 
   const doc = document.documentElement
   const escaped = []
+  // Inside a strip that SCROLLS sideways on purpose, whose own box ends on
+  // screen, so the rest is a swipe away. Not overflow hidden or clip: a
+  // control pushed out of a clipping card is invisible, and still reported.
+  const inStrip = (el) => {
+    for (let n = el.parentElement; n && n !== document.body && n !== doc; n = n.parentElement) {
+      const ox = getComputedStyle(n).overflowX
+      if ((ox === 'auto' || ox === 'scroll') && n.getBoundingClientRect().right <= window.innerWidth + 1) return true
+    }
+    return false
+  }
   for (const el of document.querySelectorAll('*')) {
     const r = el.getBoundingClientRect()
-    if (r.width > 0 && r.right > window.innerWidth + 1) {
+    if (r.width > 0 && r.right > window.innerWidth + 1 && !inStrip(el)) {
       escaped.push({ tag: el.tagName.toLowerCase(), cls: String(el.className).slice(0, 50), right: Math.round(r.right) })
     }
   }
@@ -493,6 +582,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
     if (skin === 'studio' && !['iPhone SE', 'iPhone 15', 'iPad Pro 11', 'iPad Pro 11 land'].includes(device.name)) continue
 
     for (const screen of SCREENS) {
+      if (screen.skins && !screen.skins.includes(skin)) continue
       const context = await browser.newContext({
         viewport: { width: device.width, height: device.height },
         deviceScaleFactor: device.dpr,
@@ -570,6 +660,23 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       report.spilling.forEach((t) => issues.push(`text painted outside its box, nothing clipping it: <${t.tag}> "${t.text}" needs ${t.by}px more than its ${t.box}px`))
       if (device.touch) report.small.forEach((s) => issues.push(`small target: <${s.tag}> "${s.name}" ${s.w}x${s.h}`))
 
+      // The word pad must never cover the name it is building: the field (and
+      // the row under it) sits wholly above the pad, and inside the viewport.
+      if (screen.surface === '.wp-pad') {
+        const cover = await page.evaluate(() => {
+          const pad = document.querySelector('.wp-pad')
+          const field = document.querySelector('[aria-label="Variant name, built with the word pad"]')
+          if (!pad || !field) return { missing: !pad ? 'the pad did not open' : 'no token field' }
+          const p = pad.getBoundingClientRect()
+          const f = field.getBoundingClientRect()
+          return { padTop: Math.round(p.top), fieldTop: Math.round(f.top), fieldBottom: Math.round(f.bottom), vh: window.innerHeight }
+        })
+        if (cover.missing) issues.push(`word pad: ${cover.missing}`)
+        else if (cover.fieldBottom > cover.padTop || cover.fieldTop < 0) {
+          issues.push(`word pad covers the name field: field ${cover.fieldTop}-${cover.fieldBottom}px, pad top ${cover.padTop}px, viewport ${cover.vh}px`)
+        }
+      }
+
       // Scroll to the bottom and check nothing readable is stranded under a
       // fixed bar. Done after the screenshot so the shot is of the top.
       const cover = await page.evaluate(TRAPPED)
@@ -594,7 +701,12 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
        */
       const overlay = page.locator('.fixed.inset-0').last()
       const modal = (await overlay.count()) > 0 && (await overlay.isVisible().catch(() => false))
-      const surface = modal ? overlay : page
+      // A screen can name its own surface: the word pad closes when anything
+      // outside it is tapped, exactly as a keyboard does.
+      const own = screen.surface ? page.locator(screen.surface).first() : null
+      const ownShown = own && (await own.count()) > 0 && (await own.isVisible().catch(() => false))
+      if (screen.surface && !ownShown) issues.push(`${screen.surface} did not open, so nothing in it was pressed`)
+      const surface = ownShown ? own : modal ? overlay : page
 
       // Click everything safe, and require the app to survive it.
       const buttons = await surface.locator('button:visible').all()
@@ -667,7 +779,9 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           // already has. Read from the element rather than from a list of
           // names, so every segmented control is covered and none is excused
           // by accident.
-          const alreadyOn = (await button.getAttribute('aria-pressed')) === 'true'
+          // A tab already selected (aria-selected) counts the same way.
+          const alreadyOn =
+            (await button.getAttribute('aria-pressed')) === 'true' || (await button.getAttribute('aria-selected')) === 'true'
 
           await button.click({ timeout: 1500, trial: false })
           clicked++
@@ -886,6 +1000,9 @@ const ROTATION_INSPECT = (expected) => {
     const LANDSCAPE = { width: PORTRAIT.height, height: PORTRAIT.width }
     const TURNS = [['portrait', PORTRAIT], ['landscape', LANDSCAPE], ['portrait again', PORTRAIT]]
     for (const screen of SCREENS) {
+      // The word pad screens are swept on phone and iPad above; turning the
+      // iPad is about the page's own frame.
+      if (screen.skins) continue
       const context = await browser.newContext({
         viewport: LANDSCAPE,
         screen: PORTRAIT,

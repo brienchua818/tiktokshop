@@ -97,7 +97,10 @@ var WRITE_ACTIONS = {
   // would each write the other's variation out of existence.
   removeVariation: 1,
   // Rebuilds the product from a read, exactly as a push does.
-  restoreVariation: 1
+  restoreVariation: 1,
+  // Read-modify-write of the word pad's one Script Property: two phones
+  // adding a word each must both land (WordPad.gs).
+  wordPadEdit: 1
 };
 
 /** Actions callable without an approved role. */
@@ -551,6 +554,19 @@ function route_(action, params, body, user) {
     // one Log row, no lock. See clientLog_.
     case 'clientLog':
       return json_(clientLog_(body.entries || params.entries, user));
+
+    // The word pad's shared words and the team's predictions (WordPad.gs).
+    // Any approved person may read and edit them; the gate above is the check.
+    case 'wordPad':
+      return json_(wordPad_());
+
+    // Small intent ops, merged into whatever is stored now, under the lock.
+    case 'wordPadEdit':
+      return json_(wordPadEdit_(
+        params.base_version || body.base_version,
+        params.ops || body.ops,
+        user
+      ));
 
     // Which build is live and whether self-deploy is running (AutoDeploy.gs).
     case 'deployStatus':

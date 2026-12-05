@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, retryRead, type ListingState } from '../lib/api'
-import { activePrefixFrom, formatIdentifier, nextIdentifier, pickNext } from '../lib/identifiers'
+import { activePrefixFrom, formatIdentifier, nextIdentifier, parseIdentifier, pickNext } from '../lib/identifiers'
 import {
   validateVariantName,
   validateCost,
@@ -27,6 +27,8 @@ import { useIdentifierClaim } from './useIdentifierClaim'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { rememberLiveListing } from '../live-sales/liveListing'
 import { useSkin } from '../lib/skin'
+import type { EarlierName } from '../wordpad/WordPad'
+import { stripIdentifier } from '../wordpad/identifier'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -223,6 +225,28 @@ export default function ListingDetail({
     if (prefixSeeded) void claim()
   }, [claim, prefixSeeded])
 
+  /**
+   * This listing's variations by name, oldest first, for the word pad's
+   * "Same as" and its suggestions (Studio only). This phone's drafts first,
+   * then what the backend recorded; removed ones are left out.
+   */
+  const earlierNames = useMemo((): EarlierName[] => {
+    const rows: { identifier: string; name: string; at: number; seq: number }[] = []
+    const seen = new Set<string>()
+    const add = (identifier: string, name: string, createdAt: string) => {
+      const key = identifier.trim().toUpperCase()
+      if (!key || !name || seen.has(key)) return
+      seen.add(key)
+      rows.push({ identifier, name, at: Date.parse(createdAt) || 0, seq: parseIdentifier(identifier)?.seq ?? 0 })
+    }
+    for (const d of drafts) add(d.identifier, (d.variant_name ?? '').trim(), d.created_at)
+    for (const v of live?.variants ?? []) {
+      if (!v.removed) add(v.identifier, stripIdentifier(v.variant, v.identifier), v.created_at)
+    }
+    rows.sort((a, b) => a.at - b.at || a.seq - b.seq)
+    return rows.map(({ identifier, name }) => ({ identifier, name }))
+  }, [drafts, live])
+
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
   // Room on this listing, counted as the bar counts it plus what is still
@@ -321,6 +345,7 @@ export default function ListingDetail({
             onEditPrefix={() => setEditingPrefix(true)}
             onBulkAdd={() => setBulkOpen(true)}
             costSupported={costSupported}
+            earlier={earlierNames}
             // The claim is not awaited. It is one Apps Script round trip (up
             // to 30 s on weak 4G), and holding the form on 'Listing…' for it
             // meant the next item's photo and fields, entered meanwhile, were
@@ -534,6 +559,16 @@ function Sheet({
   )
 }
 
+/**
+ * The word pad's code is loaded only for Studio: Classic (the default, and
+ * Sheerah's) never fetches or parses it on the way to the screen. Studio
+ * asks for it as soon as the listing opens, so it is normally there before
+ * the field is reached; until then the field is the plain input, bound to
+ * the same state, so nothing typed is lost when the pad's version arrives.
+ */
+const loadWordPad = () => import('../wordpad/WordPad')
+const WordPadField = lazy(loadWordPad)
+
 function SkuForm({
   shop,
   listing,
@@ -544,6 +579,7 @@ function SkuForm({
   onBulkAdd,
   onSaved,
   costSupported,
+  earlier,
 }: {
   shop: Shop
   listing: Listing
@@ -558,6 +594,8 @@ function SkuForm({
   /** Opens bulk add. A link in the header, not a card of its own. */
   onBulkAdd: () => void
   onSaved: () => Promise<void>
+  /** This listing's variations by name, for the word pad (Studio only). */
+  earlier: readonly EarlierName[]
 }) {
   const [photo, setPhoto] = useState<Blob | null>(null)
   const [photoUrl, setPhotoUrl] = useState<string | null>(null)
@@ -682,6 +720,9 @@ function SkuForm({
   // disabled button with no reason sent a host on camera looking down to work
   // it out). Classic is unchanged.
   const studio = useSkin() === 'studio'
+  useEffect(() => {
+    if (studio) void loadWordPad().catch(() => {})
+  }, [studio])
   const empty = [
     ...(photo ? [] : ['photo']),
     ...(variant.trim() ? [] : ['name']),
@@ -836,16 +877,36 @@ function SkuForm({
         {voiceStatus.notice && <p className="text-xs text-info">{voiceStatus.notice}</p>}
         {voiceStatus.error && <p className="text-xs text-warn">{voiceStatus.error}</p>}
 
-        <label className={label}>
-          Variant name
-          <input
+        {/* The keyboard as before, with one row of the team's next words and
+            the word pad a tap away (Brien approved, 5 Dec). The value is the
+            same variant state typing sets. */}
+        <Suspense
+          fallback={
+            <label className={label}>
+              Variant name
+              <input
+                value={variant}
+                onChange={(e) => setVariant(e.target.value)}
+                inputMode="text"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="Say it, or type it"
+                aria-label="Variant name"
+                className={field}
+              />
+            </label>
+          }
+        >
+          <WordPadField
+            identifier={identifier}
             value={variant}
-            onChange={(e) => setVariant(e.target.value)}
-            placeholder="Say it, or type it"
-            aria-label="Variant name"
-            className={field}
+            onChange={setVariant}
+            earlier={earlier}
+            inputClassName={field}
+            labelClassName={label}
           />
-        </label>
+        </Suspense>
         {/* TikTok's own 50-character ceiling, shown as it is approached rather
             than discovered on rejection. */}
         {variantProblems.map((p) => (

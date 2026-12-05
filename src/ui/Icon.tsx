@@ -34,6 +34,8 @@ export type IconName =
   | 'warning'
   | 'sliders'
   | 'tag'
+  | 'grid'
+  | 'keyboard'
 
 const PATHS: Record<IconName, string> = {
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4z M15.2 13a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0',
@@ -63,6 +65,9 @@ const PATHS: Record<IconName, string> = {
   warning: 'M12 4l9 16H3z M12 10v4 M12 17h.01',
   tag: 'M3 12V4h8l10 10-8 8z M8 8h.01',
   sliders: 'M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4',
+  // The word pad and the keyboard, for the switch under the variant name.
+  grid: 'M4 4h6.5v6.5H4z M13.5 4H20v6.5h-6.5z M4 13.5h6.5V20H4z M13.5 13.5H20V20h-6.5z',
+  keyboard: 'M3 6.5h18v11H3z M6.5 10h.01 M10 10h.01 M14 10h.01 M17.5 10h.01 M7.5 14h9',
 }
 
 export default function Icon({

@@ -30,6 +30,7 @@ AREAS = {
     'SHT': 'The data spreadsheet (Sheet.gs)',
     'STK': 'Stock changes on a live variation (Product.gs)',
     'TT': 'TikTok API transport, tokens, authorisation (TikTok.gs)',
+    'WPD': 'The word pad: shared words and team predictions (WordPad.gs)',
     'UNC': 'Not raised by this code: the runtime threw something nobody anticipated',
 }
 

@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -37,7 +37,10 @@ const stubs = `
   var SpreadsheetApp = { flush: function () {} };
   var PropertiesService = { getScriptProperties: function () {
     return {
-      getProperty: function (k) { return AUTH_STATE.props[k] },
+      getProperty: function (k) {
+        if (AUTH_STATE.getThrows && AUTH_STATE.getThrows[k]) { AUTH_STATE.getThrows[k]--; throw new Error('Service unavailable') }
+        return AUTH_STATE.props[k]
+      },
       setProperty: function (k, v) { AUTH_STATE.props[k] = v },
       setProperties: function () {},
       // A copy, as the real one is: a snapshot does not follow later writes,
@@ -278,7 +281,12 @@ const sandbox = stubs + src + `
     liveSales_, liveSalesOf_, liveSalesHours_, LIVE_SALES_MAX_HOURS, LIVE_SALES_CACHE_TTL_S,
     attachCostTotals_, orderSummary_,
     datedPhotoFolder_, savePhoto_, PHOTO_FOLDER_TTL_S, prefetchPhotos_, placePhoto_, EXPORT_PHOTO_BUDGET_MS, PHOTO_BATCH, logEvent_, warn_, pushedToday_, listListings_,
-    clientLog_, clientLogLine_, CLIENT_LOG_MAX, CLIENT_LOG_EVERY_S, WRITE_ACTIONS, OPEN_ACTIONS
+    clientLog_, clientLogLine_, CLIENT_LOG_MAX, CLIENT_LOG_EVERY_S, WRITE_ACTIONS, OPEN_ACTIONS,
+    // The word pad (5 Dec).
+    wordPadDefault_, wordPadValidate_, wordPadApply_, wordPadEdit_, wordPad_, wordPadConfig_,
+    wordPadModelFrom_, wordPadModel_, wordPadTokenize_, wordPadClass_, wordPadNames_,
+    WORDPAD_PROP, WORDPAD_MAX_BYTES, wordPadBytes_, WORDPAD_SEEN_PREFIX, WORDPAD_MODEL_KEY, WORDPAD_MODEL_TTL_S, WORDPAD_LIMITS,
+    handle_
   };
 `
 
@@ -9273,6 +9281,393 @@ console.log('\nself-deploy')
   gs.__setScriptApp(savedScriptApp)
   gs.__setSession(savedSession)
   delete authState.props[gs.DEPLOY_STATE_KEY]
+}
+
+// ---------------------------------------------------------------------------
+// The word pad (Brien approved, 5 Dec): shared words as ONE Script Property,
+// edited by intent ops merged into whatever is stored now, under the lock;
+// and the team's predictions counted from the SKUs and Order Items tabs,
+// cached six hours.
+// ---------------------------------------------------------------------------
+console.log('\nword pad')
+
+{
+  const savedSheet = gs.__getSheetImpl()
+  const reset = () => { delete authState.props[gs.WORDPAD_PROP]; CACHE.store = {}; CACHE.ttl = {} }
+  const ela = { name: 'Ela', email: 'ela@example.com', role: 'lister' }
+  const stored = () => JSON.parse(authState.props[gs.WORDPAD_PROP])
+  const tab = (c, n) => c.tabs.find((t) => t.n === n)
+  // The Log tab, so logEvent_ has somewhere to write.
+  const logOnly = () => ({ appendRow: () => {}, getLastRow: () => 1 })
+  gs.__setSheetImpl(logOnly)
+
+  check('with nothing stored, the suggested set is served at version 0, and it is under the size cap', () => {
+    reset()
+    const c = gs.wordPadConfig_()
+    eq(c.version, 0)
+    eq(c.tabs.map((t) => t.n), ['Items', 'Material', 'Colour', 'Style', 'Offer'])
+    eq(c.units, ['x', 'cm', '-', '*', 'mtr', 'pcs', 'L', 'Ltr', '( )'])
+    eq(c.jump, true)
+    eq(JSON.stringify(c).length < gs.WORDPAD_MAX_BYTES, true)
+    eq(authState.props[gs.WORDPAD_PROP], undefined, 'a read writes nothing')
+  })
+
+  check('an edit lands in ONE Script Property and bumps the version', () => {
+    reset()
+    const out = gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }], ela)
+    eq(out.applied, 1)
+    eq(out.config.version, 1)
+    eq(tab(stored(), 'Items').w.slice(-1), ['Kori plate'])
+    eq(Object.keys(authState.props).filter((k) => /WORDPAD/.test(k)), [gs.WORDPAD_PROP])
+  })
+
+  check('two phones editing from the same version both land: merged by intent, not last-write-wins', () => {
+    reset()
+    // Both started from version 0. Phone A adds a word; phone B, unaware,
+    // adds another and removes one. Both are applied to what is stored NOW.
+    gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }], ela)
+    const b = gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Colour', word: 'peach' }, { op: 'removeWord', tab: 'Items', word: 'Rug' }], ela)
+    const c = stored()
+    eq(tab(c, 'Items').w.includes('Kori plate'), true, 'phone A kept')
+    eq(tab(c, 'Colour').w.includes('peach'), true, 'phone B kept')
+    eq(tab(c, 'Items').w.includes('Rug'), false)
+    eq(b.config.version, 2)
+  })
+
+  check('an op that no longer applies is ignored, not an error, so a retry after a lost reply is harmless', () => {
+    reset()
+    const ops = [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }, { op: 'removeWord', tab: 'Items', word: 'Rug' }]
+    gs.wordPadEdit_(0, ops, ela)
+    const again = gs.wordPadEdit_(0, ops, ela)
+    eq([again.applied, again.ignored], [0, [0, 1]])
+    eq(again.config.version, 1, 'nothing ran, so the version did not move')
+    eq(tab(stored(), 'Items').w.filter((w) => w === 'Kori plate').length, 1)
+  })
+
+  check('a word already on another tab is not added twice (case-insensitive), nor to a tab that was removed', () => {
+    reset()
+    const out = gs.wordPadEdit_(0, [
+      { op: 'addWord', tab: 'Style', word: 'VELVET' },
+      { op: 'removeTab', name: 'Offer' },
+      { op: 'addWord', tab: 'Offer', word: 'clearance' },
+    ], ela)
+    eq([out.applied, out.ignored], [1, [0, 2]])
+  })
+
+  check('rename, add, move and remove tabs by name; a rename onto another tab\'s name is ignored', () => {
+    reset()
+    gs.wordPadEdit_(0, [
+      { op: 'renameTab', from: 'Colour', to: 'Colours' },
+      { op: 'addTab', name: 'Glassware' },
+      { op: 'moveTab', name: 'Glassware', to: 0 },
+      { op: 'renameTab', from: 'Style', to: 'items' },
+      { op: 'moveWord', tab: 'Items', word: 'Rug', to: 0 },
+    ], ela)
+    const c = stored()
+    eq(c.tabs.map((t) => t.n), ['Glassware', 'Items', 'Material', 'Colours', 'Style', 'Offer'])
+    eq(tab(c, 'Items').w[0], 'Rug')
+    // A tab the other phone renamed meanwhile: the op aimed at the old name no longer applies.
+    const late = gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Colour', word: 'peach' }], ela)
+    eq(late.applied, 0)
+  })
+
+  check('the last tab cannot be removed; setList, setJump and reset', () => {
+    reset()
+    const names = gs.wordPadConfig_().tabs.map((t) => t.n)
+    gs.wordPadEdit_(0, names.map((n) => ({ op: 'removeTab', name: n })), ela)
+    eq(stored().tabs.length, 1)
+    gs.wordPadEdit_(0, [{ op: 'setList', list: 'units', values: ['x', 'cm', 'mm'] }, { op: 'setJump', value: false }], ela)
+    eq([stored().units, stored().jump], [['x', 'cm', 'mm'], false])
+    const r = gs.wordPadEdit_(0, [{ op: 'reset' }], ela)
+    eq(r.config.tabs.length, 5)
+    eq(r.config.jump, true)
+    eq(r.config.version, 3, 'reset is a new version, so phones adopt it: ' + r.config.version)
+  })
+
+  check('validation: a malformed op or an overlong word is refused with a code and nothing is saved', () => {
+    reset()
+    const code = (fn) => { try { fn() } catch (e) { return e.code } return 'no throw' }
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'explode' }], ela)), 'TS-WPD-19')
+    eq(code(() => gs.wordPadEdit_(0, 'not json', ela)), 'TS-WPD-20')
+    eq(code(() => gs.wordPadEdit_(0, { op: 'addWord' }, ela)), 'TS-WPD-14')
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: 'x'.repeat(31) }], ela)), 'TS-WPD-02')
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: '  ' }], ela)), 'TS-WPD-01')
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: 'a\u0007b' }], ela)), 'TS-WPD-03')
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'setList', list: 'tabs', values: [] }], ela)), 'TS-WPD-17')
+    const many = []
+    for (let i = 0; i < gs.WORDPAD_LIMITS.wordsPerTab; i++) many.push({ op: 'addWord', tab: 'Glass', word: 'w' + i })
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'addTab', name: 'Glass' }].concat(many.slice(0, 49)), ela)), 'no throw')
+    eq(code(() => gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: 'x'.repeat(31) }, { op: 'addWord', tab: 'Glass', word: 'kept?' }], ela)), 'TS-WPD-02')
+    eq(tab(stored(), 'Glass').w.length, 49, 'the refused batch saved nothing')
+    eq(code(() => gs.wordPadEdit_(0, new Array(gs.WORDPAD_LIMITS.ops + 1).fill({ op: 'setJump', value: true }), ela)), 'TS-WPD-15')
+  })
+
+  check('a full tab or a full tab list makes that op ignored, and the rest of the batch still lands', () => {
+    reset()
+    const fill = [{ op: 'addTab', name: 'Glass' }]
+    for (let i = 0; i < 49; i++) fill.push({ op: 'addWord', tab: 'Glass', word: 'w' + i })
+    gs.wordPadEdit_(0, fill, ela)
+    // Phone B fills the tab to 60 while phone A was offline.
+    gs.wordPadEdit_(0, [50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60].map((i) => ({ op: 'addWord', tab: 'Glass', word: 'w' + i })), ela)
+    eq(tab(stored(), 'Glass').w.length, 60)
+    // Phone A's queued batch: a rename, a word for the full tab, a word elsewhere.
+    const out = gs.wordPadEdit_(0, [
+      { op: 'renameTab', from: 'Colour', to: 'Colours' },
+      { op: 'addWord', tab: 'Glass', word: 'kori' },
+      { op: 'addWord', tab: 'Colours', word: 'peach' },
+    ], ela)
+    eq([out.applied, out.ignored], [2, [1]])
+    eq(tab(stored(), 'Colours').w.includes('peach'), true)
+    eq(tab(stored(), 'Glass').w.includes('kori'), false)
+    // And the tab list: ten tabs is the most; an eleventh is ignored, not refused.
+    const tabs = []
+    for (let i = stored().tabs.length; i < gs.WORDPAD_LIMITS.tabs; i++) tabs.push({ op: 'addTab', name: 'T' + i })
+    gs.wordPadEdit_(0, tabs, ela)
+    const more = gs.wordPadEdit_(0, [{ op: 'addTab', name: 'One too many' }, { op: 'setJump', value: false }], ela)
+    eq([more.applied, more.ignored], [1, [0]])
+    eq(stored().tabs.length, gs.WORDPAD_LIMITS.tabs)
+  })
+
+  check('the size cap counts UTF-8 bytes, as the 9 KB property cap does, not characters', () => {
+    reset()
+    eq([gs.wordPadBytes_('abc'), gs.wordPadBytes_('é'), gs.wordPadBytes_('桌'), gs.wordPadBytes_('😀')], [3, 2, 3, 4])
+    // Ten tabs of 16-character CJK words: well under 8,000 characters, far over 8,000 bytes.
+    const ops = []
+    for (let t = 0; t < 5; t++) ops.push({ op: 'addTab', name: '表' + t })
+    gs.wordPadEdit_(0, ops, ela)
+    let refused = null
+    for (let t = 0; t < 5 && !refused; t++) {
+      const words = []
+      for (let i = 0; i < 40; i++) words.push({ op: 'addWord', tab: '表' + t, word: ('桌子椅子' + t + '号' + i).padEnd(16, '桌') })
+      try { gs.wordPadEdit_(0, words, ela) } catch (e) { refused = e }
+    }
+    eq(refused && refused.code, 'TS-WPD-13')
+    eq(JSON.stringify(stored()).length < gs.WORDPAD_MAX_BYTES, true, 'by characters it would have passed')
+    eq(gs.wordPadBytes_(authState.props[gs.WORDPAD_PROP]) <= gs.WORDPAD_MAX_BYTES, true)
+  })
+
+  check('a read that fails during an edit refuses it (TS-WPD-24) and never saves the suggested set over the team\'s words', () => {
+    reset()
+    gs.wordPadEdit_(0, [{ op: 'addTab', name: 'Kori' }, { op: 'addWord', tab: 'Kori', word: 'kori bowl' }, { op: 'removeWord', tab: 'Items', word: 'Rug' }], ela)
+    const before = authState.props[gs.WORDPAD_PROP]
+    authState.getThrows = { [gs.WORDPAD_PROP]: 1 }
+    let err = null
+    try { gs.wordPadEdit_(1, [{ op: 'addWord', tab: 'Colour', word: 'peach' }], ela) } catch (e) { err = e }
+    authState.getThrows = null
+    eq(err && err.code, 'TS-WPD-24')
+    eq(authState.props[gs.WORDPAD_PROP], before, 'nothing written')
+    // The read path still serves something, so the pad works.
+    authState.getThrows = { [gs.WORDPAD_PROP]: 1 }
+    eq(gs.wordPadConfig_().tabs.length, 5)
+    authState.getThrows = null
+    eq(stored().tabs.some((t) => t.n === 'Kori'), true)
+  })
+
+  check('a resend of ops already handled is skipped by op id, so a late reset cannot wipe newer words', () => {
+    reset()
+    const reset1 = [{ op: 'reset', id: 'phoneA-op-0001' }]
+    gs.wordPadEdit_(0, reset1, ela)
+    gs.wordPadEdit_(1, [{ op: 'addWord', tab: 'Items', word: 'kori', id: 'phoneB-op-0001' }], ela)
+    // Phone A never saw its reply, so it sends the reset again.
+    const again = gs.wordPadEdit_(1, reset1, ela)
+    eq([again.applied, again.ignored], [0, [0]])
+    eq(tab(stored(), 'Items').w.includes('kori'), true, 'phone B\'s word survives')
+    eq(CACHE.store[gs.WORDPAD_SEEN_PREFIX + 'phoneA-op-0001'], '1')
+    // Without an id (an older phone) it behaves as before.
+    gs.wordPadEdit_(2, [{ op: 'setJump', value: false }], ela)
+    eq(stored().jump, false)
+  })
+
+  check('the whole config is measured against the 9 KB property cap before it is written', () => {
+    reset()
+    const ops = []
+    for (let t = 0; t < 5; t++) {
+      ops.push({ op: 'addTab', name: 'Tab ' + t })
+    }
+    gs.wordPadEdit_(0, ops, ela)
+    let refused = null
+    for (let t = 0; t < 5 && !refused; t++) {
+      const words = []
+      for (let i = 0; i < 45; i++) words.push({ op: 'addWord', tab: 'Tab ' + t, word: ('t' + t + ' word ' + i + ' ').padEnd(28, 'x') })
+      try { gs.wordPadEdit_(0, words, ela) } catch (e) { refused = e }
+    }
+    eq(refused && refused.code, 'TS-WPD-13')
+    eq(gs.wordPadBytes_(authState.props[gs.WORDPAD_PROP]) <= gs.WORDPAD_MAX_BYTES, true)
+  })
+
+  check('a stored value that does not parse is reported and the suggested set served; the next edit backs it up, then repairs it', () => {
+    reset()
+    authState.props[gs.WORDPAD_PROP] = '{"tabs": [oops'
+    eq(gs.wordPadConfig_().tabs.length, 5)
+    const rows = []
+    gs.__setSheetImpl(() => ({ appendRow: (r) => rows.push(r), getLastRow: () => 1 }))
+    try {
+      gs.wordPadEdit_(0, [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }], ela)
+    } finally {
+      gs.__setSheetImpl(logOnly)
+    }
+    eq(tab(stored(), 'Items').w.includes('Kori plate'), true)
+    const backup = rows.find((r) => r[2] === 'word_pad_backup')
+    eq(backup && backup[4], '{"tabs": [oops', 'the old value is kept in the Log tab')
+  })
+
+  check('wordPad and wordPadEdit need the normal credential; only the edit takes the lock', () => {
+    eq(gs.OPEN_ACTIONS.wordPad, undefined)
+    eq(gs.OPEN_ACTIONS.wordPadEdit, undefined)
+    eq(gs.WRITE_ACTIONS.wordPad, undefined, 'a read')
+    eq(gs.WRITE_ACTIONS.wordPadEdit, 1, 'read-modify-write of one property')
+  })
+
+  check('routed: a lister edits through route_ with the ops in the body or (GET leg) as a JSON param', () => {
+    reset()
+    gs.__setSheetImpl(() => ({ appendRow: () => {}, getLastRow: () => 1 }))
+    const a = JSON.parse(gs.route_('wordPadEdit', {}, { base_version: 0, ops: [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }] }, ela).text)
+    eq(a.config.version, 1)
+    const b = JSON.parse(gs.route_('wordPadEdit', { base_version: '1', ops: JSON.stringify([{ op: 'addWord', tab: 'Items', word: 'Kori bowl' }]) }, {}, ela).text)
+    eq(b.config.version, 2)
+    gs.__setSheetImpl(savedSheet)
+  })
+
+  // Through handle_, as a phone reaches it: an approved person may edit, a
+  // pending one is refused before anything is read or written.
+  check('through doPost: a pending person is refused (403) and nothing is written; a lister edits', () => {
+    reset()
+    const users = [
+      ['brienchua@sheldonglobal.com', 'Brien Chua', 'admin', '', '', 'system', ''],
+      ['ela@example.com', 'Ela', 'lister', '', '', '', ''],
+      ['pat@example.com', 'Pat', 'pending', '', '', '', ''],
+    ]
+    const fake = (name) => {
+      const rows = name === 'Users' ? users : []
+      return {
+        getLastRow: () => rows.length + 1,
+        getRange: (r, c, nr, nc) => ({ getValues: () => rows.slice(r - 2, r - 2 + (nr || 1)).map((x) => x.slice(c - 1, c - 1 + (nc || 1))) }),
+        appendRow: () => {},
+      }
+    }
+    gs.__setSheetImpl(fake)
+    for (const u of users) CACHE.store['seen:' + u[0]] = '1'
+    const post = (email, ops) => {
+      const tok = gs.issueSession_({ email, name: email }).session_token
+      const out = gs.handle_({ parameter: { action: 'wordPadEdit' }, postData: { contents: JSON.stringify({ session_token: tok, base_version: 0, ops }) } }, 'POST')
+      return JSON.parse(out.text)
+    }
+    const refused = post('pat@example.com', [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }])
+    eq([refused._status, refused.code], [403, 'AWAITING_APPROVAL'])
+    eq(authState.props[gs.WORDPAD_PROP], undefined)
+    const ok = post('ela@example.com', [{ op: 'addWord', tab: 'Items', word: 'Kori plate' }])
+    eq(ok.config.version, 1, JSON.stringify(ok))
+    const none = JSON.parse(gs.handle_({ parameter: { action: 'wordPad' } }, 'GET').text)
+    eq(none._status, 401)
+    gs.__setSheetImpl(savedSheet)
+  })
+
+  // ── the model ──
+  const skuRows = [
+    { shop_id: 'HZ', variant: 'A10 (40x40cm) Seat cushion velvet blue' },
+    { shop_id: 'HZ', variant: 'A11 (40x40cm) Seat cushion velvet green' },
+    { shop_id: 'HZ', variant: 'A12 (40x40cm) Seat cushion cotton floral' },
+    { shop_id: 'HZ', variant: 'A13 (40x40cm)  seat cushion COTTON floral' },
+    { shop_id: 'TM', variant: 'B1 Set of 6 kori plates' },
+    { shop_id: 'TM', variant: 'B2 Set of 4 kori bowls' },
+    { shop_id: 'TM', variant: 'B3 Set of 2 glass jars' },
+    { shop_id: 'PM', variant: 'Sunset Over Hills - 60 x 90 cm' },
+    { shop_id: 'PM', variant: 'P1 Monet print blue' },
+  ]
+  const itemRows = [
+    { shop_id: 'HZ', variation: 'Default' },
+    { shop_id: 'HZ', variation: 'C4 (45x45cm) Seat cushion velvet pink' },
+    { shop_id: 'HZ', variation: 'C5 Set of 3 kori cups' },
+    { shop_id: 'PM', variation: 'Set of 9 paintings' },
+    { shop_id: 'HZ', variation: '12.90' },
+  ]
+
+  check('names: identifiers stripped, Painting Matters and junk left out, each name once case-insensitively', () => {
+    const names = gs.wordPadNames_(skuRows, itemRows)
+    eq(names, ['(40x40cm) Seat cushion velvet blue', '(40x40cm) Seat cushion velvet green', '(40x40cm) Seat cushion cotton floral',
+      'Set of 6 kori plates', 'Set of 4 kori bowls', 'Set of 2 glass jars', '(45x45cm) Seat cushion velvet pink', 'Set of 3 kori cups'])
+  })
+
+  check('tokens and classes as the prototype builder: sizes whole, phrases kept, <DIM>/<NUM_UNIT>/<NUM>', () => {
+    eq(gs.wordPadTokenize_('(40x40cm) Seat cushion velvet blue'), ['40x40cm', 'Seat cushion', 'velvet', 'blue'])
+    eq(gs.wordPadTokenize_('Bundle of 2 - Bohemian Bowls w/ free gift'), ['Bundle of', '2', 'Bohemian', 'Bowls', 'w', 'free gift'])
+    eq(gs.wordPadTokenize_('3pcs 35L Single Tier'), ['3pcs', '35L', 'Single', 'Tier'])
+    eq([gs.wordPadClass_('40x40cm'), gs.wordPadClass_('35L'), gs.wordPadClass_('6'), gs.wordPadClass_('velvet')],
+      ['<DIM>', '<NUM_UNIT>', '<NUM>', null])
+  })
+
+  check('the model counts what follows what; contexts seen under 3 times are left out', () => {
+    const m = gs.wordPadModelFrom_(skuRows, itemRows)
+    eq(m.names_used, 8)
+    eq(m.start.slice(0, 2), [['Set of', 4], ['40x40cm', 3]])
+    eq(m.next['seat cushion'], [['velvet', 3], ['cotton', 1]])
+    eq(m.next['set of'], [['6', 1], ['4', 1]], 'a class shows as its two commonest concrete forms')
+    eq(m.next['<NUM>'] !== undefined, true)
+    eq(m.next['velvet'], [['blue', 1], ['green', 1], ['pink', 1]])
+    eq(m.next['cotton'], undefined, 'seen once: not a context')
+    eq(m.next2['<DIM> seat cushion'], [['velvet', 3], ['cotton', 1]])
+    eq(m.next2['set of <NUM>'], [['kori', 3], ['glass', 1]])
+    eq(m.next2['seat cushion velvet'], undefined, 'seen 3 times: next2 needs 4')
+  })
+
+  check('wordPad answers config and model; the model is cached for six hours, chunked, and a lost chunk rebuilds it', () => {
+    reset()
+    gs.invalidateRead_('SKUs'); gs.invalidateRead_('Order Items')
+    let reads = 0
+    gs.__setSheetImpl((name) => {
+      reads++
+      const rows = name === 'SKUs'
+        ? skuRows.map((r) => gs.__SKU_HEADERS.map((h) => (h === 'shop_id' ? r.shop_id : h === 'variant' ? r.variant : '')))
+        : itemRows.map((r) => gs.__realHeaders['Order Items'].map((h) => (h === 'shop_id' ? r.shop_id : h === 'variation' ? r.variation : '')))
+      return { getLastRow: () => rows.length + 1, getRange: (r, c, nr) => ({ getValues: () => rows.slice(0, nr) }) }
+    })
+    const first = gs.wordPad_()
+    eq(first.config.tabs.length, 5)
+    eq(first.model.next['seat cushion'], [['velvet', 3], ['cotton', 1]])
+    eq(CACHE.store[gs.WORDPAD_MODEL_KEY], '1')
+    const readsAfterFirst = reads
+    gs.invalidateRead_('SKUs'); gs.invalidateRead_('Order Items')
+    const second = gs.wordPad_()
+    eq(reads, readsAfterFirst, 'served from the cache, no sheet read')
+    eq(second.model.next, first.model.next)
+    delete CACHE.store[gs.WORDPAD_MODEL_KEY + ':0']
+    gs.invalidateRead_('SKUs'); gs.invalidateRead_('Order Items')
+    gs.wordPad_()
+    eq(reads > readsAfterFirst, true, 'a missing chunk is a miss, and the model is read again')
+    gs.__setSheetImpl(savedSheet)
+  })
+
+  check('a model that cannot be built is a warning; the pad still gets its words', () => {
+    reset()
+    gs.invalidateRead_('SKUs'); gs.invalidateRead_('Order Items')
+    gs.__setSheetImpl((name) => {
+      if (name === 'SKUs' || name === 'Order Items') throw new Error('Service error: Spreadsheets')
+      return { appendRow: () => {}, getLastRow: () => 1 }
+    })
+    const out = gs.wordPad_()
+    eq(out.config.tabs.length, 5)
+    eq(out.model, { start: [], next: {}, next2: {} })
+    gs.__setSheetImpl(savedSheet)
+  })
+
+  check('the model for a big team stays far under the 100 KB cache value: chunked if not', () => {
+    reset()
+    const many = []
+    for (let i = 0; i < 4000; i++) many.push({ shop_id: 'HZ', variant: 'A' + (i % 99 + 1) + ' Word' + i + ' Other' + (i % 7) + ' Third' + (i % 13) })
+    gs.__setSheetImpl((name) => {
+      const rows = name === 'SKUs' ? many.map((r) => gs.__SKU_HEADERS.map((h) => (h === 'shop_id' ? r.shop_id : h === 'variant' ? r.variant : ''))) : []
+      return { getLastRow: () => rows.length + 1, getRange: (r, c, nr) => ({ getValues: () => rows.slice(0, nr) }) }
+    })
+    gs.invalidateRead_('SKUs'); gs.invalidateRead_('Order Items')
+    gs.wordPad_()
+    const parts = Number(CACHE.store[gs.WORDPAD_MODEL_KEY])
+    eq(parts >= 1, true)
+    for (let i = 0; i < parts; i++) eq(CACHE.store[gs.WORDPAD_MODEL_KEY + ':' + i].length <= 90000, true)
+    gs.__setSheetImpl(savedSheet)
+  })
+
+  gs.__setSheetImpl(savedSheet)
+  reset()
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')

@@ -27,6 +27,7 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 - **SHT** — The data spreadsheet (Sheet.gs)
 - **STK** — Stock changes on a live variation (Product.gs)
 - **TT** — TikTok API transport, tokens, authorisation (TikTok.gs)
+- **WPD** — The word pad: shared words and team predictions (WordPad.gs)
 - **UNC** — Not raised by this code: the runtime threw something nobody anticipated
 
 ## Flow signals (not faults)
@@ -53,14 +54,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:700 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:707 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:724 | No such user: |
+| `TS-API-01` | Api.gs:716 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:723 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:740 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:703 | No email given, so there is nobody to change. |
-| `TS-API-06` | Api.gs:173 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:611 | Client upload trouble: |
-| `TS-API-08` | Api.gs:591 | clientLog needs a list of entries. |
+| `TS-API-05` | Api.gs:719 | No email given, so there is nobody to change. |
+| `TS-API-06` | Api.gs:176 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-API-07` | Api.gs:627 | Client upload trouble: |
+| `TS-API-08` | Api.gs:607 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-DEP-01` | AutoDeploy.gs:546 | Could not read DEPLOY.json from GitHub: |
 | `TS-DEP-02` | AutoDeploy.gs:553 | DEPLOY.json is not valid JSON: |
@@ -232,3 +233,27 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-TT-05` | TikTok.gs:243 | refresh failed: |
 | `TS-TT-06` | TikTok.gs:259 | is not connected to TikTok yet. |
 | `TS-TT-07` | TikTok.gs:432 | Could not read products from TikTok. |
+| `TS-WPD-01` | WordPad.gs:109 | An empty cannot be saved. |
+| `TS-WPD-02` | WordPad.gs:110 | The " " is longer than characters. |
+| `TS-WPD-03` | WordPad.gs:112 | The contains a control character. |
+| `TS-WPD-04` | WordPad.gs:128 | Could not read : |
+| `TS-WPD-05` | WordPad.gs:135 | could not be read back ( |
+| `TS-WPD-06` | WordPad.gs:189 | The word pad has no tabs. |
+| `TS-WPD-07` | WordPad.gs:191 | The word pad needs at least one tab. |
+| `TS-WPD-08` | WordPad.gs:192 | The word pad can hold at most tabs. |
+| `TS-WPD-09` | WordPad.gs:196 | Two tabs are called " ". |
+| `TS-WPD-10` | WordPad.gs:199 | The tab " " can hold at most words. |
+| `TS-WPD-12` | WordPad.gs:212 | At most . |
+| `TS-WPD-13` | WordPad.gs:226 | The word pad would be bytes, over the that one setting can hold. Remove some words first. |
+| `TS-WPD-14` | WordPad.gs:268 | wordPadEdit needs a list of ops. |
+| `TS-WPD-15` | WordPad.gs:269 | At most changes at once. |
+| `TS-WPD-16` | WordPad.gs:275 | Change is not an object. |
+| `TS-WPD-17` | WordPad.gs:334 | setList is for units or sizes, not . |
+| `TS-WPD-18` | WordPad.gs:335 | setList needs a list of values. |
+| `TS-WPD-19` | WordPad.gs:350 | Unknown word pad change: . |
+| `TS-WPD-20` | WordPad.gs:367 | wordPadEdit ops are not JSON. |
+| `TS-WPD-21` | WordPad.gs:376 | Could not save the word pad: |
+| `TS-WPD-22` | WordPad.gs:433 | Word pad predictions could not be built: |
+| `TS-WPD-23` | WordPad.gs:671 | Could not cache the word pad predictions: |
+| `TS-WPD-24` | WordPad.gs:170 | Could not read the word pad to change it ( ). Nothing was changed; the phone sends it again. |
+| `TS-WPD-25` | WordPad.gs:177 | could not be read back for an edit ( |

@@ -19,7 +19,7 @@
  * (self-deploy from GitHub), EXP
  * (exports), LCK (locking), ORD (orders), PRC (price changes), PRD (products
  * and variations), SEQ (identifier reservation), SHT (spreadsheet), STK (stock
- * changes), TT (TikTok API transport and tokens). UNC is reserved for the
+ * changes), TT (TikTok API transport and tokens), WPD (the word pad). UNC is reserved for the
  * one case that has no code: an error the runtime raised that this code did not
  * anticipate — which is itself the finding.
  */

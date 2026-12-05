@@ -1,6 +1,7 @@
 import type { Shop, Listing, ExtractedFields, SignedInUser } from '../types'
 import { call, credentialEpoch, credentialsToSend, getIdToken, getSessionToken, hasLiveSession, ScriptError, setIdToken, setSessionToken, tokenNeedsRenewal } from './script-api'
 import { onToken, promptSilently } from '../auth/google'
+import type { WordPadConfig, WordPadModel, WordPadOp } from '../wordpad/logic'
 
 /**
  * The app's backend, from the browser's point of view.
@@ -1124,6 +1125,24 @@ export const api = {
         ...(atLeast ? { at_least: atLeast } : {}),
         ...(count && count > 1 ? { count } : {}),
       },
+      timeoutMs: 30_000,
+    }),
+
+  /**
+   * The word pad's shared words and the team's next-word counts (WordPad.gs).
+   * Asked for once a session, in the background: the pad works from this
+   * phone's copy (or the suggested words) until it answers.
+   */
+  wordPad: () => call<{ config: WordPadConfig; model: WordPadModel }>('wordPad', { timeoutMs: 20_000 }),
+
+  /**
+   * Edits to the shared words, as intent ops the backend merges into what is
+   * stored now. A resend of ops that already ran is ignored there, so a lost
+   * reply is retried from the phone's queue on the next open.
+   */
+  wordPadEdit: (baseVersion: number, ops: readonly WordPadOp[]) =>
+    call<{ config: WordPadConfig; applied: number; ignored: number[] }>('wordPadEdit', {
+      body: { base_version: baseVersion, ops },
       timeoutMs: 30_000,
     }),
 

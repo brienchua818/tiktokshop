@@ -305,6 +305,9 @@ const WRITE_ACTIONS = new Set([
   'reserveIdentifier',
   'removeVariation',
   'restoreVariation',
+  // The word pad's shared words: ops merged under the lock (WordPad.gs). Its
+  // ops are intents, so one that already ran is ignored on a resend.
+  'wordPadEdit',
   // Not backend writes, but they change things outside the Sheet (a synced
   // order, a file in Drive) and take minutes, so a timeout on one is an
   // unknown outcome for the same reason.

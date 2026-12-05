@@ -26,6 +26,9 @@ const { enqueue, onSaved, reserve, toSquareJpeg, wordPad } = vi.hoisted(() => ({
     throw new Error('offline')
   }),
 }))
+// The word pad is switched off in the app for now (wordpad/flag.ts); these
+// tests are about the pad itself, so they run with it on.
+vi.mock('../wordpad/flag', () => ({ WORDPAD_ON: true }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   return {
@@ -138,7 +141,10 @@ describe('Classic Bulk Add is untouched', () => {
 
   it("Classic does not import the word pad's code", async () => {
     const src = (await import('./BulkAdd.tsx?raw')).default as string
-    expect(src).not.toMatch(/^import (?!type)[^\n]*'\.\.\/wordpad\//m)
+    // The word pad's one switch (a constant, no code of the pad's) is the
+    // only static import from it.
+    expect(src).not.toMatch(/^import (?!type)[^\n]*'\.\.\/wordpad\/(?!flag')/m)
+    expect(src).toMatch(/^import \{ WORDPAD_ON \} from '\.\.\/wordpad\/flag'/m)
   })
 })
 

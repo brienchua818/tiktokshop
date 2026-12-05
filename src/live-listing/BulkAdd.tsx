@@ -23,6 +23,7 @@ import CostField, { useCost } from './CostField'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import BulkCamera from './BulkCamera'
+import { WORDPAD_ON } from '../wordpad/flag'
 
 /**
  * Studio only, and loaded only there (as the listing screen loads the word
@@ -210,7 +211,8 @@ export default function BulkAdd({
   const stripUndoRef = useRef<StripUndo | null>(null)
 
   useEffect(() => {
-    if (studio) {
+    // Only while the word pad is switched on (wordpad/flag.ts).
+    if (studio && WORDPAD_ON) {
       void loadWordPad().catch(() => {})
       void loadStrip().catch(() => {})
     }
@@ -685,7 +687,23 @@ export default function BulkAdd({
           and qty (Brien, 5 Dec: "We write the general description, then with
           every photo … the suffix and also qty"), so the name is never below
           the camera and the growing list. */}
-      {studio && (
+      {studio && !WORDPAD_ON && (
+        // The word pad is switched off (wordpad/flag.ts): a plain box.
+        <label className="flex flex-col gap-1 text-xs text-muted">
+          Variant name — shared by every photo
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Say it, or type it"
+            aria-label="Variant name — shared by every photo"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
+          />
+        </label>
+      )}
+      {studio && WORDPAD_ON && (
         // Studio: the shared name with the word pad. No "same name as A13"
         // warning: each photo's identifier and design make its name unique.
         <Suspense
@@ -804,8 +822,11 @@ export default function BulkAdd({
                   onDesign={setDesign}
                   onQty={setQty}
                   onEnter={enterNext}
+                  // With the strip gone (word pad off), each row removes its
+                  // own photo, undoably, as the strip's Remove photo did.
+                  onRemove={WORDPAD_ON ? undefined : stripRemove}
                 />,
-                index === stripAfter && (
+                WORDPAD_ON && index === stripAfter && (
                   <Suspense key="strip" fallback={null}>
                     <BulkStrip
                       name={name}
@@ -831,6 +852,20 @@ export default function BulkAdd({
           </div>
         )
       })()}
+
+      {studio && !WORDPAD_ON && stripUndo?.kind === 'photo' && (
+        <div role="status" className="flex items-center gap-2 px-1.5">
+          <p className="flex-1 min-w-0 text-xs text-muted">Photo removed.</p>
+          <button
+            type="button"
+            onClick={stripUndoNow}
+            disabled={busy}
+            className="min-h-11 px-3 rounded-[12px] border border-line text-xs font-semibold text-fg2 disabled:opacity-40"
+          >
+            Undo
+          </button>
+        </div>
+      )}
 
       {photos.length > 0 && !studio && (
         // Three across on a phone, so the design box under each is wide
@@ -978,7 +1013,7 @@ export default function BulkAdd({
         {busy ? 'Listing…' : photos.length > 0 ? `List ${photos.length} — ${range(firstSeq, photos.length)}` : 'List'}
       </button>
       {/* Studio: room for the shared name above the word pad while it is open. */}
-      {studio && <div aria-hidden="true" className="wp-sheet-spacer" />}
+      {studio && WORDPAD_ON && <div aria-hidden="true" className="wp-sheet-spacer" />}
     </div>
   )
 }
@@ -1002,6 +1037,7 @@ const StudioTile = memo(function StudioTile({
   onDesign,
   onQty,
   onEnter,
+  onRemove,
 }: {
   photo: BulkPhoto
   identifier: string
@@ -1013,6 +1049,8 @@ const StudioTile = memo(function StudioTile({
   onDesign: (id: number, design: string) => void
   onQty: (id: number, qty: string) => void
   onEnter: (id: number) => void
+  /** Word pad off: the row's own remove (the strip had it before). */
+  onRemove?: (id: number) => void
 }) {
   const design = photo.design.trim()
   const n = parseQty(photo.qty)
@@ -1045,28 +1083,43 @@ const StudioTile = memo(function StudioTile({
         </span>
       </div>
       <div className="flex-1 min-w-0 flex flex-col gap-1">
-        <input
-          value={photo.design}
-          onChange={(e) => onDesign(photo.id, e.target.value)}
-          onFocus={() => onActivate(photo.id)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              onEnter(photo.id)
-            }
-          }}
-          disabled={busy}
-          placeholder="design (optional)"
-          aria-label={`Design for ${identifier}`}
-          aria-invalid={flagged || undefined}
-          data-bulk-design={photo.id}
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          className={`w-full min-w-0 h-11 bg-surface border rounded-md px-2 text-base text-fg outline-none focus:border-accent ${
-            flagged ? 'border-warn-line text-warn' : 'border-line'
-          }`}
-        />
+        <div className="flex items-center gap-1 min-w-0">
+          <input
+            value={photo.design}
+            onChange={(e) => onDesign(photo.id, e.target.value)}
+            onFocus={() => onActivate(photo.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                onEnter(photo.id)
+              }
+            }}
+            disabled={busy}
+            placeholder="design (optional)"
+            aria-label={`Design for ${identifier}`}
+            aria-invalid={flagged || undefined}
+            data-bulk-design={photo.id}
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className={`w-full min-w-0 h-11 bg-surface border rounded-md px-2 text-base text-fg outline-none focus:border-accent ${
+              flagged ? 'border-warn-line text-warn' : 'border-line'
+            }`}
+          />
+          {onRemove && (
+            // Beside the suffix, not on the photo: the photo is a button of
+            // its own, and one tap must not land on two controls.
+            <button
+              type="button"
+              onClick={() => onRemove(photo.id)}
+              disabled={busy}
+              aria-label={`Remove photo ${identifier}`}
+              className="w-11 h-11 shrink-0 rounded-md flex items-center justify-center text-muted hover:text-bad disabled:opacity-40"
+            >
+              <Icon name="close" size={16} />
+            </button>
+          )}
+        </div>
         <div className="flex items-center gap-1 min-w-0">
           <span className="text-xs text-muted shrink-0 pr-1">Qty</span>
           <button

@@ -29,6 +29,7 @@ import { rememberLiveListing } from '../live-sales/liveListing'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import { stripIdentifier } from '../wordpad/identifier'
+import { WORDPAD_ON } from '../wordpad/flag'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -830,7 +831,9 @@ function SkuForm({
   const studio = useSkin() === 'studio'
   useEffect(() => {
     if (studio) {
-      void loadWordPad().catch(() => {})
+      // The pad itself only while it is switched on (wordpad/flag.ts); the
+      // snapper is voice's and AI name's, and stays.
+      if (WORDPAD_ON) void loadWordPad().catch(() => {})
       void loadSnap().catch(() => {})
     }
   }, [studio])
@@ -1007,11 +1010,12 @@ function SkuForm({
         {voiceStatus.notice && <p className="text-xs text-info">{voiceStatus.notice}</p>}
         {voiceStatus.error && <p className="text-xs text-warn">{voiceStatus.error}</p>}
 
-        {/* The keyboard as before, with one row of the team's next words and
-            the word pad a tap away (Brien approved, 5 Dec). The value is the
-            same variant state typing sets. */}
-        <Suspense
-          fallback={
+        {/* With the word pad on: the keyboard as before, with one row of the
+            team's next words and the pad a tap away (Brien approved, 5 Dec).
+            Switched off for now (wordpad/flag.ts): the plain box alone. Either
+            way the value is the same variant state typing sets. */}
+        {(() => {
+          const plain = (
             <label className={label}>
               Variant name
               <input
@@ -1026,17 +1030,22 @@ function SkuForm({
                 className={field}
               />
             </label>
-          }
-        >
-          <WordPadField
-            identifier={identifier}
-            value={variant}
-            onChange={setVariant}
-            earlier={earlier}
-            inputClassName={field}
-            labelClassName={label}
-          />
-        </Suspense>
+          )
+          return WORDPAD_ON ? (
+            <Suspense fallback={plain}>
+              <WordPadField
+                identifier={identifier}
+                value={variant}
+                onChange={setVariant}
+                earlier={earlier}
+                inputClassName={field}
+                labelClassName={label}
+              />
+            </Suspense>
+          ) : (
+            plain
+          )
+        })()}
         {/* TikTok's own 50-character ceiling, shown as it is approached rather
             than discovered on rejection. */}
         {variantProblems.map((p) => (

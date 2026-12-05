@@ -40,6 +40,14 @@ const OUT = new URL('../dist/ui-audit', import.meta.url).pathname
 if (SHOTS) fs.mkdirSync(OUT, { recursive: true })
 
 const DIST = new URL('../dist', import.meta.url).pathname
+/**
+ * The word pad's one switch (src/wordpad/flag.ts), read from the source the
+ * build was made from. Off, its screens are not swept, and the Studio screens
+ * that had it are checked to have none of it.
+ */
+const WORDPAD_ON = /WORDPAD_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
+  fs.readFileSync(new URL('../src/wordpad/flag.ts', import.meta.url), 'utf8'),
+)
 const TYPES = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.json':'application/json', '.webmanifest':'application/manifest+json', '.png':'image/png' }
 
 const server = http.createServer((req, res) => {
@@ -263,6 +271,7 @@ const SCREENS = [
     id: 'listing-wordpad',
     path: '/live-listing',
     skins: ['studio'],
+    wordpad: true,
     surface: '.wp-pad',
     setup: async (page) => {
       const row = page.locator('text=I12 Clearance Sale').first()
@@ -281,6 +290,7 @@ const SCREENS = [
     id: 'listing-wordpad-edit',
     path: '/live-listing',
     skins: ['studio'],
+    wordpad: true,
     surface: '[data-wp-sheet-main]',
     setup: async (page) => {
       const row = page.locator('text=I12 Clearance Sale').first()
@@ -328,7 +338,8 @@ const SCREENS = [
           [1, 2, 3, 4].map((i) => ({ name: `bulk-${i}.png`, mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })),
         )
       }
-      await page.locator('[aria-label^="Design words for"]').first().waitFor({ timeout: 5000 }).catch(() => {})
+      if (WORDPAD_ON) await page.locator('[aria-label^="Design words for"]').first().waitFor({ timeout: 5000 }).catch(() => {})
+      else await page.waitForFunction(() => document.querySelectorAll('input[aria-label^="Design for"]').length >= 4, null, { timeout: 5000 }).catch(() => {})
       const name = page.getByLabel('Variant name — shared by every photo')
       if (await name.count()) await name.fill('(40x40cm) Seat cushion')
       await page.waitForTimeout(300)
@@ -356,9 +367,10 @@ const SCREENS = [
       if (await name.count()) await name.fill('Storage box w wheel')
       const take = page.getByRole('button', { name: 'Take photo', exact: true }).first()
       if (await take.count()) await take.click()
-      // Leaving the name asks once whether to learn its new word, in a toast
-      // over the lower screen for 9 s (WordPad). Answered, as the operator
-      // would, so it is not read as a bar hiding the page behind the sheet.
+      // With the word pad on, leaving the name asks once whether to learn its
+      // new word, in a toast over the lower screen for 9 s (WordPad).
+      // Answered, as the operator would, so it is not read as a bar hiding the
+      // page behind the sheet. (Off, there is no toast and this finds none.)
       const notNow = page.getByRole('button', { name: 'No', exact: true })
       await notNow.first().waitFor({ timeout: 1500 }).catch(() => {})
       if (await notNow.count()) await notNow.first().click().catch(() => {})
@@ -702,6 +714,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
     for (const screen of SCREENS) {
       if (ONLY && screen.id !== ONLY) continue
       if (screen.skins && !screen.skins.includes(skin)) continue
+      // The word pad's own screens, only while it is switched on.
+      if (screen.wordpad && !WORDPAD_ON) continue
       const context = await (await browserFor(screen)).newContext({
         viewport: { width: device.width, height: device.height },
         deviceScaleFactor: device.dpr,
@@ -812,8 +826,33 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           chips: document.querySelectorAll('[aria-label^="Design words for"] [aria-label="Words"] button').length,
         }))
         if (got.tiles !== 4) issues.push(`bulk add: expected 4 photos, found ${got.tiles}`)
-        if (!got.strip) issues.push('bulk add: the design strip did not appear')
-        else if (got.chips === 0) issues.push('bulk add: the design strip has no words')
+        if (WORDPAD_ON) {
+          if (!got.strip) issues.push('bulk add: the design strip did not appear')
+          else if (got.chips === 0) issues.push('bulk add: the design strip has no words')
+        } else {
+          // Word pad off: no strip, and each row its own Qty and remove.
+          if (got.strip) issues.push('bulk add: the design strip is showing with the word pad off')
+          const rows = await page.evaluate(() => ({
+            qty: document.querySelectorAll('input[aria-label^="Qty for"]').length,
+            remove: document.querySelectorAll('button[aria-label^="Remove photo"]').length,
+          }))
+          if (rows.qty !== 4) issues.push(`bulk add: expected a Qty for each of 4 photos, found ${rows.qty}`)
+          if (rows.remove !== 4) issues.push(`bulk add: expected a remove for each of 4 photos, found ${rows.remove}`)
+        }
+      }
+
+      // Word pad off: none of it on any Studio screen.
+      if (!WORDPAD_ON && skin === 'studio') {
+        const pad = await page.evaluate(() =>
+          [
+            document.querySelector('.wp-pad') && 'the pad',
+            document.querySelector('[aria-label^="Design words for"]') && 'the design strip',
+            [...document.querySelectorAll('button')].some((b) =>
+              /^(Switch to word pad|✎ Edit|\+ Add word)$/.test((b.getAttribute('aria-label') || b.textContent || '').trim()),
+            ) && 'a word pad button',
+          ].filter(Boolean),
+        )
+        pad.forEach((what) => issues.push(`word pad is off, but ${what} is showing`))
       }
 
       // Bulk Add's camera: live, inside the sheet (not the whole screen), still

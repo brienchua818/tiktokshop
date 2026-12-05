@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { api, ApiError } from '../lib/api'
+import { WORDPAD_ON } from './flag'
 import {
   applyOps,
   defaultConfig,
@@ -103,6 +104,8 @@ let flushing = false
  * backend; every call sends whatever edits are still queued.
  */
 export function ensureWordPad(): void {
+  // Switched off (flag.ts): no read and no queued edit goes out.
+  if (!WORDPAD_ON) return
   if (!fetched && !fetching) {
     fetching = true
     api
@@ -200,6 +203,8 @@ export function opProblem(op: WordPadOp): string {
  * the queue down with it.
  */
 export function editWordPad(ops: readonly WordPadOp[]): void {
+  // Switched off (flag.ts): nothing writes to the team's words.
+  if (!WORDPAD_ON) return
   const ok = ops.filter((o) => !opProblem(o))
   const bad = ops.find((o) => opProblem(o))
   const refused = bad ? opProblem(bad) : ''
@@ -215,6 +220,9 @@ export function editWordPad(ops: readonly WordPadOp[]): void {
 
 /** Send the queue, a batch at a time, until it is empty or the send fails. */
 export async function flushWordPad(): Promise<void> {
+  // Switched off (flag.ts): edits queued before stay on this phone, unsent,
+  // until the pad is back.
+  if (!WORDPAD_ON) return
   if (flushing || state.pending.length === 0) return
   flushing = true
   let again = false

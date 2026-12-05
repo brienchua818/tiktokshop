@@ -363,6 +363,18 @@ describe('Bulk Add', () => {
     expect(names).toEqual(['Brass Tray', 'Brass Tray peacock'])
   })
 
+  it('queues single spaces when the shared name ends in one (a word pad chip leaves one; e2e 5 Dec)', async () => {
+    const { el } = await render()
+    await pick(el, ['a.jpg', 'b.jpg'])
+    await fill(el, '(40x40cm) Seat cushion ')
+    const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!
+    await act(async () => type(design, ' velvet  blue '))
+    await act(async () => listButton(el).click())
+    await flush()
+    const names = (enqueue.mock.calls as unknown as [{ variant_name: string }][]).map((c) => c[0].variant_name)
+    expect(names).toEqual(['(40x40cm) Seat cushion', '(40x40cm) Seat cushion velvet blue'])
+  })
+
   it('flags a design that makes its name too long, and holds List', async () => {
     const { el } = await render()
     await pick(el, ['a.jpg', 'b.jpg'])

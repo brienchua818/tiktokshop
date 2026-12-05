@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, retryRead, type ListingState } from '../lib/api'
+import { api, retryRead, type ListingState, type VariantStyle } from '../lib/api'
 import { activePrefixFrom, formatIdentifier, nextIdentifier, parseIdentifier, pickNext } from '../lib/identifiers'
 import {
   validateVariantName,
@@ -398,6 +398,7 @@ export default function ListingDetail({
             roomLeft={roomLeft}
             heldSeq={claimed && claimed.prefix === next.prefix ? claimed.seq : undefined}
             onStateChange={setBulkState}
+            earlier={earlierNames}
             onSaved={async (count, renumbered, { partial }) => {
               await refreshDrafts()
               // Not awaited, for the same reason as the single form's.
@@ -568,6 +569,36 @@ function Sheet({
  */
 const loadWordPad = () => import('../wordpad/WordPad')
 const WordPadField = lazy(loadWordPad)
+/**
+ * Studio's snapper and the word list it snaps to, loaded with the pad: voice
+ * and AI name answers are put into the team's words and format before they
+ * land in the field. Classic never loads them and is unchanged.
+ */
+const loadSnap = () => Promise.all([import('../wordpad/snap'), import('../wordpad/store')])
+
+/**
+ * A snapped spoken name without the price and stock the AI also heard, when
+ * they were left on its end: "Seat cushion velvet blue 25 4pcs" with price
+ * 25 and stock 4 is "Seat cushion velvet blue". Only at the end and only the
+ * very numbers heard, so "3pcs Knife set", or "6pcs" with a stock of 4, stays.
+ */
+function withoutPriceAndStock(name: string, heard: { price?: string; stock?: number }): string {
+  let out = name.trim()
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  for (let guard = 0; guard < 3; guard++) {
+    const before = out
+    if (heard.stock !== undefined && Number.isFinite(heard.stock)) {
+      out = out.replace(new RegExp(`\\s+${heard.stock}\\s*(?:pcs|units?|stocks?|sets?)?$`, 'i'), '')
+    }
+    const p = heard.price ? Number(heard.price) : NaN
+    if (Number.isFinite(p) && p > 0) {
+      const forms = [...new Set([heard.price!, String(p), p.toFixed(2)])].map(esc).join('|')
+      out = out.replace(new RegExp(`\\s+(?:\\$\\s*)?(?:${forms})(?:\\s*(?:dollars?|sgd))?$`, 'i'), '')
+    }
+    if (out === before) break
+  }
+  return out.trim()
+}
 
 function SkuForm({
   shop,
@@ -615,6 +646,12 @@ function SkuForm({
   const [busy, setBusy] = useState<'' | 'uploading' | 'naming' | 'saving'>('')
   /** Voice's feedback, rendered under the button grid rather than inside it. */
   const [voiceStatus, setVoiceStatus] = useState({ heard: '', notice: '', error: '' })
+  /**
+   * Studio: a voice answer the snapper changed — what was said, and what it
+   * became — so one tap puts the words back as said. Shown only while the
+   * field still holds the snapped name.
+   */
+  const [snapNote, setSnapNote] = useState<{ raw: string; name: string; from: 'voice' | 'ai' } | null>(null)
   const [error, setError] = useState('')
   const objectUrl = useRef<string | null>(null)
 
@@ -666,6 +703,10 @@ function SkuForm({
     setBusy('naming')
     setError('')
     try {
+      if (studio) {
+        await fillFromPhotoInTeamStyle(photoBase64)
+        return
+      }
       // The listing's title goes along so the answer distinguishes this piece
       // rather than repeating what the listing already says.
       const result = await api.variantFromPhoto(photoBase64, productTitle, variant || undefined)
@@ -679,9 +720,79 @@ function SkuForm({
     }
   }
 
+  /**
+   * Studio's AI name: the request carries the team's conventions, the shared
+   * words and up to 15 names to copy (this listing's first), and the answer
+   * is snapped to the team's format within the length budget. Same model,
+   * same 30 s deadline; if the word list cannot be read the request goes as
+   * it always did and the answer is used as given.
+   */
+  async function fillFromPhotoInTeamStyle(base64: string) {
+    let tools: Awaited<ReturnType<typeof loadSnap>> | null = null
+    try {
+      tools = await loadSnap()
+    } catch {
+      tools = null
+    }
+    const st = tools?.[1].getWordPadState()
+    let style: VariantStyle | undefined
+    try {
+      style =
+        tools && st
+          ? tools[0].teamStyle({ identifier, earlier, typed: variant, config: st.config, model: st.model })
+          : undefined
+    } catch {
+      style = undefined
+    }
+    const result = await api.variantFromPhoto(base64, productTitle, variant || undefined, style)
+    if (!result.variant_name?.trim()) {
+      setError(result.problems[0] ?? 'The AI gave no name for this photo. Type it, or try again.')
+      return
+    }
+    let name = result.variant_name.trim()
+    try {
+      if (tools && st) name = tools[0].finishAiName(result.variant_name, { config: st.config, identifier }).name
+    } catch {
+      name = result.variant_name.trim()
+    }
+    // Nothing usable left (an answer of emoji alone): said, and the field kept.
+    if (!name) {
+      setError('The AI gave no usable name for this photo. Type it, or try again.')
+      return
+    }
+    setVariant(name)
+    // The model's own answer one tap away, as for voice.
+    const same = (a: string) => a.replace(/\s+/g, ' ').trim()
+    setSnapNote(same(name) === same(result.variant_name) ? null : { raw: result.variant_name.trim(), name, from: 'ai' })
+    // Checked as the buyer will see it, identifier and all.
+    const problems = validateVariantName(variantValueName(identifier, name))
+    if (problems.length > 0) setError(problems[0]!.message)
+  }
+
+  /**
+   * Studio: a spoken name, snapped to the team's words; the words as said on
+   * any failure. The price and stock the AI heard are taken off the end too,
+   * if the spoken words still carry them ("… velvet blue 25 4pcs").
+   */
+  async function snapVoice(said: string, heard: { price?: string; stock?: number } = {}) {
+    try {
+      const [{ snapSpoken }, { getWordPadState }] = await loadSnap()
+      const r = snapSpoken(said, { config: getWordPadState().config, identifier })
+      const name = withoutPriceAndStock(r.name, heard) || said
+      // Only while the field still holds the words as said: anything typed
+      // while the snapper loaded is the operator's and stays.
+      setVariant((cur) => (cur === said ? name : cur))
+      const same = (a: string) => a.replace(/\s+/g, ' ').trim().toLowerCase()
+      setSnapNote(same(name) === same(said) ? null : { raw: said, name, from: 'voice' })
+    } catch {
+      setSnapNote(null)
+    }
+  }
+
   function applyVoice(fields: {
     name?: string
     variant?: string
+    spoken?: string
     price?: string
     stock?: number
     weightKg?: string
@@ -695,7 +806,15 @@ function SkuForm({
     // variation. `variant` wins when the model returned both, since it is the
     // more specific of the two.
     const spokenName = fields.variant || fields.name
-    if (spokenName) setVariant(spokenName)
+    if (studio) {
+      // The item as said (size and all) when the backend gives it, snapped
+      // to the team's words before it lands.
+      const said = (fields.spoken || spokenName || '').trim()
+      if (said) {
+        setVariant(said)
+        void snapVoice(said, { price: fields.price, stock: fields.stock })
+      }
+    } else if (spokenName) setVariant(spokenName)
     if (fields.price) setPrice(fields.price)
     if (fields.stock !== undefined) setStock(String(fields.stock))
     // Spoken weight and dimensions are deliberately ignored: both are fixed
@@ -721,7 +840,10 @@ function SkuForm({
   // it out). Classic is unchanged.
   const studio = useSkin() === 'studio'
   useEffect(() => {
-    if (studio) void loadWordPad().catch(() => {})
+    if (studio) {
+      void loadWordPad().catch(() => {})
+      void loadSnap().catch(() => {})
+    }
   }, [studio])
   const empty = [
     ...(photo ? [] : ['photo']),
@@ -874,6 +996,25 @@ function SkuForm({
         />
 
         {voiceStatus.heard && <p className="text-xs text-faint italic">Heard: {voiceStatus.heard}</p>}
+        {/* The snapper changed what was said: the words as said, one tap away. */}
+        {snapNote && variant === snapNote.name && (
+          <div className="flex items-center gap-2 -my-1">
+            <p className="flex-1 min-w-0 text-xs text-faint truncate">
+              {snapNote.from === 'ai' ? 'AI wrote' : 'Said'}: “{snapNote.raw}”
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setVariant(snapNote.raw)
+                setSnapNote(null)
+              }}
+              aria-label={`Undo snap: put back “${snapNote.raw}”`}
+              className="shrink-0 min-h-11 px-3 rounded-[12px] border border-line text-xs font-semibold text-fg2"
+            >
+              Undo snap
+            </button>
+          </div>
+        )}
         {voiceStatus.notice && <p className="text-xs text-info">{voiceStatus.notice}</p>}
         {voiceStatus.error && <p className="text-xs text-warn">{voiceStatus.error}</p>}
 

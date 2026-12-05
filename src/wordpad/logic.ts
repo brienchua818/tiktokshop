@@ -32,6 +32,26 @@ export interface WordPadModel {
   start: [string, number][]
   next: Record<string, [string, number][]>
   next2: Record<string, [string, number][]>
+  /**
+   * How often each pad word was used in names listed in the last 7 and 30
+   * days, by the word in lower case: [7 days, 30 days]. Only the words the
+   * backend counted are here, so a word added since says nothing rather than
+   * "not used". Optional: an older backend sends none.
+   */
+  usage?: Record<string, [number, number]>
+  /** Recently listed names, newest first, identifiers off: examples for the AI name. */
+  recent?: string[]
+}
+
+/** A word's usage, or null when the backend did not count it. */
+export function usageOf(model: WordPadModel, word: string): { week: number; month: number } | null {
+  const u = model.usage
+  if (!u || typeof u !== 'object') return null
+  const k = lower(word.trim())
+  if (!Object.prototype.hasOwnProperty.call(u, k)) return null
+  const v = u[k]
+  if (!Array.isArray(v) || typeof v[0] !== 'number' || typeof v[1] !== 'number') return null
+  return { week: v[0], month: v[1] }
 }
 
 /**
@@ -559,6 +579,144 @@ export function learnCandidate(name: string, c: WordPadConfig, asked: ReadonlySe
     return w
   }
   return null
+}
+
+// ---------------------------------------------------------------------------
+// Word forms: the long-press menu on a pad key or a name token
+// ---------------------------------------------------------------------------
+
+/** Plurals English does not make with -s or -es. Lower case, both ways round. */
+const IRREGULAR: Record<string, string> = {
+  knife: 'knives',
+  leaf: 'leaves',
+  shelf: 'shelves',
+  half: 'halves',
+  loaf: 'loaves',
+  life: 'lives',
+  wife: 'wives',
+  wolf: 'wolves',
+  child: 'children',
+  person: 'people',
+  man: 'men',
+  woman: 'women',
+  foot: 'feet',
+  tooth: 'teeth',
+  mouse: 'mice',
+  goose: 'geese',
+  glass: 'glasses',
+  box: 'boxes',
+  dish: 'dishes',
+  potato: 'potatoes',
+  tomato: 'tomatoes',
+}
+const IRREGULAR_BACK: Record<string, string> = Object.fromEntries(Object.entries(IRREGULAR).map(([s, p]) => [p, s]))
+/** The same either way, or plural-only: never offered a plural or a singular. */
+const UNCOUNTED = new Set([
+  'sheep', 'fish', 'series', 'species', 'scissors', 'tongs', 'jeans', 'trousers', 'cutlery', 'furniture',
+  'decor', 'canvas', 'gas', 'bus', 'yes', 'as', 'is', 'was', 'this', 'his', 'its', 'us', 'plus', 'with', 'w/', 'of', 'and',
+  // Singular words that end like plurals, and plural-only ones.
+  'christmas', 'xmas', 'lens', 'atlas', 'alias', 'bias', 'pajamas', 'pyjamas', 'pants', 'shorts', 'leggings', 'news',
+  'mathematics', 'chess', 'tongs', 'pliers', 'binoculars', 'goggles', 'clothes', 'thanks', 'texas',
+])
+/** Nouns ending in -ie: "cookies" is "cookie", not "cooky". */
+const IE_NOUNS = new Set([
+  'cookie', 'pie', 'hoodie', 'movie', 'tie', 'lie', 'die', 'brownie', 'beanie', 'selfie', 'rookie', 'smoothie',
+  'zombie', 'onesie', 'bootie', 'nightie', 'goalie', 'magpie', 'calorie', 'genie', 'pixie', 'auntie', 'bowtie',
+])
+
+/** Keep the word's own case pattern on a changed ending ("Plate" -> "Plates", "HDPE" stays as it is). */
+function sameCase(model: string, out: string): string {
+  if (model === model.toUpperCase() && /[A-Z]/.test(model)) return out.toUpperCase()
+  if (/^[A-Z]/.test(model)) return out[0]!.toUpperCase() + out.slice(1)
+  return out
+}
+
+/** One word's plural: +s, +es after s/x/z/ch/sh, consonant+y -> ies, and the irregular ones. */
+export function pluralWord(w: string): string {
+  const k = lower(w)
+  if (!/^[a-z]+$/i.test(w) || w.length < 2 || UNCOUNTED.has(k)) return w
+  if (IRREGULAR[k]) return sameCase(w, IRREGULAR[k]!)
+  if (IRREGULAR_BACK[k]) return w
+  if (/(s|x|z|ch|sh)$/.test(k)) return w + (w === w.toUpperCase() ? 'ES' : 'es')
+  if (/[^aeiou]y$/.test(k)) return w.slice(0, -1) + (w === w.toUpperCase() ? 'IES' : 'ies')
+  return w + (w === w.toUpperCase() ? 'S' : 's')
+}
+
+/** One word's singular, or the word itself when it does not look plural. */
+export function singularWord(w: string): string {
+  const k = lower(w)
+  if (!/^[a-z]+$/i.test(w) || w.length < 3 || UNCOUNTED.has(k)) return w
+  if (IRREGULAR_BACK[k]) return sameCase(w, IRREGULAR_BACK[k]!)
+  if (IRREGULAR[k]) return w
+  if (IE_NOUNS.has(k.slice(0, -1))) return w.slice(0, -1)
+  if (/[^aeiou]ies$/.test(k) && k.length - 3 >= 3) return w.slice(0, -3) + (w === w.toUpperCase() ? 'Y' : 'y')
+  if (/ies$/.test(k)) return w
+  if (/(ss|x|z|ch|sh)es$/.test(k)) return w.slice(0, -2)
+  if (/(ss|us|is)$/.test(k)) return w
+  if (/s$/.test(k) && !/ss$/.test(k)) return w.slice(0, -1)
+  return w
+}
+
+/**
+ * The word of a phrase that takes the number: the one before "with"/"of"
+ * ("Cushions with insert"), else the last ("Seat cushions").
+ */
+function headIndex(parts: string[]): number {
+  const link = parts.findIndex((p, i) => i > 0 && /^(with|w\/|for|and)$/i.test(p))
+  return link > 0 ? link - 1 : parts.length - 1
+}
+
+/** A word or a phrase, plural. Unchanged when it already is, or never has one. */
+export function pluralOf(phrase: string): string {
+  const parts = phrase.split(' ')
+  const h = headIndex(parts)
+  if (singularWord(parts[h]!) !== parts[h]) return phrase
+  parts[h] = pluralWord(parts[h]!)
+  return parts.join(' ')
+}
+
+/** A word or a phrase, singular. Unchanged when it is not plural. */
+export function singularOf(phrase: string): string {
+  const parts = phrase.split(' ')
+  const h = headIndex(parts)
+  parts[h] = singularWord(parts[h]!)
+  return parts.join(' ')
+}
+
+/** Whether a word is counted (plural/singular apply): on the Items tab, or on no tab at all. */
+export function isCounted(c: WordPadConfig, w: string): boolean {
+  const t = tabOf(c, w)
+  return t < 0 || /^items?$/i.test(c.tabs[t]!.n.trim())
+}
+
+/**
+ * What the long-press menu offers for a word: its other number (plural or
+ * singular, whichever it is not) and its other case. Nothing for a size or a
+ * number, and nothing that would come out the same.
+ */
+export function wordForms(w: string, opts: { number?: boolean } = {}): { label: string; value: string }[] {
+  const t = w.trim()
+  if (!t || isNum(t) || !/[a-z]/i.test(t)) return []
+  // An acronym or a code ("HDPE") is left as the team wrote it.
+  if (t === t.toUpperCase() && t.replace(/[^a-z]/gi, '').length > 1) return []
+  const out: { label: string; value: string }[] = []
+  // Plural and singular only for things that are counted: the caller says
+  // (Items, or a word not on the pad). Colours, materials, styles and
+  // offers never get one ("navies", "brand news").
+  if (opts.number !== false) {
+    const sing = singularOf(t)
+    if (sing !== t) out.push({ label: 'Singular', value: sing })
+    else {
+      const plur = pluralOf(t)
+      if (plur !== t) out.push({ label: 'Plural', value: plur })
+    }
+  }
+  const acronym = t === t.toUpperCase()
+  // Case only for a plain word or phrase: not "w/" or "&".
+  if (!/^[a-z][a-z' -]*$/i.test(t)) return out
+  if (!acronym && /^[a-z]/.test(t)) out.push({ label: 'Capitalise', value: t[0]!.toUpperCase() + t.slice(1) })
+  else if (!acronym && /^[A-Z]/.test(t)) out.push({ label: 'Lower case', value: t[0]!.toLowerCase() + t.slice(1) })
+  return out
 }
 
 // ---------------------------------------------------------------------------

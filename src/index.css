@@ -507,6 +507,11 @@ button {
    field renders, or sits under `html.wp-open`, which only it sets — Classic
    never matches any of it.
    --------------------------------------------------------------------------- */
+/* With the pad up, anything scrolled into view (a focused field, a control
+   reached by scrolling) clears the sticky top bar instead of landing under it. */
+html.wp-open {
+  scroll-padding-top: 56px;
+}
 html.wp-open body {
   padding-bottom: calc(var(--wp-pad-h, 360px) + env(safe-area-inset-bottom) + 16px);
 }
@@ -515,12 +520,20 @@ html.wp-open body {
 html.wp-open[data-skin='studio'] .listing-form-panel {
   padding-bottom: calc(var(--wp-pad-h, 360px) + 16px);
 }
+/* Bulk Add's sheet scrolls inside itself (body scrolling is locked under a
+   sheet), so its own spacer makes the room for the shared name to sit above
+   the pad. */
+html.wp-open .wp-sheet-spacer {
+  height: calc(var(--wp-pad-h, 360px) + 16px);
+}
+/* Above a sheet (z-40) so Bulk Add's shared name can use it; under the
+   word menu (55), Customise (50) and the toast (60). */
 .wp-pad {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 30;
+  z-index: 45;
   height: calc(var(--wp-pad-h, 360px) + env(safe-area-inset-bottom));
   background: var(--c-wp-pad);
   color: var(--c-wp-keyink);
@@ -535,6 +548,30 @@ html.wp-open[data-skin='studio'] .listing-form-panel {
 }
 .wp-pad.wp-wide {
   grid-template-rows: 44px minmax(0, 1fr) 46px;
+}
+/* A phone on its side: every row a little lower, so the name, its row and
+   the pad all fit in ~343 px (WordPad.tsx sizes the pad). */
+.wp-pad.wp-short {
+  grid-template-rows: 40px minmax(0, 1fr) 40px 40px;
+  gap: 4px;
+  padding-top: 4px;
+  padding-bottom: calc(4px + env(safe-area-inset-bottom));
+}
+.wp-pad.wp-short.wp-wide {
+  grid-template-rows: 40px minmax(0, 1fr) 40px;
+}
+.wp-short .wp-chip,
+.wp-short .wp-cat,
+.wp-short .wp-edit,
+.wp-short .wp-row .wp-key {
+  height: 40px;
+}
+.wp-short .wp-key {
+  min-height: 40px;
+}
+.wp-short .wp-grid {
+  grid-auto-rows: minmax(40px, auto);
+  gap: 4px;
 }
 @keyframes wp-up {
   from {
@@ -577,6 +614,18 @@ html.wp-open[data-skin='studio'] .listing-form-panel {
   outline: 1.5px dashed var(--c-wp-key2);
   outline-offset: -3px;
 }
+.wp-strip .wp-chip.wp-warn {
+  background: var(--c-warn-tint);
+  color: var(--c-warn);
+  box-shadow: inset 0 0 0 1px var(--c-warn-line);
+  font-weight: 600;
+  max-width: 30ch;
+}
+.wp-count {
+  font-weight: 400;
+  font-size: 13px;
+  opacity: 0.8;
+}
 .wp-none {
   font-size: 13px;
   color: var(--c-muted);
@@ -609,6 +658,10 @@ html.wp-open[data-skin='studio'] .listing-form-panel {
   line-height: 1.15;
   overflow-wrap: anywhere;
   touch-action: manipulation;
+  /* A long press opens the word menu, not the phone's text selection. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .wp-key:active {
   background: var(--c-wp-key2);
@@ -768,6 +821,9 @@ html.wp-open[data-skin='studio'] .listing-form-panel {
   min-width: 44px;
   text-align: center;
   color: var(--c-fg);
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .wp-tok[aria-pressed='true'] {
   outline: 2px solid var(--c-accent);

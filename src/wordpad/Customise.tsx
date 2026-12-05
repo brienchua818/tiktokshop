@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useDismiss } from '../ui/useDismiss'
-import { applyOps, diffOps, LIMITS, type WordPadConfig, type WordPadOp } from './logic'
+import { applyOps, diffOps, LIMITS, usageOf, type WordPadConfig, type WordPadOp } from './logic'
 import { editWordPad, readOpenWith, useWordPad, writeOpenWith, type OpenWith } from './store'
 
 /**
@@ -33,7 +33,7 @@ export default function Customise({
   onClose: () => void
 }) {
   useDismiss(onClose)
-  const { refused } = useWordPad()
+  const { refused, model } = useWordPad()
   const [openWith, setOpenWith] = useState<OpenWith>(readOpenWith)
   const [resetArmed, setResetArmed] = useState(false)
   const sec = section > config.tabs.length ? -1 : section
@@ -85,9 +85,38 @@ export default function Customise({
               </p>
             )}
 
+            {tab && (() => {
+              // Words the team has not used in 30 days, by the backend's count
+              // (a word it did not count, e.g. added since, is never one).
+              // Not the Offer tab, nor a joining word ("with", "w/", "&"):
+              // those are used in ways a count cannot see.
+              if (/^offers?$/i.test(tab.n.trim())) return null
+              const unused = tab.w.filter(
+                (w) => usageOf(model, w)?.month === 0 && !/^(with|w\/|&|and|of|for|-)$/i.test(w.trim()),
+              )
+              if (unused.length === 0) return null
+              return (
+                <button
+                  type="button"
+                  className="w-full min-h-11 px-4 rounded-[12px] border border-line bg-surface text-[15px] font-semibold text-fg2"
+                  onClick={() => {
+                    const tabName = tab.n
+                    const at = unused.map((word) => ({ word, to: tab.w.indexOf(word) })).sort((a, b) => a.to - b.to)
+                    editWordPad(unused.map((word) => ({ op: 'removeWord', tab: tabName, word })))
+                    onToast(`Removed ${unused.length} unused word${unused.length === 1 ? '' : 's'}`, () =>
+                      editWordPad(at.map(({ word, to }) => ({ op: 'addWord', tab: tabName, word, to }))),
+                    )
+                  }}
+                >
+                  Remove unused ({unused.length})
+                </button>
+              )
+            })()}
+
             {tab && (
               <List
                 key={`w-${tab.n}`}
+                meta={(word) => <UsageTag use={usageOf(model, word)} />}
                 title={`Words in ${tab.n} — drag ≡ to set the order they show`}
                 items={tab.w}
                 placeholder="Add a word"
@@ -96,7 +125,7 @@ export default function Customise({
                 full={tab.w.length >= LIMITS.wordsPerTab ? `${tab.n} is full (${LIMITS.wordsPerTab} words)` : ''}
                 onAdd={(v) => {
                   const there = where(v)
-                  if (there) return `Already in ${there.n}`
+                  if (there) return `Already in ${there.n}: “${there.w.find((w) => w.toLowerCase() === v.toLowerCase()) ?? v}”`
                   editWordPad([{ op: 'addWord', tab: tab.n, word: v }])
                   return null
                 }}
@@ -247,6 +276,22 @@ export default function Customise({
   )
 }
 
+/** "12× this week", "3× in 30 days", or a muted "not used in 30 days". */
+function UsageTag({ use }: { use: { week: number; month: number } | null }) {
+  if (!use) return null
+  if (use.month === 0)
+    return (
+      <span className="shrink-0 px-1.5 rounded-[6px] border border-line text-xs text-muted whitespace-nowrap">
+        not used in 30 days
+      </span>
+    )
+  return (
+    <span className="shrink-0 text-xs text-muted whitespace-nowrap">
+      {use.week > 0 ? `${use.week}× this week` : `${use.month}× in 30 days`}
+    </span>
+  )
+}
+
 function SectionChip({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
   return (
     <button
@@ -340,6 +385,9 @@ function ListOfStrings({
  * Dragging the handle moves the row live and commits on release. Tapping it
  * lifts the row for the arrow keys, so the order can be set without a drag.
  */
+/** What TikTok refuses in a name: emoji, Chinese and other non-Latin letters. */
+const NOT_IN_A_NAME = /[^\u0020-\u024F\u2018\u2019\u201C\u201D\u2013\u2014]/u
+
 function List({
   title,
   items,
@@ -348,6 +396,7 @@ function List({
   full,
   autoFocusAdd = false,
   rename,
+  meta,
   onAdd,
   onMove,
   onRemove,
@@ -359,6 +408,8 @@ function List({
   full: string
   autoFocusAdd?: boolean
   rename?: (index: number, value: string) => string | null
+  /** Something small after an item, e.g. how often it was used. */
+  meta?: (item: string, index: number) => ReactNode
   onAdd: (value: string) => string | null
   onMove: (from: number, to: number) => void
   onRemove: (index: number) => void
@@ -377,6 +428,14 @@ function List({
 
   // The order on screen while dragging: the row follows the finger.
   const order = items.map((_, i) => i)
+  // A row keeps its key when it moves, so the ≡ handle keeps focus while
+  // the arrow keys move it.
+  const seenKeys = new Map<string, number>()
+  const keys = items.map((it) => {
+    const n = seenKeys.get(it) ?? 0
+    seenKeys.set(it, n + 1)
+    return n ? `${it}#${n}` : it
+  })
   if (drag && drag.from !== drag.over) {
     const [x] = order.splice(drag.from, 1)
     order.splice(drag.over, 0, x!)
@@ -389,7 +448,10 @@ function List({
       addRef.current?.focus()
       return
     }
-    if (v.length > max) return setMsg(`At most ${max} characters`)
+    if (v.length > max) return setMsg(`At most ${max} characters: this is ${v.length}. Shorten it first.`)
+    // Every word ends up in a name, and TikTok refuses emoji and non-English
+    // letters there: refused here, before the whole team gets it.
+    if (NOT_IN_A_NAME.test(v)) return setMsg('No emoji or non-English letters: TikTok refuses them in names.')
     if (full) return setMsg(full)
     const problem = onAdd(v)
     if (problem) return setMsg(problem)
@@ -416,7 +478,7 @@ function List({
         const isLifted = lifted === i || drag?.from === i
         return (
           <div
-            key={`${i}-${item}`}
+            key={keys[i]}
             ref={(el) => {
               rows.current[pos] = el
             }}
@@ -453,11 +515,14 @@ function List({
                 setDrag(null)
               }}
               onPointerCancel={() => setDrag(null)}
-              onClick={() => {
+              onClick={(e) => {
                 if (moved.current) {
                   moved.current = false
                   return
                 }
+                // The pointerdown above is cancelled (for the drag), so the
+                // tap did not focus the handle: focus it, for the arrow keys.
+                e.currentTarget.focus()
                 setLifted(lifted === i ? null : i)
               }}
               onKeyDown={(e) => {
@@ -497,6 +562,7 @@ function List({
             ) : (
               <span className="flex-1 min-w-0 truncate text-base text-fg px-1">{item}</span>
             )}
+            {meta?.(item, i)}
             <button
               type="button"
               aria-label={`Remove ${item}`}
@@ -513,12 +579,14 @@ function List({
         <input
           ref={addRef}
           value={draft}
-          maxLength={max}
           placeholder={placeholder}
           aria-label={placeholder}
           onChange={(e) => {
-            setDraft(e.target.value)
-            if (msg) setMsg('')
+            const v = e.target.value
+            setDraft(v)
+            // Said as it happens, not cut silently (a paste used to be).
+            const len = v.replace(/\s+/g, ' ').trim().length
+            setMsg(len > max ? `At most ${max} characters: this is ${len}.` : '')
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -536,7 +604,9 @@ function List({
           Add
         </button>
       </div>
-      {msg && <p className="text-xs text-bad px-3.5 pb-2.5">{msg}</p>}
+      <p className="text-xs text-bad px-3.5 empty:hidden pb-2.5" role="status" aria-live="polite">
+        {msg}
+      </p>
     </div>
   )
 }

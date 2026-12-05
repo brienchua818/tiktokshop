@@ -48,3 +48,24 @@ describe('AI calls with a stale Google sign-in', () => {
     expect(sent!.id_token).toBeUndefined()
   }, 10_000)
 })
+
+describe('AI name in team style (Studio)', () => {
+  it('the style travels in the body with the session; without it the body is as before', async () => {
+    setSessionToken(session)
+    await api.variantFromPhoto('AAAA', 'Cushions', '(40x40cm)', {
+      identifier: 'A12',
+      max_len: 46,
+      examples: ['(40x40cm) Seat cushion velvet blue'],
+      team_examples: [],
+      vocab: { tabs: [{ n: 'Items', w: ['Seat cushion'] }], sizes: ['(40x40cm)'] },
+      typed: '(40x40cm)',
+    })
+    expect(sent!.session_token).toBe(session)
+    expect(sent!.hint).toBe('(40x40cm)')
+    expect((sent!.style as { identifier: string }).identifier).toBe('A12')
+    expect((sent!.style as { max_len: number }).max_len).toBe(46)
+    expect((sent!.style as { vocab: { tabs: unknown[] } }).vocab.tabs).toHaveLength(1)
+    await api.variantFromPhoto('AAAA', 'Cushions')
+    expect('style' in sent!).toBe(false)
+  }, 10_000)
+})

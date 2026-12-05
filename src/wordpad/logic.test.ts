@@ -18,6 +18,13 @@ import {
   padUnit,
   padWord,
   predict,
+  pluralWord,
+  singularWord,
+  pluralOf,
+  singularOf,
+  wordForms,
+  isCounted,
+  usageOf,
   sameAs,
   stripIdentifier,
   tabOf,
@@ -366,5 +373,71 @@ describe('edit ops (the client mirror of WordPad.gs)', () => {
   it('tabOf finds a word on any tab, case-insensitively', () => {
     expect(tabOf(C, 'VELVET')).toBe(1)
     expect(tabOf(C, 'kori')).toBe(-1)
+  })
+})
+
+describe('word forms (the long-press menu)', () => {
+  it('plural: +s, +es after s/x/ch/sh, consonant+y -> ies, and the irregular ones', () => {
+    expect(['Plate', 'bowl', 'glass', 'box', 'dish', 'bench', 'tray', 'story', 'knife', 'shelf', 'leaf'].map(pluralWord)).toEqual([
+      'Plates', 'bowls', 'glasses', 'boxes', 'dishes', 'benches', 'trays', 'stories', 'knives', 'shelves', 'leaves',
+    ])
+  })
+  it('singular undoes it, and leaves a word that is not plural alone', () => {
+    expect(['Plates', 'glasses', 'boxes', 'dishes', 'benches', 'trays', 'stories', 'knives', 'shelves', 'glass', 'canvas', 'brass'].map(singularWord)).toEqual([
+      'Plate', 'glass', 'box', 'dish', 'bench', 'tray', 'story', 'knife', 'shelf', 'glass', 'canvas', 'brass',
+    ])
+  })
+  it('a phrase changes its head word', () => {
+    expect(pluralOf('Seat cushion')).toBe('Seat cushions')
+    expect(pluralOf('Cushion with insert')).toBe('Cushions with insert')
+    expect(pluralOf('w/ free gift')).toBe('w/ free gifts')
+    expect(singularOf('Seat cushions')).toBe('Seat cushion')
+    expect(pluralOf('Set of')).toBe('Set of')
+  })
+  it('wordForms: the other number and the other case; nothing for a size, a number or an acronym', () => {
+    expect(wordForms('Plate')).toEqual([
+      { label: 'Plural', value: 'Plates' },
+      { label: 'Lower case', value: 'plate' },
+    ])
+    expect(wordForms('glasses')).toEqual([
+      { label: 'Singular', value: 'glass' },
+      { label: 'Capitalise', value: 'Glasses' },
+    ])
+    expect(wordForms('(40x40cm)')).toEqual([])
+    expect(wordForms('35L')).toEqual([])
+    expect(wordForms('HDPE')).toEqual([])
+  })
+  it('wordForms: no plural for colours, materials, styles or offers; no case for w/; no false singulars', () => {
+    const c = defaultConfig()
+    const forms = (w: string) => wordForms(w, { number: isCounted(c, w) }).map((f) => f.value)
+    for (const w of ['navy', 'large', 'handmade', 'assorted', 'brand new', 'each', 'w/ free gift', 'velvet']) {
+      expect(forms(w).some((v) => v.toLowerCase() !== w.toLowerCase()), w).toBe(false)
+    }
+    expect(forms('Plate')).toContain('Plates')
+    expect(forms('knife')).toContain('knives')
+    expect(forms('peacock')).toContain('peacocks')
+    expect(wordForms('w/')).toEqual([])
+    expect(wordForms('&')).toEqual([])
+    for (const [w, want] of [
+      ['Christmas', 'Christmas'],
+      ['Lens', 'Lens'],
+      ['Pants', 'Pants'],
+      ['Atlas', 'Atlas'],
+      ['Cookies', 'Cookie'],
+      ['Pies', 'Pie'],
+      ['Hoodies', 'Hoodie'],
+      ['Berries', 'Berry'],
+      ['Plates', 'Plate'],
+    ] as const) {
+      expect(singularWord(w), w).toBe(want)
+    }
+  })
+  it('usageOf reads [7 days, 30 days] by the word in lower case, and null when not counted', () => {
+    const m = { start: [], next: {}, next2: {}, usage: { 'seat cushion': [12, 40] as [number, number], rug: [0, 0] as [number, number] } }
+    expect(usageOf(m, 'Seat cushion')).toEqual({ week: 12, month: 40 })
+    expect(usageOf(m, 'Rug')).toEqual({ week: 0, month: 0 })
+    expect(usageOf(m, 'kori')).toBe(null)
+    expect(usageOf({ start: [], next: {}, next2: {} }, 'Rug')).toBe(null)
+    expect(usageOf({ ...m, usage: { constructor: 'x' } as never }, 'constructor')).toBe(null)
   })
 })

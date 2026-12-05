@@ -545,11 +545,111 @@ function wordPadSub_(m, k) {
   return m.get(k);
 }
 
+/** Recent names sent with the model, for the AI name's examples. */
+var WORDPAD_RECENT_MAX = 40;
+var WORDPAD_DAY_MS = 86400000;
+
+/** A SKU row's listing time in ms, or 0 when it has none. */
+function wordPadRowTime_(r) {
+  var t = Date.parse(isoOf_(r && r.created_at));
+  return isNaN(t) ? 0 : t;
+}
+
+var WORDPAD_IRREGULAR_ = {
+  knife: 'knives', leaf: 'leaves', shelf: 'shelves', half: 'halves', loaf: 'loaves', life: 'lives', wife: 'wives',
+  wolf: 'wolves', child: 'children', person: 'people', man: 'men', woman: 'women', foot: 'feet', tooth: 'teeth',
+  mouse: 'mice', goose: 'geese', glass: 'glasses', box: 'boxes', dish: 'dishes', potato: 'potatoes', tomato: 'tomatoes'
+};
+
+/**
+ * A name or a word in the house form, for counting only: "with" is "w/",
+ * "and" is "&", "pieces" is "pcs", so "Cushion with insert" counts the
+ * names written "Cushion w/ insert" (as the Shorten chip and the snapper
+ * write them).
+ */
+function wordPadHouse_(s) {
+  return String(s).toLowerCase()
+    .replace(/(^|[^a-z0-9])with(?=$|[^a-z0-9])/g, '$1w/')
+    .replace(/(^|[^a-z0-9])and(?=$|[^a-z0-9])/g, '$1&')
+    .replace(/(^|[^a-z0-9])pieces?(?=$|[^a-z0-9])/g, '$1pcs')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * How often each pad word was used in names listed in the last 7 and 30
+ * days: { 'seat cushion': [7-day count, 30-day count] }, by the word in
+ * lower case, every word of the config present (0 when unused). A name
+ * counts once per word; a plural ("plates", "knives") counts for its word,
+ * and the house abbreviations match the long forms (wordPadHouse_). Painting
+ * Matters is left out as for the model.
+ */
+function wordPadUsage_(skuRows, config, now) {
+  var t = (now || new Date()).getTime();
+  var out = {};
+  var pats = [];
+  var esc = function (x) { return x.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&'); };
+  ((config && config.tabs) || []).forEach(function (tab) {
+    (tab.w || []).forEach(function (w) {
+      var k = wordPadLower_(w);
+      if (!k || Object.prototype.hasOwnProperty.call(out, k)) return;
+      out[k] = [0, 0];
+      var h = wordPadHouse_(k);
+      var alts = [esc(h) + '(e?s)?'];
+      // An irregular plural of the last word: "knife" counts "knives".
+      var m = /^(.*?)([a-z]+)$/.exec(h);
+      if (m && WORDPAD_IRREGULAR_[m[2]]) alts.push(esc(m[1] + WORDPAD_IRREGULAR_[m[2]]));
+      pats.push([k, new RegExp('(^|[^a-z0-9])(?:' + alts.join('|') + ')(?=$|[^a-z0-9])')]);
+    });
+  });
+  (skuRows || []).forEach(function (r) {
+    if (!r || WORDPAD_SKIP_SHOPS[String(r.shop_id)]) return;
+    var at = wordPadRowTime_(r);
+    if (!at || at > t + WORDPAD_DAY_MS || t - at > 30 * WORDPAD_DAY_MS) return;
+    var name = wordPadHouse_(String(r.variant === undefined || r.variant === null ? '' : r.variant)
+      .replace(WORDPAD_IDENT_, ''));
+    if (!name) return;
+    var week = t - at <= 7 * WORDPAD_DAY_MS;
+    pats.forEach(function (p) {
+      if (p[1].test(name)) {
+        out[p[0]][1]++;
+        if (week) out[p[0]][0]++;
+      }
+    });
+  });
+  return out;
+}
+
+/**
+ * The newest names the team listed, identifiers off, each once, at most
+ * WORDPAD_RECENT_MAX: examples of the team's style for the AI name.
+ */
+function wordPadRecent_(skuRows) {
+  var rows = [];
+  (skuRows || []).forEach(function (r, i) {
+    if (!r || WORDPAD_SKIP_SHOPS[String(r.shop_id)]) return;
+    rows.push({ r: r, at: wordPadRowTime_(r), i: i });
+  });
+  rows.sort(function (a, b) { return (b.at - a.at) || (b.i - a.i); });
+  var out = [];
+  var seen = {};
+  for (var j = 0; j < rows.length && out.length < WORDPAD_RECENT_MAX; j++) {
+    var n = String(rows[j].r.variant === undefined || rows[j].r.variant === null ? '' : rows[j].r.variant).trim();
+    var n2 = n.replace(WORDPAD_IDENT_, '').replace(/\s+/g, ' ').trim();
+    if (!n2 || n2.toLowerCase() === 'default' || !/[A-Za-z]/.test(n2) || WORDPAD_PAINT_.test(n2)) continue;
+    var k = n2.toLowerCase();
+    if (seen[k]) continue;
+    seen[k] = 1;
+    out.push(n2.slice(0, 60));
+  }
+  return out;
+}
+
 /**
  * The model, from rows. Pure, so it is tested on fixture rows.
- * { start: [[word, n]], next: { ctx: [[word, n]] }, next2: { 'a b': [[word, n]] } }
+ * { start: [[word, n]], next: { ctx: [[word, n]] }, next2: { 'a b': [[word, n]] },
+ *   usage: { word: [7 days, 30 days] }, recent: [name] }
  */
-function wordPadModelFrom_(skuRows, itemRows) {
+function wordPadModelFrom_(skuRows, itemRows, config, now) {
   var names = wordPadNames_(skuRows, itemRows);
   var disp = new Map();
   var seqs = [];
@@ -620,7 +720,11 @@ function wordPadModelFrom_(skuRows, itemRows) {
   nxt2.forEach(function (cnt, c) {
     if (total(cnt) >= 4) N2[c] = expand(cnt, 5);
   });
-  return { names_used: seqs.length, start: S, next: NX, next2: N2 };
+  return {
+    names_used: seqs.length, start: S, next: NX, next2: N2,
+    usage: wordPadUsage_(skuRows, config || wordPadDefault_(), now),
+    recent: wordPadRecent_(skuRows)
+  };
 }
 
 /**
@@ -653,7 +757,9 @@ function wordPadModel_() {
     cache = null;
   }
 
-  var model = wordPadModelFrom_(readAll_(TAB_SKUS), readAll_(TAB_ORDER_ITEMS));
+  // The words counted are the config's as it is now; a word added after
+  // this build has no count yet, and the phone then says nothing about it.
+  var model = wordPadModelFrom_(readAll_(TAB_SKUS), readAll_(TAB_ORDER_ITEMS), wordPadConfig_(), new Date());
   model.built = new Date().toISOString();
 
   if (cache) {

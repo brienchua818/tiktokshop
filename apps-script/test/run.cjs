@@ -285,6 +285,7 @@ const sandbox = stubs + src + `
     // The word pad (5 Dec).
     wordPadDefault_, wordPadValidate_, wordPadApply_, wordPadEdit_, wordPad_, wordPadConfig_,
     wordPadModelFrom_, wordPadModel_, wordPadTokenize_, wordPadClass_, wordPadNames_,
+    wordPadUsage_, wordPadRecent_, WORDPAD_RECENT_MAX,
     WORDPAD_PROP, WORDPAD_MAX_BYTES, wordPadBytes_, WORDPAD_SEEN_PREFIX, WORDPAD_MODEL_KEY, WORDPAD_MODEL_TTL_S, WORDPAD_LIMITS,
     handle_
   };
@@ -9608,6 +9609,76 @@ console.log('\nword pad')
     eq(m.next2['<DIM> seat cushion'], [['velvet', 3], ['cotton', 1]])
     eq(m.next2['set of <NUM>'], [['kori', 3], ['glass', 1]])
     eq(m.next2['seat cushion velvet'], undefined, 'seen 3 times: next2 needs 4')
+  })
+
+  check('usage: each pad word counted in names listed in the last 7 and 30 days, plurals too, Painting Matters out', () => {
+    const now = new Date('2026-12-05T12:00:00Z')
+    const day = 86400000
+    const at = (d) => new Date(now.getTime() - d * day).toISOString()
+    const rows = [
+      { shop_id: 'HZ', variant: 'A1 (40x40cm) Seat cushion velvet blue', created_at: at(1) },
+      { shop_id: 'HZ', variant: 'A2 (40x40cm) Seat cushions velvet green', created_at: at(3) },
+      { shop_id: 'HZ', variant: 'A3 Rug jute', created_at: at(10) },
+      { shop_id: 'HZ', variant: 'A4 Rug jute blue', created_at: at(40) },
+      { shop_id: 'TM', variant: 'B1 Set of 6 kori plates w/ free gift', created_at: new Date(now.getTime() - 2 * day) },
+      { shop_id: 'PM', variant: 'Blue sea - 50x70cm', created_at: at(1) },
+      { shop_id: 'HZ', variant: 'A5 Rug', created_at: '' },
+    ]
+    const u = gs.wordPadUsage_(rows, gs.wordPadDefault_(), now)
+    eq(u['seat cushion'], [2, 2])
+    eq(u['cushion'], [2, 2], 'a word inside a phrase counts too')
+    eq(u['velvet'], [2, 2])
+    eq(u['blue'], [1, 1], 'the 40-day-old row and the painting are left out')
+    eq(u['rug'], [0, 1])
+    eq(u['jute'], [0, 1])
+    eq(u['plate'], [1, 1], 'plates counts for Plate')
+    eq(u['w/ free gift'], [1, 1])
+    eq(u['set of'], [1, 1])
+    eq(u['mustard'], [0, 0], 'every word of the config is there, unused ones at 0')
+    eq(Object.keys(u).length >= 100, true)
+  })
+
+  check('usage: the house abbreviations and irregular plurals count for the word (Remove unused must not take words in use)', () => {
+    const now = new Date('2026-12-05T12:00:00Z')
+    const at = new Date(now.getTime() - 86400000).toISOString()
+    const config = { tabs: [{ n: 'Items', w: ['Cushion with insert', 'with pompoms', 'with', 'Knife', 'Black and white', 'Coaster 6 pieces'] }] }
+    const rows = [
+      { shop_id: 'HZ', variant: 'A1 (45x45cm) Cushion w/ insert mustard', created_at: at },
+      { shop_id: 'HZ', variant: 'A2 Seat cushion w/ pompoms', created_at: at },
+      { shop_id: 'HZ', variant: 'A3 Set of 6 steak knives', created_at: at },
+      { shop_id: 'HZ', variant: 'A4 Rug black & white', created_at: at },
+      { shop_id: 'HZ', variant: 'A5 Coaster 6 pcs', created_at: at },
+    ]
+    const u = gs.wordPadUsage_(rows, config, now)
+    eq(u['cushion with insert'], [1, 1])
+    eq(u['with pompoms'], [1, 1])
+    eq(u['with'], [2, 2], 'w/ counts for with')
+    eq(u['knife'], [1, 1], 'knives counts for knife')
+    eq(u['black and white'], [1, 1])
+    eq(u['coaster 6 pieces'], [1, 1], 'pieces counts as pcs')
+  })
+
+  check('recent: newest first, identifiers off, each name once, paintings and junk out, at most 40', () => {
+    const rows = [
+      { shop_id: 'HZ', variant: 'A1 (40x40cm) Seat cushion velvet blue', created_at: '2026-12-01T00:00:00Z' },
+      { shop_id: 'HZ', variant: 'A2 (40x40cm) Seat cushion velvet green', created_at: '2026-12-03T00:00:00Z' },
+      { shop_id: 'HZ', variant: 'A3 (40x40cm) seat cushion velvet BLUE', created_at: '2026-12-02T00:00:00Z' },
+      { shop_id: 'PM', variant: 'Blue sea - 50x70cm', created_at: '2026-12-04T00:00:00Z' },
+      { shop_id: 'HZ', variant: 'Default', created_at: '2026-12-04T00:00:00Z' },
+    ]
+    eq(gs.wordPadRecent_(rows), ['(40x40cm) Seat cushion velvet green', '(40x40cm) seat cushion velvet BLUE'])
+    const many = []
+    for (let i = 0; i < 60; i++) many.push({ shop_id: 'HZ', variant: 'A' + i + ' Name ' + i, created_at: new Date(Date.UTC(2026, 10, 1) + i * 1000).toISOString() })
+    const r = gs.wordPadRecent_(many)
+    eq(r.length, gs.WORDPAD_RECENT_MAX)
+    eq(r[0], 'Name 59')
+  })
+
+  check('the model carries usage (for the config it is given) and recent names', () => {
+    const m = gs.wordPadModelFrom_(skuRows, itemRows, gs.wordPadDefault_(), new Date('2026-12-05T00:00:00Z'))
+    eq(typeof m.usage, 'object')
+    eq(m.usage['seat cushion'], [0, 0], 'fixture rows carry no date')
+    eq(m.recent.slice(0, 2), ['Set of 2 glass jars', 'Set of 4 kori bowls'])
   })
 
   check('wordPad answers config and model; the model is cached for six hours, chunked, and a lost chunk rebuilds it', () => {

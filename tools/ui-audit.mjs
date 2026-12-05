@@ -172,7 +172,15 @@ const REPLIES = {
         { n: 'Offer', w: ['Set of', 'Bundle of', 'with', 'w/', 'free gift'] },
       ],
     },
-    model: { start: [['Set of', 40], ['Rattan', 3]], next: { rattan: [['Basket', 6]], basket: [['Large', 4], ['small', 3]] }, next2: {} },
+    model: {
+      start: [['Set of', 40], ['Rattan', 3]],
+      next: { rattan: [['Basket', 6]], basket: [['Large', 4], ['small', 3]], 'seat cushion': [['velvet', 5], ['cotton', 3]] },
+      next2: {},
+      // How often each word was used (5 Dec): the Customise rows show it, and
+      // two unused Items words bring up "Remove unused".
+      usage: { 'seat cushion': [12, 40], cushion: [0, 6], rug: [0, 0], lamp: [0, 0], velvet: [3, 9] },
+      recent: ['(40x40cm) Seat cushion velvet blue', 'Rattan basket large'],
+    },
   },
   wordPadEdit: { config: null, applied: 0, ignored: [] },
   exportOrders: { url: 'https://docs.google.com/x', name: 'HOUZE - Purchase order.xlsx', folder: 'Exports/2026/2026-09/2026-09-07', folder_url: LINKS.exports, listings: 2, units: 59, revenue: 2394.05, photos_placed: 25, photos_missing: 0 },
@@ -188,6 +196,9 @@ const REPLIES = {
 const DESTRUCTIVE = [
   /^list /i, /^remove/i, /^delete/i, /^sign out$/i, /^camera$/i, /^voice$/i, /^take$/i,
   /^photos$/i, /^ai name$/i,
+  // Bulk Add's pickers open the camera or the photo library, as Camera and
+  // Photos do (Studio Bulk Add is swept since 5 Dec).
+  /^take photo$/i, /^choose photos$/i,
   /^export purchase order$/i, /^start continuation/i, /^retry/i, /^bulk add$/i,
 ]
 const isDestructive = (name) => DESTRUCTIVE.some((re) => re.test(name.trim()))
@@ -283,6 +294,44 @@ const SCREENS = [
       await page.waitForTimeout(300)
     },
   },
+  {
+    // Bulk Add with four photos picked and the shared name set (Studio, 5
+    // Dec): the per-photo design strip, the tab chooser and the word chips,
+    // on a phone and on the iPad. The sheet is the surface swept.
+    id: 'listing-bulk',
+    path: '/live-listing',
+    skins: ['studio'],
+    setup: async (page) => {
+      const row = page.locator('text=I12 Clearance Sale').first()
+      if (await row.count()) await row.click()
+      await page.waitForTimeout(500)
+      const open = page.getByRole('button', { name: 'Bulk add', exact: true }).first()
+      if (await open.count()) await open.click()
+      await page.waitForTimeout(300)
+      // Four real images, drawn here, through the same picker a person uses.
+      const png = await page.evaluate(() => {
+        const c = document.createElement('canvas')
+        c.width = 320
+        c.height = 320
+        const x = c.getContext('2d')
+        x.fillStyle = '#b5651d'
+        x.fillRect(0, 0, 320, 320)
+        x.fillStyle = '#f5deb3'
+        x.fillRect(60, 60, 200, 200)
+        return c.toDataURL('image/png').split(',')[1]
+      })
+      const input = page.locator('input[type=file][multiple]').first()
+      if (await input.count()) {
+        await input.setInputFiles(
+          [1, 2, 3, 4].map((i) => ({ name: `bulk-${i}.png`, mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })),
+        )
+      }
+      await page.locator('[aria-label^="Design words for"]').first().waitFor({ timeout: 5000 }).catch(() => {})
+      const name = page.getByLabel('Variant name — shared by every photo')
+      if (await name.count()) await name.fill('(40x40cm) Seat cushion')
+      await page.waitForTimeout(300)
+    },
+  },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
   { id: 'profit', path: '/profit', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more', path: '/more', setup: async (page) => page.waitForTimeout(300) },
@@ -373,11 +422,22 @@ const INSPECT = () => {
     }
     return { left, top, right, bottom }
   }
+  /**
+   * A sheet's backdrop: the full-size scrim behind the panel, a button so a
+   * tap outside closes it (Bulk Add's sheet, swept since 5 Dec). The panel is
+   * drawn over it on purpose, so it overlaps every control in the sheet by
+   * design and is left out of this check.
+   */
+  const backdrop = (el) => {
+    const r = el.getBoundingClientRect()
+    return el.classList.contains('bg-scrim') && r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.5
+  }
   const overlapping = []
   for (let i = 0; i < controlEls.length; i++) {
     for (let j = i + 1; j < controlEls.length; j++) {
       const a = controlEls[i], b = controlEls[j]
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue
+      if (backdrop(a.el) || backdrop(b.el)) continue
       if (layerOf(a.el) !== layerOf(b.el)) continue
       const ar = shownRect(a.el, a.r), br = shownRect(b.el, b.r)
       const w = Math.min(ar.right, br.right) - Math.max(ar.left, br.left)
@@ -631,6 +691,13 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         noise.push(text)
       })
       page.on('pageerror', (e) => noise.push(`pageerror: ${e.message}`))
+      // A confirm or alert is the app answering a click ("Discard 4
+      // photos?"): counted, then dismissed, so the guard keeps what it guards.
+      let dialogs = 0
+      page.on('dialog', (d) => {
+        dialogs++
+        d.dismiss().catch(() => {})
+      })
 
       await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
@@ -675,6 +742,19 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         else if (cover.fieldBottom > cover.padTop || cover.fieldTop < 0) {
           issues.push(`word pad covers the name field: field ${cover.fieldTop}-${cover.fieldBottom}px, pad top ${cover.padTop}px, viewport ${cover.vh}px`)
         }
+      }
+
+      // Bulk Add in Studio must have drawn its photos and the design strip,
+      // or the sweep below would pass an empty sheet.
+      if (screen.id === 'listing-bulk') {
+        const got = await page.evaluate(() => ({
+          strip: !!document.querySelector('[aria-label^="Design words for"]'),
+          tiles: document.querySelectorAll('input[aria-label^="Design for"]').length,
+          chips: document.querySelectorAll('[aria-label^="Design words for"] [aria-label="Words"] button').length,
+        }))
+        if (got.tiles !== 4) issues.push(`bulk add: expected 4 photos, found ${got.tiles}`)
+        if (!got.strip) issues.push('bulk add: the design strip did not appear')
+        else if (got.chips === 0) issues.push('bulk add: the design strip has no words')
       }
 
       // Scroll to the bottom and check nothing readable is stranded under a
@@ -731,6 +811,13 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         // asked, and what replaced it is checked on the next screen anyway.
         if (name === null) continue
         if (!name || isDestructive(name)) continue
+        // A sheet's backdrop sits under its panel: a click lands on the panel.
+        // Tapping outside the panel is how it is used, and Escape (pressed
+        // after every click here) covers the same close.
+        const isBackdrop = await button
+          .evaluate((el) => el.classList.contains('bg-scrim') && el.getBoundingClientRect().width >= window.innerWidth * 0.9)
+          .catch(() => false)
+        if (isBackdrop) continue
         // A control that an earlier click navigated away from is not a
         // finding — it is gone because the app did what it was asked. Only
         // something still on the page and still unclickable is a problem.
@@ -773,6 +860,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
               ].join('|')
             })
           const askedBefore = asked.length
+          const dialogsBefore = dialogs
           const before = await signature()
           // A control already in its selected state is SUPPOSED to do nothing:
           // the tab you are on, the theme already applied, the role somebody
@@ -794,7 +882,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           // Give an in-flight request a moment to land before judging.
           if (asked.length === askedBefore) await page.waitForTimeout(250)
           const after = await signature()
-          if (asked.length === askedBefore && after === before && !alreadyOn && !INERT.some((re) => re.test(name.trim()))) {
+          if (asked.length === askedBefore && dialogs === dialogsBefore && after === before && !alreadyOn && !INERT.some((re) => re.test(name.trim()))) {
             issues.push(`clicking "${name}" did nothing: no request, no navigation, nothing changed on screen`)
           }
 

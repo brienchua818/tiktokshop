@@ -20,9 +20,12 @@ import {
   sameAs,
   tabOf,
   tokensOf,
+  wordForms,
+  isCounted,
   type PadState,
   type WordPadConfig,
 } from './logic'
+import { shortenStep } from './snap'
 import {
   editWordPad,
   ensureWordPad,
@@ -86,6 +89,99 @@ interface ToastState {
 
 const prevent = (e: { preventDefault: () => void }) => e.preventDefault()
 
+/**
+ * A short tick under the finger on a pad key (Android). iOS Safari has no
+ * vibrate at all, so there it is a no-op; a browser that throws is ignored.
+ */
+export function haptic(): void {
+  try {
+    const n = typeof navigator === 'undefined' ? null : (navigator as Navigator & { vibrate?: (p: number) => boolean })
+    if (n && typeof n.vibrate === 'function') n.vibrate(8)
+  } catch {
+    // Not allowed here: no tick.
+  }
+}
+
+/**
+ * Two taps on the same word key within this long are one tap that bounced:
+ * the word is added once. A word wanted twice is tapped again after a beat.
+ */
+export const DOUBLE_TAP_MS = 350
+
+/** How long a press must last to open the word menu, and how far it may drift. */
+export const LONG_PRESS_MS = 450
+const LONG_PRESS_SLOP = 10
+
+/**
+ * Long-press for many buttons with one timer: `bind(fire)` gives a button
+ * its pointer handlers; `fire` returns whether it opened something, and if it
+ * did, the click that follows the press is swallowed (`consumed`). Moving
+ * more than a few pixels — a scroll of the pad — cancels it.
+ */
+function useLongPress() {
+  const press = useRef<{ timer: number; x: number; y: number } | null>(null)
+  const fired = useRef(false)
+  const cancel = () => {
+    if (press.current) window.clearTimeout(press.current.timer)
+    press.current = null
+  }
+  useEffect(() => cancel, [])
+  const bind = (fire: (el: HTMLElement) => boolean) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      cancel()
+      fired.current = false
+      const el = e.currentTarget
+      press.current = {
+        x: e.clientX,
+        y: e.clientY,
+        timer: window.setTimeout(() => {
+          press.current = null
+          fired.current = fire(el)
+        }, LONG_PRESS_MS),
+      }
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const p = press.current
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP) cancel()
+    },
+    onPointerUp: cancel,
+    onPointerCancel: cancel,
+    onPointerLeave: cancel,
+    // The keyboard's way in: the context-menu key, or Shift+F10.
+    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault()
+        cancel()
+        fire(e.currentTarget)
+        fired.current = false
+      }
+    },
+    // Android opens its own menu on a long press; this one replaces it.
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  })
+  const consumed = () => {
+    const f = fired.current
+    fired.current = false
+    return f
+  }
+  /** The menu closed: a press that opened it but brought no click (Android) must not swallow the next one. */
+  const reset = () => {
+    fired.current = false
+  }
+  return { bind, consumed, reset }
+}
+
+/** The word menu: which word, where it was pressed, and what it would change. */
+interface WordMenuState {
+  word: string
+  forms: { label: string; value: string }[]
+  /** What opened it, for focus to go back to. */
+  from: HTMLElement
+  rect: { left: number; top: number; bottom: number; width: number }
+  /** A pad key adds the form; a token in the name is replaced by it. */
+  target: { kind: 'key' } | { kind: 'tok'; index: number }
+}
+
 /** The nearest ancestor that scrolls vertically, else null for the page. */
 function scrollParent(el: HTMLElement | null): HTMLElement | null {
   for (let n = el?.parentElement ?? null; n && n !== document.body; n = n.parentElement) {
@@ -102,6 +198,8 @@ export default function WordPadField({
   earlier,
   inputClassName,
   labelClassName,
+  label = 'Variant name',
+  checkDuplicate = true,
 }: {
   identifier: string
   value: string
@@ -110,6 +208,13 @@ export default function WordPadField({
   earlier: readonly EarlierName[]
   inputClassName: string
   labelClassName: string
+  /** The field's label (and its input's name). */
+  label?: string
+  /**
+   * Warn when the name equals an earlier one. Off for Bulk Add's shared name,
+   * which every photo's design and identifier already make unique.
+   */
+  checkDuplicate?: boolean
 }) {
   const { config, model } = useWordPad()
   const [mode, setMode] = useState<OpenWith>(readOpenWith)
@@ -133,6 +238,40 @@ export default function WordPadField({
   const bodyRef = useRef<HTMLDivElement>(null)
   const rowRef = useRef<HTMLDivElement>(null)
   const switching = useRef(false)
+  /** The token Same as highlighted (a hint, not the operator's pick): ⌫ still takes the last word. */
+  const hinted = useRef(-1)
+  const [menu, setMenu] = useState<WordMenuState | null>(null)
+  /** A short viewport (a phone on its side): the pad goes compact. */
+  const [short, setShort] = useState(false)
+  const longPress = useLongPress()
+
+  /** Open the word menu for a word, if it has another form to offer. */
+  function openMenu(word: string, el: HTMLElement, target: WordMenuState['target']): boolean {
+    const forms = wordForms(word, { number: isCounted(config, word) })
+    if (forms.length === 0) return false
+    const r = el.getBoundingClientRect()
+    haptic()
+    setMenu({ word, forms, from: el, rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width }, target })
+    return true
+  }
+
+  function closeMenu() {
+    longPress.reset()
+    setMenu(null)
+  }
+
+  function applyForm(m: WordMenuState, form: string) {
+    closeMenu()
+    if (m.target.kind === 'key') {
+      addWord(form)
+      return
+    }
+    const i = m.target.index
+    if (i < 0 || i >= pad.toks.length) return
+    const toks = pad.toks.slice()
+    toks[i] = form
+    update({ toks, sel: -1, building: false, spaced: false }, `Changed to ${form}`)
+  }
 
   useEffect(() => ensureWordPad(), [])
 
@@ -149,7 +288,7 @@ export default function WordPadField({
   const earlierNames = useMemo(() => earlier.map((e) => e.name), [earlier])
   const same = useMemo(() => sameAs(earlier, config), [earlier, config])
   const name = value.replace(/\s+/g, ' ').trim()
-  const dup = name
+  const dup = name && checkDuplicate
     ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === name.toLowerCase())
     : undefined
   const tooLong = name.length > 0 && `${identifier} ${name}`.length > VALUE_NAME_MAX
@@ -176,6 +315,7 @@ export default function WordPadField({
 
   // ---- the pad's own edits ----
   function update(next: PadState, announce?: string) {
+    if (next.sel !== hinted.current) hinted.current = -1
     setPad(next)
     const text = padText(next)
     if (text !== value) onChange(text)
@@ -198,8 +338,17 @@ export default function WordPadField({
     if (ti >= 0 && ti + 1 !== cat) go(ti + 1, true)
   }
 
+  /** The last word added and when: a second tap on it within a moment is a bounce. */
+  const lastAdd = useRef<{ w: string; at: number; n: number } | null>(null)
   function addWord(w: string) {
+    const now = Date.now()
+    const l = lastAdd.current
+    if (l && l.w === w && now - l.at < DOUBLE_TAP_MS && pad.toks.length === l.n) {
+      lastAdd.current = { ...l, at: now }
+      return
+    }
     const next = padWord(pad, w)
+    lastAdd.current = { w, at: now, n: next.toks.length }
     update(next, `Added ${w}`)
     setRecent(rememberWord(w))
     autoJump(next)
@@ -227,17 +376,22 @@ export default function WordPadField({
    * which picked "tea" inside "teaspoon" or a later repeat of the word.
    */
   function toKeyboard(selIndex?: number) {
-    const text = mode === 'pad' ? padText(pad) : value
     const toks = mode === 'pad' ? pad.toks : []
+    const sel = selIndex !== undefined && selIndex >= 0 && selIndex < toks.length ? selIndex : -1
+    let text = mode === 'pad' ? padText(pad) : value
+    // Typing goes on at the end: a space after the last word, so the next
+    // word typed is not glued to it ("Seat cushion" + "blue"). The form
+    // trims it on save.
+    if (sel < 0 && text.trim() && !/\s$/.test(text)) text += ' '
     flushSync(() => {
       setMode('keyboard')
       setPadOpen(false)
+      if (text !== value) onChange(text)
     })
     const el = inputRef.current
     if (el) {
       el.setAttribute('inputmode', 'text')
       el.focus()
-      const sel = selIndex !== undefined && selIndex >= 0 && selIndex < toks.length ? selIndex : -1
       const at = sel >= 0 ? toks.slice(0, sel).join(' ').length + (sel ? 1 : 0) : -1
       try {
         if (sel >= 0) el.setSelectionRange(at, at + toks[sel]!.length)
@@ -291,6 +445,7 @@ export default function WordPadField({
   function applySame() {
     if (!same) return
     if (mode === 'pad') {
+      hinted.current = same.diff
       update(
         {
           toks: same.words.slice(),
@@ -304,7 +459,7 @@ export default function WordPadField({
       const ti = tabOf(config, same.words[same.diff]!)
       if (ti >= 0) go(ti + 1)
       showToast({
-        message: `Copied ${same.identifier}. Tap a word to swap the highlighted one.`,
+        message: `Copied ${same.identifier}. Tap a word to swap the highlighted one; ⌫ deletes the last word.`,
       })
       return
     }
@@ -345,7 +500,15 @@ export default function WordPadField({
       // phone on its side in Safari has about 340 px, and a 360 px pad would
       // cover the field it is filling.
       const room = Math.max(200, vvH - 130)
-      const ph = Math.round(Math.min(room, Math.max(wide ? 300 : 360, Math.min(wide ? 340 : 400, vvH * 0.52))))
+      // A phone on its side (393 px tall, 343 under Safari's bars) cannot fit
+      // a 200 px pad under the header, the name and its row: the pad goes
+      // compact there and leaves about 150 px above it. Shorten is in its
+      // strip too, so the one fix a too-long name needs is always in reach.
+      const isShort = vvH < 500
+      setShort(isShort)
+      const ph = isShort
+        ? Math.round(Math.max(170, Math.min(vvH - 150, vvH * 0.6)))
+        : Math.round(Math.min(room, Math.max(wide ? 300 : 360, Math.min(wide ? 340 : 400, vvH * 0.52))))
       root.style.setProperty('--wp-pad-h', `${ph}px`)
       const d = vvTop + vvH - layoutH
       el.style.transform = Math.abs(d) > 1 ? `translate3d(0,${d}px,0)` : ''
@@ -358,7 +521,19 @@ export default function WordPadField({
       const vvTop = vv ? vv.offsetTop : 0
       const vvBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
       const limit = Math.min(el.getBoundingClientRect().top, vvBottom)
-      const r = area.getBoundingClientRect()
+      // When the whole area (name, row, warnings) cannot fit above the pad,
+      // the name and its row stay in view; on a phone on its side, the name
+      // alone (Shorten and Keys are in the pad there).
+      const whole = area.getBoundingClientRect()
+      const room = limit - (vvTop + 52)
+      const row = rowRef.current?.getBoundingClientRect()
+      const name = area.firstElementChild?.getBoundingClientRect()
+      const r =
+        whole.height + 8 <= room || !row || !name
+          ? whole
+          : row.bottom - whole.top + 8 <= room
+            ? { top: whole.top, bottom: row.bottom }
+            : { top: whole.top, bottom: name.bottom }
       let dy = 0
       if (r.bottom + 8 > limit) dy = r.bottom + 8 - limit
       else if (r.top < vvTop + 52) dy = r.top - vvTop - 52
@@ -470,11 +645,31 @@ export default function WordPadField({
   }
   useEffect(() => {
     if (!padOpen) return
+    let later: (() => void) | null = null
     const down = (e: Event) => {
       const t = e.target as Element | null
       if (!t || !t.closest) return
       if (t.closest('[data-wp-keep]')) {
         if (t.closest('[data-wp-press]')) e.preventDefault()
+        return
+      }
+      // A tap on a control (AI name, Voice, a field): the pad goes after its
+      // click, not before. Closing first moves the page under the finger (on
+      // a landscape iPad the form column shrinks back) and the click lands on
+      // whatever is there now, or on nothing.
+      if (t.closest('button, a, input, select, textarea, label, [role="button"]')) {
+        if (later) return
+        let timer = 0
+        const go = () => {
+          window.clearTimeout(timer)
+          document.removeEventListener('click', go)
+          later = null
+          closeRef.current()
+        }
+        later = go
+        document.addEventListener('click', go)
+        // A press that becomes a scroll brings no click.
+        timer = window.setTimeout(go, 700)
         return
       }
       closeRef.current()
@@ -488,16 +683,20 @@ export default function WordPadField({
     return () => {
       document.removeEventListener('pointerdown', down, true)
       document.removeEventListener('mousedown', mouse, true)
+      if (later) document.removeEventListener('click', later)
     }
   }, [padOpen])
 
   // ---- what the row under the field offers ----
   const comp = mode === 'keyboard' ? completions(value, { config, recent, n: chipsMax }) : null
-  const showSame = mode === 'keyboard' && !value.trim() && !!same
+  // With the pad put away (after List, say) the row offers it too: the pad's
+  // own strip is not on screen to.
+  const showSame = (mode === 'keyboard' || !padOpen) && !value.trim() && !!same
   const chips =
     mode === 'keyboard' ? (comp ?? predictFor(contextTokens(value, config), chipsMax - (showSame ? 1 : 0))) : []
 
   const tokenTap = (i: number) => {
+    hinted.current = -1
     if (!padOpen) setPadOpen(true)
     const sel = pad.sel === i ? -1 : i
     setPad({ ...pad, sel, building: false, spaced: false })
@@ -512,11 +711,25 @@ export default function WordPadField({
 
   const counted = `${identifier} ${name}`.trim().length
 
+  // Over TikTok's limit: one chip that shortens the house way — "w/" for
+  // "with", "&" for "and", cm, pcs — and, once those are used, offers the
+  // least telling word to drop.
+  const shorten = tooLong ? shortenStep(name, config) : null
+  function applyShorten() {
+    if (!shorten) return
+    const text = shorten.text
+    if (mode === 'pad') update(emptyPad(tokensOf(text, config)), shorten.kind === 'drop' ? `Dropped ${shorten.word}` : 'Shortened')
+    else {
+      onChange(text)
+      say(shorten.kind === 'drop' ? `Dropped ${shorten.word}` : 'Shortened', text)
+    }
+  }
+
   return (
     <>
       <div ref={areaRef} className="space-y-2" style={{ scrollMarginBottom: 'calc(var(--wp-pad-h, 360px) + 16px)' }}>
         <label className={labelClassName}>
-          Variant name
+          {label}
           <input
             ref={inputRef}
             value={value}
@@ -536,7 +749,7 @@ export default function WordPadField({
             autoCorrect="off"
             spellCheck={false}
             placeholder="Say it, or type it"
-            aria-label="Variant name"
+            aria-label={label}
             className={inputClassName}
           />
           {mode === 'pad' && (
@@ -565,8 +778,12 @@ export default function WordPadField({
                     type="button"
                     className="wp-tok"
                     aria-pressed={pad.sel === i}
-                    aria-label={`${t}, word ${i + 1} of ${pad.toks.length}. Tap to swap it.`}
-                    onClick={() => tokenTap(i)}
+                    aria-label={`${t}, word ${i + 1} of ${pad.toks.length}. Tap to swap it; hold, or Shift+F10, for plural and case.`}
+                    {...longPress.bind((el) => openMenu(t, el, { kind: 'tok', index: i }))}
+                    onClick={() => {
+                      if (longPress.consumed()) return
+                      tokenTap(i)
+                    }}
                   >
                     {t}
                   </button>
@@ -595,6 +812,17 @@ export default function WordPadField({
             <Icon name={mode === 'pad' ? 'keyboard' : 'grid'} size={18} />
             {mode === 'pad' ? 'Keyboard' : 'Word pad'}
           </button>
+          {/* On a phone on its side the pad covers this row: Shorten is in the pad's strip there. */}
+          {shorten && !(short && padOpen && mode === 'pad') && (
+            <button
+              type="button"
+              onClick={applyShorten}
+              aria-label={shorten.kind === 'drop' ? `Shorten: drop ${shorten.word}` : 'Shorten the name'}
+              className="shrink-0 min-w-11 min-h-11 px-3 rounded-[12px] border border-warn-line bg-warn-tint text-[15px] font-semibold text-warn truncate"
+            >
+              {shorten.kind === 'drop' ? `Drop “${shorten.word}”` : 'Shorten'}
+            </button>
+          )}
           {showSame && same && (
             <button
               type="button"
@@ -678,18 +906,42 @@ export default function WordPadField({
             onDigit={(d) => update(padDigit(pad, d), d)}
             onUnit={unit}
             onWord={addWord}
+            wordKeyProps={(w) => longPress.bind((el) => openMenu(w, el, { kind: 'key' }))}
+            pressed={longPress.consumed}
             onSpace={() => {
               update(padSpace(pad))
               say('Space')
             }}
-            onBack={() => update(padBack(pad), 'Deleted')}
+            onBack={() => {
+              // Same as's highlight is only a hint: ⌫ deletes the last word.
+              const from = pad.sel >= 0 && pad.sel === hinted.current ? { ...pad, sel: -1 } : pad
+              hinted.current = -1
+              update(padBack(from), 'Deleted')
+            }}
             onDone={() => {
               setPadOpen(false)
               setPad((p) => ({ ...p, sel: -1 }))
               learn(padText(pad))
             }}
             onKeys={() => toKeyboard(pad.sel >= 0 ? pad.sel : undefined)}
+            short={short}
+            shorten={
+              shorten
+                ? {
+                    label: shorten.kind === 'drop' ? `Drop “${shorten.word}”` : 'Shorten',
+                    aria: shorten.kind === 'drop' ? `Shorten: drop ${shorten.word}` : 'Shorten the name',
+                    count: `${counted}/${VALUE_NAME_MAX}`,
+                  }
+                : null
+            }
+            onShorten={applyShorten}
           />,
+          document.body,
+        )}
+
+      {menu &&
+        createPortal(
+          <WordMenu menu={menu} onPick={(form) => applyForm(menu, form)} onClose={closeMenu} />,
           document.body,
         )}
 
@@ -744,10 +996,15 @@ function Pad({
   onDigit,
   onUnit,
   onWord,
+  wordKeyProps,
+  pressed,
   onSpace,
   onBack,
   onDone,
   onKeys,
+  short = false,
+  shorten = null,
+  onShorten = () => {},
 }: {
   padRef: React.RefObject<HTMLElement | null>
   bodyRef: React.RefObject<HTMLDivElement | null>
@@ -764,10 +1021,19 @@ function Pad({
   onDigit: (d: string) => void
   onUnit: (u: string) => void
   onWord: (w: string) => void
+  /** Long-press handlers for a word key (the word menu). */
+  wordKeyProps: (w: string) => Record<string, unknown>
+  /** True once after a long press: its click is not a tap. */
+  pressed: () => boolean
   onSpace: () => void
   onBack: () => void
   onDone: () => void
   onKeys: () => void
+  /** A short viewport: compact rows. */
+  short?: boolean
+  /** The name is over the limit: the Shorten chip, first in the strip. */
+  shorten?: { label: string; aria: string; count: string } | null
+  onShorten?: () => void
 }) {
   // No 123 tab on a wide iPad: the numbers are always beside the words.
   const cat = wide && catIn === 0 ? 1 : Math.min(catIn, config.tabs.length)
@@ -813,7 +1079,16 @@ function Pad({
     return (
       <div className="wp-grid" style={{ ['--wp-cols' as string]: c }}>
         {t.w.map((w) => (
-          <button key={w} type="button" className="wp-key" onClick={() => onWord(w)}>
+          <button
+            key={w}
+            type="button"
+            className="wp-key"
+            {...wordKeyProps(w)}
+            onClick={() => {
+              if (pressed()) return
+              onWord(w)
+            }}
+          >
             {w}
           </button>
         ))}
@@ -830,9 +1105,18 @@ function Pad({
       data-wp-press=""
       role="group"
       aria-label="Word pad"
-      className={`wp-pad${wide ? ' wp-wide' : ''}`}
+      className={`wp-pad${wide ? ' wp-wide' : ''}${short ? ' wp-short' : ''}`}
+      // A tick under the finger for every key and chip (Android only).
+      onClickCapture={(e) => {
+        if ((e.target as Element).closest?.('.wp-key, .wp-chip')) haptic()
+      }}
     >
       <div className="wp-strip" aria-label="Suggestions">
+        {shorten && (
+          <button type="button" className="wp-chip wp-warn" aria-label={`${shorten.aria} (${shorten.count})`} onClick={onShorten}>
+            {shorten.label} <span className="wp-count">{shorten.count}</span>
+          </button>
+        )}
         {strip.same && (
           <button
             type="button"
@@ -906,6 +1190,100 @@ function Pad({
         </button>
       </div>
     </section>
+  )
+}
+
+/**
+ * The long-press menu: the word's other number and other case, above the
+ * key or word pressed. Part of the pad (data-wp-keep), so choosing does not
+ * put the pad away; a tap anywhere else, or Escape, closes it.
+ */
+function WordMenu({
+  menu,
+  onPick,
+  onClose,
+}: {
+  menu: WordMenuState
+  onPick: (form: string) => void
+  onClose: () => void
+}) {
+  const forms = menu.forms
+  const ref = useRef<HTMLDivElement>(null)
+  const latest = useRef(onClose)
+  latest.current = onClose
+  // Focus goes into the menu (unless a text box has it: moving it would put
+  // the phone's keyboard away), and back to what opened it on close.
+  useEffect(() => {
+    const from = menu.from
+    if (!(document.activeElement instanceof HTMLInputElement)) {
+      ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true })
+    }
+    return () => {
+      const a = document.activeElement
+      if (from.isConnected && (!a || a === document.body)) from.focus({ preventScroll: true })
+    }
+  }, [menu.from])
+  useEffect(() => {
+    const down = (e: Event) => {
+      const t = e.target as Node | null
+      if (ref.current && t && !ref.current.contains(t)) latest.current()
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        latest.current()
+        return
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
+      const items = [...(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+      if (items.length === 0) return
+      e.preventDefault()
+      const at = items.indexOf(document.activeElement as HTMLElement)
+      const to =
+        e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+      items[to]!.focus()
+    }
+    document.addEventListener('pointerdown', down, true)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('pointerdown', down, true)
+      document.removeEventListener('keydown', key)
+    }
+  }, [])
+  const vw = typeof window === 'undefined' ? 390 : window.innerWidth
+  const width = 220
+  const left = Math.max(8, Math.min(vw - width - 8, menu.rect.left + menu.rect.width / 2 - width / 2))
+  const above = menu.rect.top > 140
+  return (
+    <div
+      ref={ref}
+      data-wp-keep=""
+      data-wp-press=""
+      role="menu"
+      aria-label={`Change ${menu.word}`}
+      className="fixed z-[55] flex flex-col gap-1 rounded-[14px] bg-surface border border-line p-1.5 shadow-lg"
+      style={{
+        left,
+        width,
+        ...(above
+          ? { bottom: (typeof window === 'undefined' ? 800 : window.innerHeight) - menu.rect.top + 8 }
+          : { top: menu.rect.bottom + 8 }),
+      }}
+    >
+      {forms.map((f) => (
+        <button
+          key={f.label}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          onClick={() => onPick(f.value)}
+          className="min-h-11 px-3 rounded-[10px] text-left text-[15px] text-fg bg-sunken flex items-center justify-between gap-2"
+        >
+          <span className="text-xs text-muted">{f.label}</span>
+          <span className="truncate">{f.value}</span>
+        </button>
+      ))}
+    </div>
   )
 }
 

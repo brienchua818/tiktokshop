@@ -1,0 +1,1225 @@
+/**
+ * Spoken (or AI-written) words, snapped to the team's own words and format.
+ *
+ * Deterministic and pure: no React, no storage, no network. Voice and AI name
+ * both run their answer through `snapSpoken` in Studio before it lands in the
+ * name field, so "forty by forty sit kushan velvet blue" becomes
+ * "(40x40cm) Seat cushion velvet blue" — the way the team writes it, with the
+ * team's own spellings from the shared word list.
+ *
+ * The steps, in order:
+ *
+ *   1. Tidy: punctuation and brackets off, "40x40cm" split into its parts,
+ *      a spoken identifier at the start or the end ("A seven …") removed —
+ *      but not "a seven piece knife set", where it is a count.
+ *   2. Number words to digits: "forty five", "two hundred and twenty",
+ *      "seventeen point five", and the colloquial "two seventy" (270) — but
+ *      only as a side of a size whose other side is a hundred or more too,
+ *      never after "set of"/"pack of" and never before a unit.
+ *   3. Sizes: NUM by|x|into|cross|multiply NUM [unit] is one size, written
+ *      "40x40cm" (the team's own form from the word list's sizes when one
+ *      matches, orientation kept); a number with a unit is glued: "35L",
+ *      "6pcs", "180cm".
+ *   4. Fillers: hesitations ("um", "lah") anywhere; the spoken framing
+ *      ("so the next one is") only before the first word kept; "size" and
+ *      "colour" only just before a size or a colour ("Queen size" stays).
+ *   5. Words: each span snapped to the longest word-list phrase it matches —
+ *      exactly, as a plural, or fuzzily (edit distance, or the same
+ *      accent-tolerant consonant skeleton with the spelling close too:
+ *      kilt/quilt, turkois/turquoise, velwet/velvet; sit kushan/seat cushion
+ *      inside a phrase). Conservative on purpose: short words never match
+ *      fuzzily, the first sound must agree, and a common word that is not on
+ *      the pad ("chrome", "style", "letter") is never bent into one that is.
+ *      An unmatched word is kept as heard.
+ *   6. Team casing (a capital on the first word, and on the first word after
+ *      a leading bracketed size or unit count; acronyms kept), a size that
+ *      opens the name bracketed: "(40x40cm)".
+ *   7. Never longer than 50 with the identifier: "with" -> "w/", "and" ->
+ *      "&", then the least informative words go (an article, then a tail
+ *      clause with no pad word, then a style word, a word off the pad, a
+ *      second colour, a material; never the item, an offer or part of a pad
+ *      phrase), then it is clipped at a word boundary; a joining word is
+ *      never left at the end.
+ *
+ * Voice also goes through voicePrep first: Singlish particles and framing,
+ * "one" as the sentence-ender, "can or not", money, and the accent forms of
+ * numbers and letters ("tree piece", "tirty five", "ex el").
+ *
+ * An AI answer takes a light pass of the same (`light`): see snapSpoken.
+ */
+
+import { VALUE_NAME_MAX } from '../lib/tiktok-rules'
+import type { VariantStyle } from '../lib/api'
+import { stripIdentifier } from './identifier'
+import {
+  allWords,
+  isNum,
+  pluralOf,
+  singularWord,
+  pluralWord,
+  tabOf,
+  type WordPadConfig,
+} from './logic'
+
+export interface SnapResult {
+  /** The name, in the team's format, within the length budget. */
+  name: string
+  /** Words bent onto the word list, for "Snapped: kushan → cushion". */
+  snapped: { from: string; to: string }[]
+  /** Words kept as heard: not on the word list. */
+  unknown: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Numbers
+// ---------------------------------------------------------------------------
+
+const ONES: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+  ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
+  seventeen: 17, eighteen: 18, nineteen: 19,
+  // th/t merged and dropped r, as Singapore speech-to-text writes them.
+  tirteen: 13,
+}
+const TENS: Record<string, number> = {
+  twenty: 20, thirty: 30, forty: 40, fourty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+  // th/t merged and dropped r: "tirty", "foty", "fotty" (and "fo-ty", joined by tidy).
+  tirty: 30, foty: 40, fotty: 40,
+}
+/** A number word, for joining "fo-ty" and for "tree" read as three. */
+const isNumberWord = (w: string | undefined): boolean =>
+  w !== undefined && (DIGIT.test(w) || w in ONES || w in TENS)
+const DIGIT = /^\d+(?:\.\d+)?$/
+
+/** Between two numbers, these make a size. "buy"/"bye" are how "by" is often heard. */
+const BY = new Set(['by', 'x', 'into', 'cross', 'multiply', 'multiplied', 'times', 'buy', 'bye'])
+
+/** Spoken units, as the pad writes them. Only read straight after a number. */
+const UNITS: Record<string, string> = {
+  cm: 'cm', cms: 'cm', centimetre: 'cm', centimetres: 'cm', centimeter: 'cm', centimeters: 'cm',
+  centi: 'cm', senti: 'cm', sentimeter: 'cm', sentimeters: 'cm', sentimetre: 'cm', sentimetres: 'cm',
+  santimeter: 'cm',
+  mm: 'mm', millimetre: 'mm', millimetres: 'mm', millimeter: 'mm', millimeters: 'mm',
+  inch: 'inch', inches: 'inch', inchs: 'inch',
+  l: 'L', el: 'L', ltr: 'L', ltrs: 'L', litre: 'L', litres: 'L', liter: 'L', liters: 'L', leter: 'L',
+  ml: 'ml', millilitre: 'ml', milliliter: 'ml', millilitres: 'ml', milliliters: 'ml',
+  m: 'mtr', mtr: 'mtr', mtrs: 'mtr', metre: 'mtr', metres: 'mtr', meter: 'mtr', meters: 'mtr',
+  pcs: 'pcs', pc: 'pcs', piece: 'pcs', pieces: 'pcs', pis: 'pcs', peace: 'pcs', peaces: 'pcs',
+  kg: 'kg', kgs: 'kg', kilo: 'kg', kilos: 'kg', kilogram: 'kg', kilograms: 'kg',
+}
+/** Units a size may carry; anything else on a size is read as cm. */
+const DIM_UNITS = new Set(['cm', 'mm', 'inch', 'mtr'])
+
+type Item =
+  | { k: 'w'; t: string; orig: string }
+  | { k: 'num'; v: string; single?: boolean; words?: boolean; lone?: boolean }
+  | { k: 'unit'; u: string; orig: string }
+  | { k: 'by'; orig: string }
+  | { k: 'dim'; text: string }
+  | { k: 'nu'; text: string }
+
+/**
+ * One number spoken as words (or digits) starting at `i`. Standard English
+ * grammar only: "two seventy" stops after "two", and the caller decides
+ * whether the pair is 270 (inside a size) or two numbers.
+ */
+function readNumber(toks: string[], i: number, light = false): { value: number; end: number; single: boolean; words: boolean } | null {
+  let total = 0
+  let cur = 0
+  let got = false
+  let words = false
+  let last: '' | 'digit' | 'one' | 'teen' | 'tens' | 'hundred' | 'thousand' = ''
+  let j = i
+  let count = 0
+  // An AI answer writes its numbers: "Two tone vase" stays as written.
+  if (light) {
+    const w = toks[i]
+    return w !== undefined && DIGIT.test(w) ? { value: Number(w), end: i + 1, single: false, words: false } : null
+  }
+  while (j < toks.length) {
+    const w = toks[j]!
+    if (DIGIT.test(w)) {
+      if (got) break
+      cur = Number(w)
+      got = true
+      last = 'digit'
+      j++
+      count++
+      continue
+    }
+    if (w in ONES) {
+      const v = ONES[w]!
+      if (got && !(last === 'tens' && v < 10) && last !== 'hundred' && last !== 'thousand') break
+      cur += v
+      got = true
+      words = true
+      last = v < 10 ? 'one' : 'teen'
+      j++
+      count++
+      continue
+    }
+    if (w in TENS) {
+      if (got && last !== 'hundred' && last !== 'thousand') break
+      cur += TENS[w]!
+      got = true
+      words = true
+      last = 'tens'
+      j++
+      count++
+      continue
+    }
+    if (w === 'hundred' && got && cur > 0 && cur < 100 && (last === 'one' || last === 'teen' || last === 'digit')) {
+      cur *= 100
+      last = 'hundred'
+      j++
+      count++
+      continue
+    }
+    if (w === 'thousand' && got && cur > 0 && last !== 'thousand') {
+      total += cur * 1000
+      cur = 0
+      last = 'thousand'
+      j++
+      count++
+      continue
+    }
+    if (w === 'and' && (last === 'hundred' || last === 'thousand')) {
+      const n = toks[j + 1]
+      if (n !== undefined && (n in ONES || n in TENS)) {
+        j++
+        continue
+      }
+      break
+    }
+    if (w === 'point' && got && last !== 'hundred') {
+      let k = j + 1
+      let frac = ''
+      while (k < toks.length) {
+        const d = toks[k]!
+        if (d in ONES && ONES[d]! < 10) frac += String(ONES[d])
+        else if (/^\d+$/.test(d) && !frac) frac += d
+        else break
+        k++
+      }
+      if (!frac) break
+      const whole = total + cur
+      return { value: Number(`${whole}.${frac}`), end: k, single: false, words }
+    }
+    if (w === 'dozen') {
+      cur = (got ? cur : 1) * 12
+      got = true
+      words = true
+      last = 'teen'
+      j++
+      count++
+      continue
+    }
+    break
+  }
+  if (!got) return null
+  return { value: total + cur, end: j, single: count === 1 && last === 'one', words }
+}
+
+const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3))))
+
+// ---------------------------------------------------------------------------
+// Fuzzy matching
+// ---------------------------------------------------------------------------
+
+/** Lower case, accents off: "Café" -> "cafe". */
+function fold(s: string): string {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+}
+
+function lev(a: string, b: string): number {
+  if (a === b) return 0
+  const m = a.length
+  const n = b.length
+  let prev = Array.from({ length: n + 1 }, (_, j) => j)
+  for (let i = 1; i <= m; i++) {
+    const cur = [i]
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    prev = cur
+  }
+  return prev[n]!
+}
+
+/**
+ * The consonants that survive an accent: ph/f/p, c/k/q, s/z/sh, v/w/b, th/t
+ * fold together, vowels after the first letter go, doubles collapse.
+ * "kushan" and "cushion" are both "ksn"; "sit" and "seat" both "st".
+ */
+function skeleton(w: string): string {
+  let s = fold(w).replace(/[^a-z]/g, '')
+  s = s
+    .replace(/ph/g, 'f')
+    .replace(/qu/g, 'k')
+    .replace(/ck/g, 'k')
+    .replace(/sh/g, 's')
+    .replace(/th/g, 't')
+    .replace(/x/g, 'ks')
+  s = s.replace(/[cq]/g, 'k').replace(/z/g, 's').replace(/[vw]/g, 'b').replace(/p/g, 'f')
+  if (!s) return ''
+  const head = /[aeiouy]/.test(s[0]!) ? 'a' : s[0]!
+  const rest = s.slice(1).replace(/[aeiouyh]/g, '')
+  return (head + rest).replace(/(.)\1+/g, '$1')
+}
+
+/**
+ * A word with its vowel spellings folded to one sound each (oo/ou, ee/ea,
+ * ai/ay): two spellings of one sound match ("poof"/"pouf"); a different
+ * vowel does not ("punk" is not "pink", "mine" not "mini").
+ */
+function vowelSound(w: string): string {
+  return w
+    .replace(/o[ou]/g, 'U')
+    .replace(/e[ea]/g, 'I')
+    .replace(/a[iy]/g, 'E')
+}
+
+/** The first sound, accent-tolerant: c/k/q, s/z, v/w/b, f/p, and any vowel. */
+function firstSound(w: string): string {
+  return skeleton(w)[0] ?? ''
+}
+
+/**
+ * Common words that are NOT on the pad and must never be bent into one that
+ * is: "steel" is not "Stool", "grain" not "green", "ball" not "Bowl".
+ */
+const PROTECTED = new Set([
+  'steel', 'grain', 'ball', 'slate', 'glue', 'wide', 'tablet', 'sheet', 'seat', 'set', 'sit', 'pillow', 'cover',
+  'plain', 'plant', 'paint', 'print', 'pan', 'fan', 'tea', 'cup', 'mug', 'vase', 'candle', 'frame', 'mirror',
+  'clock', 'towel', 'napkin', 'spoon', 'fork', 'bottle', 'bin', 'tin', 'tile', 'sofa', 'bed', 'desk', 'hook',
+  'holder', 'stand', 'light', 'bulb', 'gold', 'cold', 'bold', 'old', 'new', 'blow', 'flow', 'brown', 'crown',
+  'tree', 'three', 'free', 'great', 'grate', 'plate', 'place', 'black', 'block', 'back', 'pack', 'rack', 'track',
+  'white', 'wait', 'weight', 'red', 'read', 'reed', 'mat', 'matt', 'matte', 'jug', 'bag', 'box', 'boxes', 'shelf',
+  // Finishes and materials the pad may not have, each a consonant skeleton
+  // away from one it does ("glaze" is not "glass", "satin" not "stone").
+  'glaze', 'glazed', 'gloss', 'glossy', 'satin', 'silk', 'linen', 'wool', 'resin', 'iron', 'metal', 'cane',
+  'wicker', 'bamboo', 'acrylic', 'porcelain', 'stoneware', 'crystal', 'terracotta', 'class', 'close', 'cloth',
+  'base', 'bass', 'case', 'basin', 'bucket', 'pail', 'planter', 'tumbler', 'saucer', 'platter', 'dinner',
+  'grass', 'seagrass', 'cork', 'felt', 'foam', 'lid', 'tub',
+  // Everyday words a skeleton away from a pad word: "chrome" is not "cream",
+  // "style" not "stool", "letter" not "leather", "caster" not "coaster".
+  'chrome', 'style', 'styled', 'colour', 'color', 'colours', 'colors', 'cooler', 'collar', 'letter', 'litter',
+  'animal', 'caster', 'castor', 'rounded', 'limp', 'lump', 'lamb', 'clean', 'clay', 'claire', 'storey', 'story',
+  'store', 'stall', 'still', 'steal', 'stole', 'steel', 'boil', 'bell', 'bill', 'belt', 'ball', 'bowling', 'plait',
+  'plated', 'plating', 'potted', 'patio', 'pet', 'pit', 'put', 'jar', 'mate', 'meat', 'mitt', 'rag', 'rug', 'rock',
+  'rattle', 'brush', 'brass', 'grace', 'grey', 'gray', 'green', 'greens', 'cotton', 'button', 'bottom', 'carton',
+  'cartoon', 'canton', 'kitten', 'mitten', 'beach', 'bench', 'beech', 'birch', 'peach', 'patch', 'pouch', 'puff',
+  'pump', 'pomp', 'tasty', 'tassel', 'stable', 'stackable', 'suitable', 'single', 'jungle', 'jingle', 'angle',
+  'angel', 'ankle', 'oval', 'evil', 'navel', 'novel', 'naval', 'medal', 'model', 'middle', 'mini', 'many', 'money',
+  'mono', 'menu', 'rectangular', 'square', 'squared', 'squire', 'sphere', 'spare', 'super', 'paper', 'pepper',
+  'proper', 'copper', 'cover', 'clover', 'glover', 'glove', 'gloves', 'globe', 'punk', 'pond', 'poke',
+  // (Pad words are here too: a word said exactly is never bent onto another.)
+])
+
+type Quality = 0 | 1 | 2 | 3 // 3 exact, 2 plural, 1 fuzzy, 0 none
+
+/** How a heard word matches a list word, and whether the heard one was plural. */
+function wordMatch(h: string, t: string, inPhrase: boolean): { q: Quality; plural: boolean } {
+  if (h === t) return { q: 3, plural: false }
+  if (/^[a-z]+$/.test(h) && /^[a-z]+$/.test(t) && (singularWord(h) === t || pluralWord(t) === h)) return { q: 2, plural: true }
+  if (!/^[a-z]+$/.test(h) || !/^[a-z]/.test(t)) return { q: 0, plural: false }
+  if (!inPhrase && PROTECTED.has(h)) return { q: 0, plural: false }
+  if (firstSound(h) !== firstSound(t)) return { q: 0, plural: false }
+  const fh = fold(h)
+  const ft = fold(t)
+  const d = lev(fh, ft)
+  if (ft.length >= 5 && d <= (ft.length >= 8 ? 2 : 1)) return { q: 1, plural: false }
+  // The same word spelt another way for the same sound: "poof"/"pouf".
+  if (fh.length >= 4 && vowelSound(fh) === vowelSound(ft)) return { q: 1, plural: false }
+  // A non-rhotic ending: "coasta" is "coaster", "organisa" "organizer".
+  if (ft.length >= 6 && /[aeo]r$/.test(ft) && /[^aeiou]a$/.test(fh) && lev(fh.slice(0, -1) + 'er', ft) <= 1) {
+    return { q: 1, plural: false }
+  }
+  const sh = skeleton(h)
+  const st = skeleton(t)
+  // Inside a phrase the other words vouch for a dropped "r" or final t/d:
+  // "chopping bod" is "chopping board", "cass iron" is "cast iron".
+  if (inPhrase && sh !== st && fh.length >= 3 && d <= 2) {
+    const loose = [skeleton(ft.replace(/([aeiou])r(?![aeiou])/g, '$1')), skeleton(ft.replace(/[td]$/, ''))]
+    if (loose.some((x) => x.length >= 2 && x === sh)) return { q: 1, plural: false }
+  }
+  if (sh !== st || Math.abs(fh.length - ft.length) > 3) return { q: 0, plural: false }
+  // The same skeleton is a clue, not proof: "chrome" and "cream" share one.
+  // On its own a word needs the spelling close too (one edit), or a long
+  // skeleton (four sounds: "turkois"/"turquoise") with at most three edits.
+  // Inside a phrase the other words vouch for it: "sit kushan" is "seat
+  // cushion" at three edits.
+  const ok = inPhrase
+    ? (st.length >= 2 && d <= 2) || (st.length >= 3 && d <= 3)
+    : (st.length >= 3 && d <= 1) || (st.length >= 4 && d <= 3)
+  return ok ? { q: 1, plural: false } : { q: 0, plural: false }
+}
+
+interface Vocab {
+  /** As the list has it. */
+  text: string
+  parts: string[]
+}
+
+function vocabOf(config: WordPadConfig): Vocab[] {
+  const seen = new Set<string>()
+  const out: Vocab[] = []
+  for (const w of [...allWords(config), 'Set of', 'Bundle of']) {
+    const k = w.toLowerCase().replace(/\s+/g, ' ').trim()
+    if (!k || seen.has(k)) continue
+    seen.add(k)
+    out.push({ text: w.trim(), parts: k.split(' ') })
+  }
+  return out
+}
+
+/** The best list phrase starting at word `i`, longest first, exact before fuzzy. */
+function bestPhrase(
+  words: string[],
+  i: number,
+  vocab: Vocab[],
+  exactOnly = false,
+): { v: Vocab; n: number; q: Quality; plural: boolean } | null {
+  let best: { v: Vocab; n: number; q: Quality; plural: boolean; d: number } | null = null
+  for (const v of vocab) {
+    const n = v.parts.length
+    if (i + n > words.length) continue
+    let q: Quality = 3
+    let plural = false
+    let d = 0
+    for (let k = 0; k < n; k++) {
+      const m = wordMatch(words[i + k]!, v.parts[k]!, n > 1)
+      if (m.q === 0 || (exactOnly && m.q === 1)) {
+        q = 0
+        break
+      }
+      if (m.plural) plural = true
+      d += lev(words[i + k]!, v.parts[k]!)
+      q = Math.min(q, m.q) as Quality
+    }
+    if (q === 0) continue
+    // A phrase snapped fuzzily needs enough of itself to be sure: "sit
+    // kushan" is "seat cushion"; "w/" alone is not a reason to bend a word.
+    if (n > 1 && q === 1 && v.parts.join('').length < 7) continue
+    if (n > 1 && q === 1 && v.parts.filter((p, k) => p === words[i + k]).length === 0 && n > 2) continue
+    if (
+      !best ||
+      n > best.n ||
+      (n === best.n && q > best.q) ||
+      (n === best.n && q === best.q && d < best.d)
+    ) {
+      best = { v, n, q, plural, d }
+    }
+  }
+  return best
+}
+
+// ---------------------------------------------------------------------------
+// The snapper
+// ---------------------------------------------------------------------------
+
+/** Hesitations and tags: dropped wherever they are said. */
+const HESITATIONS = new Set([
+  'uh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'eh', 'hmm', 'okay', 'ok', 'lah', 'leh', 'la', 'po', 'ji', 'haan',
+  // Singlish particles and exclamations: never a word of a name.
+  'lor', 'meh', 'hor', 'sia', 'wah', 'walao', 'aiyah', 'aiya', 'aiyo', 'aiyoh', 'alamak', 'liddat', 'abit',
+])
+/**
+ * Said at the very end and dropped there only (repeatedly, so "brand new one
+ * lor" loses both): "mah" may start a word pair elsewhere ("mah jong").
+ */
+const TRAIL_PARTICLES = new Set(['mah'])
+/** Words before a trailing "one" that make it part of the name: "All in one", "Size one", "41". */
+const ONE_KEEPS = new Set(['in', 'of', 'no', 'number', 'size', 'type', 'grade', 'part', 'model', 'version', 'and', 'or', 'any', 'every'])
+/**
+ * The spoken framing before the item ("so the next item is …"): dropped only
+ * before the first word that stays. Later in the name they are words: "All
+ * in one storage rack", "Grade A teak".
+ */
+const LEAD_FILLERS = new Set([
+  'so', 'like', 'the', 'a', 'an', 'is', 'this', 'that', 'it', 'its', 'next', 'item', 'please', 'product', 'also',
+  'then', 'called', 'here', 'we', 'have', 'got', 'now',
+  // Singlish framing: "den next one is", "dis one", "dat one", "same same but".
+  'den', 'dis', 'dat', 'same', 'but',
+])
+/** After these, "one" is the framing ("next one is"), not a count. */
+const ONE_AFTER = new Set(['next', 'this', 'that', 'another', 'which', 'the', 'dis', 'dat'])
+/** Words a lone "one" counts: "one seater sofa" is "1 seater", as "three seater" is "3 seater". */
+const COUNTED = new Set(['seater', 'seaters', 'tier', 'tiers', 'door', 'doors', 'drawer', 'drawers', 'layer', 'layers', 'burner', 'burners'])
+/** Money said with the name: "twenty five dollars" is the price, not part of the name. */
+const MONEY = new Set(['dollar', 'dollars', 'bucks', 'sgd', 'cents', 'cent'])
+/** "Queen size", "king size": the size word belongs to the name. */
+const SIZE_NAMES = new Set(['king', 'queen', 'single', 'double', 'twin', 'super', 'full', 'half', 'travel', 'plus', 'free', 'one'])
+
+const isAcronym = (s: string) => s.length >= 2 && /[A-Z]/.test(s) && s === s.toUpperCase() && /^[A-Z0-9&/-]+$/.test(s)
+
+/** The pad's word, in the team's casing: lower case, but an acronym as it is. */
+function teamCase(w: string): string {
+  return isAcronym(w) ? w : w.toLowerCase()
+}
+
+/**
+ * Strip a spoken identifier ("A seven", "AA twenty five", "B12") off the
+ * front or the end. Not when what follows makes it a count ("a seven piece
+ * knife set") or a size, and not when nothing else was said.
+ */
+function dropIdentifier(toks: string[], identifier: string | undefined): { start: number; end: number } {
+  const all = { start: 0, end: toks.length }
+  if (!identifier) return all
+  const m = /^([A-Za-z]{1,4})(\d{1,4})[A-Za-z]?$/.exec(identifier.trim())
+  if (!m) return all
+  const prefix = m[1]!.toLowerCase()
+  const seq = Number(m[2])
+  const at = (i: number): number => {
+    let k = i
+    if (toks[k] === prefix) k += 1
+    else if (prefix.length > 1 && toks.slice(k, k + prefix.length).join('') === prefix) k += prefix.length
+    else return -1
+    // "A3" heard as "a tree": only with a number straight after ("a tree
+    // forty by forty"), never "a tree pattern cushion".
+    if (seq === 3 && toks[k] === 'tree') return isNumberWord(toks[k + 1]) ? k + 1 : -1
+    const num = readNumber(toks, k, false)
+    return num && num.value === seq ? num.end : -1
+  }
+  const e = at(0)
+  if (e > 0 && e < toks.length) {
+    const nxt = toks[e]!
+    if (!Object.prototype.hasOwnProperty.call(UNITS, nxt) && !BY.has(nxt)) return { start: e, end: toks.length }
+  }
+  for (let i = Math.max(1, toks.length - 6); i < toks.length; i++) {
+    if (at(i) === toks.length) return { start: 0, end: i }
+  }
+  return all
+}
+
+/**
+ * Voice only, before numbers are read: what Singapore speech puts around a
+ * name that is not part of it, and the accent forms of numbers and letters.
+ * Each rule is narrow on purpose: a real word is never dropped or bent.
+ *
+ *   - "wif" is "with"; "ex el" is "XL" ("double ex el" "XXL").
+ *   - "tree" is three only as a count: before a unit or a size word and
+ *     number ("tree piece", "tree by tree"), or after "set of"/"pack of".
+ *   - "one set" before a count is framing: "one set six piece" is "6pcs",
+ *     "one set of four" is "Set of 4".
+ *   - "can do" and "a bit" (a hedge before a word) go anywhere; a word said
+ *     twice in a row ("large large") is said once.
+ *   - At the end, repeatedly: particles ("mah"), "can or not", "like that",
+ *     a "can" after a colour or style word, "colour" after a colour, money
+ *     ("twenty five dollars"), and "one" as the sentence-ender ("the blue
+ *     one") — but not "all in one", "size one" or a number ("forty one").
+ */
+function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { toks: string[]; orig: string[] } {
+  const t: string[] = []
+  const o: string[] = []
+  const push = (a: string, b: string) => {
+    t.push(a)
+    o.push(b)
+  }
+  const tabWords = (re: RegExp) =>
+    new Set(config.tabs.filter((x) => re.test(x.n)).flatMap((x) => x.w.map((w) => w.toLowerCase())))
+  const colours = tabWords(/^colou?r/i)
+  const styles = tabWords(/^(style|offer)/i)
+  const countWord = (w: string | undefined) => w === 'set' || w === 'pack' || w === 'bundle' || w === 'lot' || w === 'box'
+  for (let i = 0; i < toks.length; i++) {
+    const w = toks[i]!
+    const n1 = toks[i + 1]
+    if (w === 'wif') {
+      push('with', 'with')
+      continue
+    }
+    if ((w === 'ex' || w === 'double') && n1 === 'ex' && toks[i + 2] === 'el') {
+      push('xxl', 'XXL')
+      i += 2
+      continue
+    }
+    if (w === 'ex' && n1 === 'el' && !isNumberWord(toks[i - 1])) {
+      push('xl', 'XL')
+      i += 1
+      continue
+    }
+    if (w === 'tree') {
+      const unitNext = n1 !== undefined && Object.prototype.hasOwnProperty.call(UNITS, n1) && n1 !== 'l' && n1 !== 'm'
+      const sizeNext = n1 !== undefined && BY.has(n1) && isNumberWord(toks[i + 2])
+      const counted = toks[i - 1] === 'of' && countWord(toks[i - 2])
+      if (unitNext || sizeNext || counted) {
+        push('three', 'three')
+        continue
+      }
+    }
+    if (w === 'one' && n1 === 'set' && !isNumberWord(toks[i - 1])) {
+      const n2 = toks[i + 2]
+      if (n2 === 'of') continue
+      if (isNumberWord(n2)) {
+        i += 1
+        continue
+      }
+    }
+    if (w === 'can' && n1 === 'do') {
+      i += 1
+      continue
+    }
+    if (w === 'a' && n1 === 'bit' && toks[i + 2] !== undefined && i > 0) {
+      i += 1
+      continue
+    }
+    if (t.length > 0 && w === t[t.length - 1] && /^[a-z]{3,}$/.test(w) && !isNumberWord(w)) continue
+    push(w, orig[i] ?? w)
+  }
+  // The end of what was said.
+  for (let guard = 0; guard < 12 && t.length > 1; guard++) {
+    const n = t.length
+    const last = t[n - 1]!
+    const prev = t[n - 2]!
+    let cut = 0
+    if (TRAIL_PARTICLES.has(last) || HESITATIONS.has(last)) cut = 1
+    else if (n > 3 && last === 'not' && prev === 'or' && t[n - 3] === 'can') cut = 3
+    else if (n > 2 && last === 'that' && prev === 'like') cut = 2
+    else if (last === 'can' && (colours.has(prev) || styles.has(prev))) cut = 1
+    else if ((last === 'colour' || last === 'color') && colours.has(prev)) cut = 1
+    else if (last === 'one' && !isNumberWord(prev) && !ONE_KEEPS.has(prev) && !ONE_AFTER.has(prev) && !LEAD_FILLERS.has(prev)) cut = 1
+    if (!cut) break
+    t.splice(n - cut, cut)
+    o.splice(n - cut, cut)
+  }
+  // Money, anywhere: a number then "dollars" (the number and the word go).
+  for (let i = t.length - 1; i > 0; i--) {
+    if (!MONEY.has(t[i]!)) continue
+    let k = i
+    while (k > 0 && (isNumberWord(t[k - 1]) || t[k - 1] === 'and' || t[k - 1] === 'point')) k--
+    if (k < i) {
+      t.splice(k, i - k + 1)
+      o.splice(k, i - k + 1)
+      i = k
+    }
+  }
+  return { toks: t, orig: o }
+}
+
+/**
+ * Tidy the raw text into lower-case tokens, keeping what each was. Light
+ * (an AI answer) keeps hyphens, slashes and apostrophes as written:
+ * "Anti-slip", "Black/White", "Men's".
+ */
+function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
+  let s = String(raw ?? '')
+    .normalize('NFKC')
+    // Emoji never belong in a name (TikTok refuses them): dropped.
+    .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
+    .replace(/[×✕✖]/g, ' x ')
+    .replace(/[“”"‘`]/g, ' ')
+  s = light ? s.replace(/’/g, "'") : s.replace(/[’']/g, '')
+  s = s
+    .replace(/[,;:!?()[\]{}|]/g, ' ')
+    .replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
+    .replace(/(\d)\s*[x*]\s*(?=\d)/gi, '$1 x ')
+    .replace(/(\d)([a-z])/gi, '$1 $2')
+    .replace(/([a-z])(\d)/gi, '$1 $2')
+    .replace(/(^|\s)-+(?=\s|$)/g, ' ')
+  // "fo-ty" is one number word said in two beats: joined, not split.
+  if (!light) {
+    s = s
+      .replace(/\b([a-z]+)-([a-z]+)\b/gi, (m, a: string, b: string) => (isNumberWord((a + b).toLowerCase()) ? a + b : m))
+      .replace(/([a-z])-([a-z])/gi, '$1 $2')
+  }
+  const orig = s.split(/\s+/).filter(Boolean)
+  // "w / free gift" and "w/" stay whole; any other slash splits (voice only).
+  const out: string[] = []
+  const keep: string[] = []
+  for (const o of orig) {
+    if (light || /^w\/$/i.test(o) || !o.includes('/')) {
+      out.push(o.toLowerCase())
+      keep.push(o)
+    } else {
+      for (const p of o.split('/').filter(Boolean)) {
+        out.push(p.toLowerCase())
+        keep.push(p)
+      }
+    }
+  }
+  return { toks: out, orig: keep }
+}
+
+/** Units a speech model mishears into: read as units in voice, never in an AI answer ("2 peace lily"). */
+const MISHEARD_UNITS = new Set([
+  'centi', 'senti', 'sentimeter', 'sentimeters', 'sentimetre', 'sentimetres', 'santimeter', 'inchs', 'leter', 'pis',
+  'peace', 'peaces', 'el',
+])
+
+/**
+ * Words, numbers, units and size words, with numbers read and "two seventy"
+ * made 270 where it is plainly one side of a big size.
+ */
+function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
+  const items: Item[] = []
+  let i = 0
+  while (i < toks.length) {
+    const n = readNumber(toks, i, light)
+    if (n) {
+      items.push({ k: 'num', v: fmt(n.value), single: n.single, words: n.words, lone: n.end - i === 1 && toks[i] === 'one' })
+      i = n.end
+      continue
+    }
+    const t = toks[i]!
+    items.push({ k: 'w', t, orig: orig[i] ?? t })
+    i++
+  }
+  const isUnit = (t: string) => Object.prototype.hasOwnProperty.call(UNITS, t) && !(light && MISHEARD_UNITS.has(t))
+  const byWord = (t: string) => (light ? t === 'x' || t === 'by' : BY.has(t))
+  // Size words and units, now that the numbers are known.
+  const isNumAt = (j: number) => items[j]?.k === 'num'
+  for (let j = 0; j < items.length; j++) {
+    const it = items[j]!
+    if (it.k !== 'w') continue
+    if (byWord(it.t) && j > 0 && (isNumAt(j - 1) || items[j - 1]?.k === 'unit')) {
+      const after = it.t === 'multiplied' && (items[j + 1] as { t?: string })?.t === 'by' ? j + 2 : j + 1
+      if (isNumAt(after)) {
+        if (after === j + 2) items.splice(j + 1, 1)
+        items[j] = { k: 'by', orig: it.orig }
+        continue
+      }
+    }
+    if (j > 0 && isNumAt(j - 1) && isUnit(it.t)) {
+      items[j] = { k: 'unit', u: UNITS[it.t]!, orig: it.orig }
+    }
+  }
+  // A lone "one" is a number only beside a size word or a unit: "next one is
+  // 45 by 45" has no 1 in it. After "next" or "this" it is never a number.
+  for (let j = 0; j < items.length; j++) {
+    const it = items[j]!
+    const prev = items[j - 1]
+    if (it.k === 'num' && it.lone && prev?.k === 'w' && ONE_AFTER.has(prev.t)) {
+      items[j] = { k: 'w', t: 'one', orig: 'one' }
+    }
+  }
+  for (let j = 0; j < items.length; j++) {
+    const it = items[j]!
+    const next = items[j + 1]?.k
+    const counts = items[j + 1]?.k === 'w' && COUNTED.has((items[j + 1] as { t: string }).t)
+    if (it.k === 'num' && it.lone && !counts && next !== 'by' && next !== 'unit' && next !== 'num' && items[j - 1]?.k !== 'by') {
+      items[j] = { k: 'w', t: 'one', orig: 'one' }
+    }
+  }
+  // "two seventy by two twenty": a lone ONES word straight before a 10-99
+  // said in words is hundreds, but only as one side of a size whose other
+  // side is a hundred or more too. "Set of four twelve inch plates", "two
+  // forty by forty cushions" and "pack of three fifty by fifty" are a count
+  // and a number, and stay two.
+  const pairAt = (j: number): boolean => {
+    const a = items[j]
+    const b = items[j + 1]
+    if (a?.k !== 'num' || b?.k !== 'num' || !a.single || !b.words) return false
+    const bv = Number(b.v)
+    if (!(bv >= 10 && bv <= 99)) return false
+    const before = items[j - 1]
+    return !(before?.k === 'w' && /^(of|pack|set|bundle|lot|pair|pairs|x)$/.test(before.t))
+  }
+  const big = (j: number): boolean => {
+    const it = items[j]
+    return it?.k === 'num' && Number(it.v) >= 100
+  }
+  for (let j = 0; j + 1 < items.length; j++) {
+    if (!pairAt(j)) continue
+    const after = items[j + 2]
+    const before = items[j - 1]
+    const rightBig = after?.k === 'by' && (big(j + 3) || pairAt(j + 3))
+    const leftBig = before?.k === 'by' && big(j - 2)
+    if (rightBig || leftBig) {
+      const a = items[j] as { v: string }
+      const b = items[j + 1] as { v: string }
+      items.splice(j, 2, { k: 'num', v: String(Number(a.v) * 100 + Number(b.v)), words: true })
+    }
+  }
+  // Sizes.
+  const out: Item[] = []
+  for (let j = 0; j < items.length; ) {
+    const it = items[j]!
+    if (it.k !== 'num') {
+      // A size word or unit left over (no number beside it) is a word again.
+      if (it.k === 'by') out.push({ k: 'w', t: it.orig.toLowerCase(), orig: it.orig })
+      else if (it.k === 'unit') out.push({ k: 'w', t: it.orig.toLowerCase(), orig: it.orig })
+      else out.push(it)
+      j++
+      continue
+    }
+    const nums = [it.v]
+    let unit: string | null = null
+    let k = j + 1
+    if (items[k]?.k === 'unit') unit = (items[k++] as { u: string }).u
+    while (items[k]?.k === 'by' && items[k + 1]?.k === 'num') {
+      nums.push((items[k + 1] as { v: string }).v)
+      k += 2
+      if (items[k]?.k === 'unit') unit = (items[k++] as { u: string }).u
+    }
+    if (nums.length > 1) {
+      out.push({ k: 'dim', text: nums.join('x') + (unit && DIM_UNITS.has(unit) ? unit : 'cm') })
+    } else if (unit) {
+      out.push({ k: 'nu', text: nums[0] + unit })
+    } else {
+      out.push({ k: 'num', v: nums[0]! })
+    }
+    j = k
+  }
+  return out
+}
+
+/** The word list's own form of a size, orientation kept: "(270x220cm)". */
+function listSize(text: string, config: WordPadConfig): string | null {
+  const k = text.toLowerCase()
+  return config.sizes.find((s) => s.replace(/[()\s]/g, '').toLowerCase() === k) ?? null
+}
+
+/**
+ * Snap spoken or written words to the team's words and format. Never throws;
+ * an empty input gives an empty name.
+ *
+ * `light` is for an AI answer, which is already written, not heard: sizes
+ * and units are normalised and the list's own words take the team's casing,
+ * but nothing is bent fuzzily, no word is dropped as a filler, number words
+ * stay words ("Two tone vase"), and hyphens, slashes and the model's own
+ * capitals on words not on the list ("Le Creuset") are kept.
+ */
+export function snapSpoken(
+  raw: string,
+  opts: { config: WordPadConfig; identifier?: string; max?: number; light?: boolean },
+): SnapResult {
+  const { config } = opts
+  const light = !!opts.light
+  const snapped: { from: string; to: string }[] = []
+  const unknown: string[] = []
+  const text = stripIdentifier(String(raw ?? ''), opts.identifier)
+  const tidied = tidy(text, light)
+  let toks = tidied.toks
+  let orig = tidied.orig
+  if (!light) {
+    const { start, end } = dropIdentifier(toks, opts.identifier)
+    const prepped = voicePrep(toks.slice(start, end), orig.slice(start, end), config)
+    toks = prepped.toks
+    orig = prepped.orig
+  }
+  const items = itemsOf(toks, orig, light)
+  // An answer in Title Case ("Blue Velvet Seat Cushion") is not the model's
+  // own casing to keep; anything else is.
+  // Units and size letters ("x", "cm") are not words: "40 x 40 cm" does not
+  // stop "Velvet Seat Cushion 40 x 40 cm, Blue" from being Title Case.
+  const letters = orig.filter((o) => /^[a-z]/i.test(o) && !Object.prototype.hasOwnProperty.call(UNITS, o.toLowerCase()) && !/^(x|by)$/i.test(o))
+  const titleCase = letters.length >= 2 && letters.every((o) => /^[A-Z]/.test(o))
+
+  // Words, phrase by phrase, between the numbers.
+  const vocab = vocabOf(config)
+  const colourWords = new Set(
+    config.tabs.filter((t) => /^colou?r/i.test(t.n)).flatMap((t) => t.w.map((w) => w.toLowerCase())),
+  )
+  const parts: { text: string; kind: 'dim' | 'num' | 'word'; known?: boolean }[] = []
+  let lastDropped = ''
+  for (let j = 0; j < items.length; ) {
+    const it = items[j]!
+    if (it.k === 'dim') {
+      parts.push({ text: it.text, kind: 'dim' })
+      j++
+      continue
+    }
+    if (it.k === 'nu') {
+      parts.push({ text: it.text, kind: 'num' })
+      j++
+      continue
+    }
+    if (it.k === 'num') {
+      parts.push({ text: it.v, kind: 'num' })
+      j++
+      continue
+    }
+    // A run of words.
+    let e = j
+    while (e < items.length && items[e]!.k === 'w') e++
+    const run = items.slice(j, e) as { k: 'w'; t: string; orig: string }[]
+    const words = run.map((r) => r.t)
+    const numberNext = e < items.length
+    for (let i = 0; i < words.length; ) {
+      const w = words[i]!
+      if (!light) {
+        // Fillers first, so a filler is never bent onto a pad word.
+        const lead = parts.length === 0
+        const drop =
+          HESITATIONS.has(w) ||
+          (lead && LEAD_FILLERS.has(w)) ||
+          (lead && w === 'one' && ONE_AFTER.has(lastDropped)) ||
+          // "cushion size forty by forty": the word before a size.
+          (w === 'size' && i === words.length - 1 && numberNext && !SIZE_NAMES.has(words[i - 1] ?? '')) ||
+          // "cushion colour blue": the word before a colour.
+          ((w === 'colour' || w === 'color') && i > 0 && colourWords.has(words[i + 1] ?? '') && !/^(multi|two|dual|tri)$/.test(words[i - 1]!))
+        if (drop) {
+          lastDropped = w
+          i++
+          continue
+        }
+      }
+      const hit = bestPhrase(words, i, vocab, light)
+      if (hit) {
+        let out = hit.v.text
+        if (hit.plural) out = pluralOf(out)
+        out = out
+          .split(' ')
+          .map((p) => teamCase(p))
+          .join(' ')
+        const heard = words.slice(i, i + hit.n).join(' ')
+        if (hit.q === 1) snapped.push({ from: heard, to: out })
+        parts.push({ text: out, kind: 'word', known: true })
+        i += hit.n
+        continue
+      }
+      const o = run[i]!.orig
+      const keepCase = isAcronym(o) || (light && !titleCase) || (/^[A-Z]$/.test(o) && parts.length > 0)
+      parts.push({ text: keepCase ? o : w, kind: 'word', known: false })
+      if (/^[a-z]{3,}$/i.test(w)) unknown.push(w)
+      i++
+    }
+    j = e
+  }
+
+  // An AI answer in another order is put in the team's: the size first
+  // ("Quilt cover turquoise (270x220cm)" -> "(270x220cm) Quilt cover
+  // turquoise"), and, in a Title Case answer, the item before the material
+  // and colour put ahead of it ("Blue Velvet Seat Cushion" -> "Seat cushion
+  // velvet blue"). Only one size, only pad words; what was said aloud keeps
+  // its order.
+  if (light) {
+    const opener = (q: (typeof parts)[number]) => q.kind === 'num' || /^(set of|bundle of)$/i.test(q.text)
+    let lead = 0
+    while (lead < parts.length && opener(parts[lead]!)) lead++
+    const dims = parts.map((q, i) => (q.kind === 'dim' ? i : -1)).filter((i) => i >= 0)
+    if (dims.length === 1 && dims[0]! > lead) {
+      const [d] = parts.splice(dims[0]!, 1)
+      parts.splice(lead, 0, d!)
+    }
+    let at = lead
+    while (at < parts.length && parts[at]!.kind === 'dim') at++
+    const tabNameOf = (q: (typeof parts)[number] | undefined) =>
+      q && q.kind === 'word' && q.known ? (config.tabs[tabOf(config, q.text)]?.n.toLowerCase() ?? '') : ''
+    const describes = (n: string) => n === 'material' || n === 'colour' || n === 'color'
+    let m = at
+    while (m < parts.length && describes(tabNameOf(parts[m]))) m++
+    // Only for an answer in Title Case ("Velvet Seat Cushion"): one already
+    // in sentence case follows the team's own style, and "Rattan basket
+    // large" is how the team writes it.
+    if (titleCase && m > at && tabNameOf(parts[m]) === 'items') {
+      const run = parts.slice(at, m)
+      const ordered = [
+        parts[m]!,
+        ...run.filter((q) => tabNameOf(q) === 'material'),
+        ...run.filter((q) => tabNameOf(q) !== 'material'),
+      ]
+      parts.splice(at, m - at + 1, ...ordered)
+    }
+  }
+
+  // A size opens the name when only numbers, counts or "Set of" come before it.
+  const toksOut: string[] = []
+  let sizeLead = false
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]!
+    if (p.kind === 'dim') {
+      const opens = parts.slice(0, i).every((q) => q.kind === 'num' || /^(set of|bundle of)$/i.test(q.text))
+      const own = listSize(p.text, config)
+      if (opens) sizeLead = true
+      toksOut.push(opens ? (own ?? `(${p.text})`) : (own ? own.replace(/[()]/g, '') : p.text))
+    } else {
+      toksOut.push(p.text)
+    }
+  }
+  // Team casing: "Set of"/"Bundle of" and the name's first word take a
+  // capital, and so does the first word after a size or a unit count that
+  // leads ("(40x40cm) Seat cushion", "6pcs Marble coaster", "Bundle of 2
+  // (40x40cm) Cushion cover"). A bare count is not a size: "3 seater sofa".
+  // Not an abbreviation: "w/ tassels" stays "w/".
+  const capital = (w: string) => (/^[a-z]/.test(w) && !/^w\/$/.test(w) ? w[0]!.toUpperCase() + w.slice(1) : w)
+  if (toksOut.length > 0 && !isNum(toksOut[0]!)) toksOut[0] = capital(toksOut[0]!)
+  let at = 0
+  // After "Set of N" only a bracketed size counts: "Set of 6 kori plates".
+  const counted = /^(set of|bundle of)$/i.test(toksOut[0] ?? '')
+  if (counted) at = 1
+  let sized = sizeLead
+  while (at < toksOut.length && isNum(toksOut[at]!)) {
+    if (!counted && /[a-z]/i.test(toksOut[at]!)) sized = true
+    at++
+  }
+  if (sized && at > 0 && at < toksOut.length) toksOut[at] = capital(toksOut[at]!)
+  let name = toksOut.join(' ').replace(/\s+/g, ' ').trim()
+
+  const budget = opts.max ?? VALUE_NAME_MAX - (opts.identifier ? opts.identifier.trim().length + 1 : 0)
+  if (name.length > budget) name = fitName(name, config, budget)
+  return { name, snapped, unknown }
+}
+
+// ---------------------------------------------------------------------------
+// Shorter: the Shorten chip, and the snapper's own length budget
+// ---------------------------------------------------------------------------
+
+/** The house abbreviations: with -> w/, and -> &, centimetre -> cm, pieces -> pcs; spaces tidied. */
+export function abbreviate(text: string): string {
+  return text
+    .replace(/\bwith\b/gi, 'w/')
+    .replace(/\band\b/gi, '&')
+    .replace(/\b(centimetres?|centimeters?|cms)\b/gi, 'cm')
+    .replace(/\b(pieces|piece)\b/gi, 'pcs')
+    .replace(/(\d)\s+(cm|pcs)\b/gi, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** A word or phrase with the house abbreviations, for matching only: "Cushion with insert" ~ "cushion w/ insert". */
+export function houseForm(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/\bwith\b/g, 'w/')
+    .replace(/\band\b/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Words that join others: never dropped on their own, never left at the end. */
+const CONNECTOR = /^(w\/|with|&|and|of|for|-|\+)$/i
+/** An offer is never dropped, nor any word of one. */
+const NEVER_DROP = /^(free|gift|gifts|each|pair|pairs|set|bundle|pack|display|new|bonus)$/i
+
+/**
+ * The name as units: the pad's phrases kept whole even when abbreviated
+ * ("Cushion w/ insert" is the pad's "Cushion with insert"), every other word
+ * on its own.
+ */
+function unitsOf(text: string, config: WordPadConfig): string[] {
+  const phrases = [...allWords(config), 'Set of', 'Bundle of']
+    .filter((w) => w.trim().includes(' '))
+    .map((w) => houseForm(w).split(' '))
+    .sort((a, b) => b.length - a.length)
+  const words = text.split(/\s+/).filter(Boolean)
+  const out: string[] = []
+  for (let i = 0; i < words.length; ) {
+    const hit = phrases.find((p) => p.every((x, k) => words[i + k] !== undefined && houseForm(words[i + k]!) === x))
+    const n = hit ? hit.length : 1
+    out.push(words.slice(i, i + n).join(' '))
+    i += n
+  }
+  return out
+}
+
+/** The tab a unit is on, by its house form; -1 when it is on none. */
+function tabAt(config: WordPadConfig, unit: string): number {
+  const k = houseForm(unit)
+  const direct = tabOf(config, unit)
+  if (direct >= 0) return direct
+  return config.tabs.findIndex((t) => t.w.some((w) => houseForm(w) === k || houseForm(singularWord(unit)) === houseForm(w)))
+}
+
+/** Words that only point or stress: "a", "the", "very". The first to go, never the first word. */
+const SLIGHT = /^(a|an|the|very|really|quite|some)$/i
+/** Joining words that start a clause of their own: "… & extra long fringe". */
+const CLAUSE_JOIN = /^(&|and|\+)$/i
+
+/**
+ * The units that say least, as [from, to): an article or intensifier ("a",
+ * "very"); then a whole trailing clause with no pad word, number or offer in
+ * it ("& more words", "& long fringe on all sides"); then a style word
+ * ("handmade", "large"); then a word not on the pad (a modifier before
+ * another such word first: "wooden handle" loses "wooden"); then a second
+ * colour; then a material. Never a size or number, the item (the first word
+ * after a leading size or count, and a word straight after a pad item), an
+ * offer, a joining word, or the first word. Null when nothing can go.
+ *
+ * The item, its material and its colour are the team's name ("Seat cushion
+ * velvet blue"), so they outlast every other word.
+ */
+function leastRange(units: string[], config: WordPadConfig): [number, number] | null {
+  const tabName = (u: string) => config.tabs[tabAt(config, u)]?.n.toLowerCase() ?? ''
+  let lead = 0
+  if (/^(set of|bundle of)$/i.test(units[0] ?? '')) lead = 1
+  while (lead < units.length && isNum(units[lead]!)) lead++
+  for (let i = units.length - 1; i > lead; i--) {
+    if (SLIGHT.test(units[i]!)) return [i, i + 1]
+  }
+  for (let i = units.length - 2; i > lead; i--) {
+    if (!CLAUSE_JOIN.test(units[i]!)) continue
+    const tail = units.slice(i + 1)
+    if (tail.every((u) => tabAt(config, u) < 0 && !isNum(u) && !NEVER_DROP.test(u) && !CONNECTOR.test(u))) {
+      return [i, units.length]
+    }
+    break
+  }
+  let best: { at: number; rank: number; mod: boolean } | null = null
+  let colours = 0
+  units.forEach((t, i) => {
+    if (i === 0 || i === lead || isNum(t) || /^(set of|bundle of)$/i.test(t) || CONNECTOR.test(t) || NEVER_DROP.test(t)) return
+    const tab = tabName(t)
+    let rank = 0
+    let mod = false
+    if (tab === 'style') rank = 1
+    else if (tab === 'colour' || tab === 'color') {
+      colours++
+      if (colours > 1) rank = 3
+    } else if (tab === 'material') rank = 4
+    else if (tab === '' && /^[a-z]{3,}$/i.test(t)) {
+      const prev = units[i - 1] ?? ''
+      if (tabName(prev) === 'items' || NEVER_DROP.test(prev)) return
+      rank = 2
+      const nxt = units[i + 1] ?? ''
+      mod = nxt !== '' && tabName(nxt) === '' && /^[a-z]{3,}$/i.test(nxt) && !NEVER_DROP.test(nxt)
+    }
+    if (!rank) return
+    const b = best as { at: number; rank: number; mod: boolean } | null
+    // Lower rank first; among words off the pad a modifier first (the
+    // first one); otherwise the last of its rank.
+    const better =
+      !b || rank < b.rank || (rank === b.rank && (rank === 2 && mod !== b.mod ? mod : !(rank === 2 && mod)))
+    if (better) best = { at: i, rank, mod }
+  })
+  const b = best as { at: number } | null
+  return b ? [b.at, b.at + 1] : null
+}
+
+/** Joining words left with nothing to join: at the end, or two in a row ("lid &", "w/ & tassels"). */
+function tidyJoins(units: string[]): string[] {
+  const out: string[] = []
+  for (const u of units) {
+    if (CONNECTOR.test(u) && out.length > 0 && CONNECTOR.test(out[out.length - 1]!)) continue
+    out.push(u)
+  }
+  while (out.length > 1 && CONNECTOR.test(out[out.length - 1]!)) out.pop()
+  return out
+}
+
+/** The words that say least (see leastRange), or null when nothing can go. */
+export function leastInformative(text: string, config: WordPadConfig): string | null {
+  const units = unitsOf(text, config)
+  const r = leastRange(units, config)
+  return r ? units.slice(r[0], r[1]).join(' ') : null
+}
+
+/** Drop the units in [from, to), and any joining word left hanging. */
+function dropAt(units: string[], r: [number, number]): string {
+  return tidyJoins(units.filter((_, i) => i < r[0] || i >= r[1])).join(' ')
+}
+
+/** Drop one word (its first whole-word occurrence after the first word), and a joining word left hanging. */
+export function dropWord(text: string, word: string): string {
+  const esc = word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  const re = new RegExp(`(\\s)${esc}(?=\\s|$)`, 'i')
+  return tidyJoins(text.replace(re, '').split(/\s+/).filter(Boolean)).join(' ')
+}
+
+/** Within `max` characters: abbreviations, then the least informative words, then a word-boundary clip. */
+export function fitName(text: string, config: WordPadConfig, max: number): string {
+  let s = abbreviate(text)
+  for (let guard = 0; s.length > max && guard < 12; guard++) {
+    const units = unitsOf(s, config)
+    const r = leastRange(units, config)
+    if (!r) break
+    const next = dropAt(units, r)
+    if (next === s) break
+    s = next
+  }
+  if (s.length <= max) return s
+  const clipped = s.slice(0, max)
+  const sp = clipped.lastIndexOf(' ')
+  const cut = (sp > max * 0.6 ? clipped.slice(0, sp) : clipped).trim()
+  return tidyJoins(cut.split(/\s+/).filter(Boolean)).join(' ')
+}
+
+/**
+ * The Shorten chip, for a name over the limit: the abbreviations if they
+ * change anything, else the least informative word to drop. Null when
+ * neither would help.
+ */
+export function shortenStep(
+  text: string,
+  config: WordPadConfig,
+): { kind: 'abbreviate'; text: string } | { kind: 'drop'; word: string; text: string } | null {
+  const a = abbreviate(text)
+  if (a !== text.replace(/\s+/g, ' ').trim()) return { kind: 'abbreviate', text: a }
+  const units = unitsOf(a, config)
+  const r = leastRange(units, config)
+  if (!r) return null
+  // The words dropped, a leading joining word left out: Drop "more words".
+  const word = units.slice(r[0], r[1]).filter((u, k) => !(k === 0 && CONNECTOR.test(u))).join(' ')
+  return { kind: 'drop', word, text: dropAt(units, r) }
+}
+
+// ---------------------------------------------------------------------------
+// The AI name in team style: what goes with the photo, and what comes back
+// ---------------------------------------------------------------------------
+
+/** The most names sent as examples, this listing's first. */
+export const AI_EXAMPLES_MAX = 15
+
+const cleanLine = (s: unknown, max: number) =>
+  String(s ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+
+/**
+ * The style sent with an AI name request: the identifier and its length
+ * budget, the shared words (compact, capped), and up to 15 names to copy —
+ * this listing's own first, newest first, then the team's recent ones.
+ */
+export function teamStyle(opts: {
+  identifier: string
+  earlier: readonly { identifier: string; name: string }[]
+  typed?: string
+  config: WordPadConfig
+  model: { recent?: string[] }
+}): VariantStyle {
+  const seen = new Set<string>()
+  const take = (names: readonly string[], room: number) => {
+    const out: string[] = []
+    for (const n of names) {
+      if (out.length >= room) break
+      const v = cleanLine(n, 60)
+      const k = v.toLowerCase()
+      if (!v || seen.has(k)) continue
+      seen.add(k)
+      out.push(v)
+    }
+    return out
+  }
+  const examples = take(
+    opts.earlier
+      .slice()
+      .reverse()
+      .map((e) => e.name),
+    AI_EXAMPLES_MAX,
+  )
+  const team = take(Array.isArray(opts.model.recent) ? opts.model.recent : [], AI_EXAMPLES_MAX - examples.length)
+  const identifier = cleanLine(opts.identifier, 12)
+  const typed = cleanLine(opts.typed, 60)
+  return {
+    identifier,
+    max_len: Math.max(10, VALUE_NAME_MAX - (identifier ? identifier.length + 1 : 0)),
+    examples,
+    team_examples: team,
+    vocab: {
+      tabs: opts.config.tabs.slice(0, 10).map((t) => ({
+        n: cleanLine(t.n, 20),
+        w: t.w.slice(0, 60).map((w) => cleanLine(w, 30)).filter(Boolean),
+      })),
+      sizes: opts.config.sizes.slice(0, 24).map((s) => cleanLine(s, 20)).filter(Boolean),
+    },
+    ...(typed ? { typed } : {}),
+  }
+}
+
+/**
+ * The AI's answer in team format, with a light hand: sizes and units
+ * normalised and bracketed, the list's own words in the team's casing,
+ * within the budget. Nothing bent fuzzily, nothing dropped as a filler,
+ * hyphens, slashes and number words kept (see snapSpoken's `light`); the
+ * size moved first and the item before its material and colour. The answer
+ * itself when that leaves nothing, unless it had no letter or digit at all.
+ */
+export function finishAiName(raw: string, opts: { config: WordPadConfig; identifier: string }): SnapResult {
+  const r = snapSpoken(raw, { config: opts.config, identifier: opts.identifier, light: true })
+  if (r.name) return r
+  // Nothing left: the answer itself, unless it was only emoji and spaces.
+  const plain = String(raw ?? '').trim()
+  return { name: /[\p{L}\p{N}]/u.test(plain) ? plain : '', snapped: [], unknown: [] }
+}

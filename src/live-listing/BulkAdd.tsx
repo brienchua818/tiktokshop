@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { toSquareJpeg } from '../capture/camera'
 import { formatIdentifier, parseIdentifier } from '../lib/identifiers'
 import {
@@ -18,6 +18,33 @@ import { api } from '../lib/api'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
 import CostField, { useCost } from './CostField'
+import { useSkin } from '../lib/skin'
+import type { EarlierName } from '../wordpad/WordPad'
+
+/**
+ * Studio only, and loaded only there (as the listing screen loads the word
+ * pad): Classic never fetches this code.
+ */
+const loadWordPad = () => import('../wordpad/WordPad')
+const loadStrip = () => import('../wordpad/BulkStrip')
+const WordPadField = lazy(loadWordPad)
+const BulkStrip = lazy(loadStrip)
+const NO_EARLIER: readonly EarlierName[] = []
+
+/** Three tiles a row on a phone, four from 640 px: where the design strip goes. */
+function useCols(): number {
+  const query = '(min-width: 640px)'
+  const read = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches ? 4 : 3)
+  const [cols, setCols] = useState(read)
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia(query)
+    const on = () => setCols(mq.matches ? 4 : 3)
+    mq.addEventListener?.('change', on)
+    return () => mq.removeEventListener?.('change', on)
+  }, [])
+  return cols
+}
 
 /**
  * The shared details of a batch: everything Bulk Add asks for once.
@@ -32,7 +59,14 @@ export interface BulkDetails {
   stock: string
   cost: string
   currency?: CostCurrency
+  /** Studio: the word tab last used for designs, kept for the next batch. */
+  designTab?: string
 }
+
+/** The strip's one-step Undo: a design tap, or a photo removed from the strip. */
+type StripUndo =
+  | { kind: 'design'; id: number; design: string; active: number }
+  | { kind: 'photo'; photo: BulkPhoto; index: number }
 
 /** One picked photo: the full image to upload, a small one to look at. */
 interface BulkPhoto {
@@ -92,6 +126,7 @@ export default function BulkAdd({
   roomLeft,
   heldSeq,
   onStateChange,
+  earlier,
 }: {
   shop: Shop
   listing: Listing
@@ -122,7 +157,10 @@ export default function BulkAdd({
   heldSeq?: number
   /** Whether a save is running and how many photos are picked, for the close guard. */
   onStateChange?: (state: { busy: boolean; photos: number }) => void
+  /** This listing's names, oldest first, identifiers off: the word pad's suggestions (Studio). */
+  earlier?: readonly EarlierName[]
 }) {
+  const studio = useSkin() === 'studio'
   const [open, setOpen] = useState(embedded)
   const [photos, setPhotos] = useState<BulkPhoto[]>([])
   const [name, setName] = useState(initial?.name ?? '')
@@ -144,6 +182,32 @@ export default function BulkAdd({
   // The ref is set synchronously, so the second tap finds it and does nothing.
   const saving = useRef(false)
   const alive = useRef(true)
+  // Studio: the photo the design strip is naming, and the tab it last used.
+  const [activeId, setActiveId] = useState<number | null>(null)
+  const [designTab, setDesignTab] = useState<string | undefined>(initial?.designTab)
+  const photosRef = useRef<BulkPhoto[]>([])
+  photosRef.current = photos
+  // Studio strip state lives here, not in the strip: the strip moves from
+  // row to row with the active photo, and React remounts it each time it
+  // changes parent, which would turn Auto next back on and lose Undo.
+  const [stripAuto, setStripAuto] = useState(true)
+  const [stripUndo, setStripUndoState] = useState<StripUndo | null>(null)
+  const stripUndoRef = useRef<StripUndo | null>(null)
+  const cols = useCols()
+
+  useEffect(() => {
+    if (studio) {
+      void loadWordPad().catch(() => {})
+      void loadStrip().catch(() => {})
+    }
+  }, [studio])
+
+  // The photo being named is held, not worked out afresh: naming the first
+  // unnamed photo must not move the strip on by itself (Auto next decides).
+  useEffect(() => {
+    if (!studio || photos.length === 0 || photos.some((p) => p.id === activeId)) return
+    setActiveId((photos.find((p) => !p.design.trim()) ?? photos[0]!).id)
+  }, [studio, photos, activeId])
 
   // Object URLs are freed on unmount, or when their photo is removed — never
   // per render, since revoking one still shown in the grid would blank the
@@ -167,9 +231,16 @@ export default function BulkAdd({
   }, [])
 
   useEffect(() => {
-    onDetailsChange?.({ name, price, stock, cost: unitCost.cost, currency: unitCost.currency })
+    onDetailsChange?.({
+      name,
+      price,
+      stock,
+      cost: unitCost.cost,
+      currency: unitCost.currency,
+      ...(designTab ? { designTab } : {}),
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, price, stock, unitCost.cost, unitCost.currency])
+  }, [name, price, stock, unitCost.cost, unitCost.currency, designTab])
 
   useEffect(() => {
     onStateChange?.({ busy, photos: photos.length })
@@ -196,8 +267,11 @@ export default function BulkAdd({
   // designs under one name.
   const tiles = photos.map((photo, index) => {
     const identifier = idAt(index)
-    const words = `${name} ${photo.design}`.trim()
-    const full = words ? `${identifier} ${words.replace(/\s+/g, ' ')}` : identifier
+    // Spaces tidied: a word chosen from the word pad's chips leaves one after
+    // it, and "Seat cushion " + " velvet" queued "Seat cushion  velvet" (e2e,
+    // 5 Dec). TikTok's name was right either way; the record was not.
+    const words = `${name} ${photo.design}`.replace(/\s+/g, ' ').trim()
+    const full = words ? `${identifier} ${words}` : identifier
     const valueName = variantValueName(identifier, words)
     const tileProblems: Violation[] =
       name.trim() && photo.design.trim()
@@ -263,8 +337,40 @@ export default function BulkAdd({
     }
   }
 
+  /**
+   * The strip's one-step Undo. A photo removed from the strip keeps its
+   * object URL until this Undo is replaced (or the screen closes), so it can
+   * come back where it was, with the same identifier.
+   */
+  const setStripUndo = useCallback((u: StripUndo | null, restored = false) => {
+    const prev = stripUndoRef.current
+    if (prev?.kind === 'photo' && prev !== u && !restored) {
+      URL.revokeObjectURL(prev.photo.url)
+      urls.current = urls.current.filter((x) => x !== prev.photo.url)
+    }
+    stripUndoRef.current = u
+    setStripUndoState(u)
+  }, [])
+
+  const stripTapped = useCallback(
+    (id: number, before: string) => setStripUndo({ kind: 'design', id, design: before, active: id }),
+    [setStripUndo],
+  )
+
+  /** Studio strip: remove the active photo, undoably. */
+  const stripRemove = useCallback(
+    (id: number) => {
+      const list = photosRef.current
+      const index = list.findIndex((p) => p.id === id)
+      if (index < 0) return
+      setStripUndo({ kind: 'photo', photo: list[index]!, index })
+      setPhotos((prev) => prev.filter((p) => p.id !== id))
+    },
+    [setStripUndo],
+  )
+
   function removePhoto(id: number) {
-    const gone = photos.find((p) => p.id === id)
+    const gone = photosRef.current.find((p) => p.id === id)
     if (gone) {
       URL.revokeObjectURL(gone.url)
       urls.current = urls.current.filter((u) => u !== gone.url)
@@ -272,9 +378,51 @@ export default function BulkAdd({
     setPhotos((prev) => prev.filter((p) => p.id !== id))
   }
 
-  function setDesign(id: number, design: string) {
+  // Stable, so a tile that did not change is not drawn again (60 photos).
+  const setDesign = useCallback((id: number, design: string) => {
     setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, design } : p)))
-  }
+  }, [])
+
+  /** Studio: make a photo the one being named; `focus` moves the keyboard to its box (inside the tap, for iOS). */
+  const activate = useCallback((id: number, focus = false) => {
+    setActiveId(id)
+    if (focus) document.querySelector<HTMLInputElement>(`[data-bulk-design="${id}"]`)?.focus()
+  }, [])
+
+  const stripUndoNow = useCallback(() => {
+    const u = stripUndoRef.current
+    if (!u) return
+    if (u.kind === 'design') {
+      setDesign(u.id, u.design)
+      setActiveId(u.active)
+    } else {
+      setPhotos((prev) => {
+        if (prev.some((p) => p.id === u.photo.id)) return prev
+        const next = prev.slice()
+        next.splice(Math.min(u.index, next.length), 0, u.photo)
+        return next
+      })
+      setActiveId(u.photo.id)
+    }
+    setStripUndo(null, true)
+  }, [setDesign, setStripUndo])
+
+  /** Enter in a design box: on to the next photo without a design. */
+  const enterNext = useCallback(
+    (id: number) => {
+      const list = photosRef.current
+      const at = list.findIndex((p) => p.id === id)
+      if (at < 0) return
+      let to: number | null = null
+      for (let k = 1; k < list.length && to === null; k++) {
+        const p = list[(at + k) % list.length]!
+        if (!p.design.trim()) to = p.id
+      }
+      if (to === null && list.length > 1) to = list[(at + 1) % list.length]!.id
+      if (to !== null) activate(to, true)
+    },
+    [activate],
+  )
 
   function clearDetails() {
     setName('')
@@ -430,6 +578,7 @@ export default function BulkAdd({
         // it is the same piece in another forty designs (29 Nov). "Clear
         // details" is there for when it is not.
         setPhotos((prev) => prev.filter((p) => !savedIds.has(p.id)))
+        setStripUndo(null)
         if (failure) {
           setError(
             `Saved ${saved} of ${batch.length}. ${formatIdentifier(prefix, start + saved)} and later were not saved: ${failure}`,
@@ -537,7 +686,56 @@ export default function BulkAdd({
         </p>
       )}
 
-      {photos.length > 0 && (
+      {photos.length > 0 && studio && (() => {
+        // Studio: tap a photo (or its box) to name it; the design strip sits
+        // in the grid after the row with that photo.
+        const fallback = photos.find((p) => !p.design.trim()) ?? photos[0]!
+        const active = photos.some((p) => p.id === activeId) ? activeId! : fallback.id
+        const ai = photos.findIndex((p) => p.id === active)
+        const stripAfter = Math.min(photos.length - 1, Math.floor(ai / cols) * cols + cols - 1)
+        return (
+          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+            {/* One flat keyed list: the strip keeps key "strip" as it moves
+                between rows, so React moves it rather than remounting it. */}
+            {photos.flatMap((photo, index) => [
+                <StudioTile
+                  key={photo.id}
+                  photo={photo}
+                  identifier={tiles[index]!.identifier}
+                  active={photo.id === active}
+                  flagged={tiles[index]!.problems.length > 0}
+                  busy={busy}
+                  onActivate={activate}
+                  onDesign={setDesign}
+                  onEnter={enterNext}
+                />,
+                index === stripAfter && (
+                  <Suspense key="strip" fallback={null}>
+                    <BulkStrip
+                      name={name}
+                      tiles={photos.map((p, i) => ({ id: p.id, identifier: tiles[i]!.identifier, design: p.design }))}
+                      activeId={active}
+                      earlier={earlier ?? NO_EARLIER}
+                      tab={designTab}
+                      busy={busy}
+                      onActive={activate}
+                      onDesign={setDesign}
+                      onTab={setDesignTab}
+                      onRemove={stripRemove}
+                      auto={stripAuto}
+                      onAuto={setStripAuto}
+                      canUndo={stripUndo !== null}
+                      onTapped={stripTapped}
+                      onUndo={stripUndoNow}
+                    />
+                  </Suspense>
+                ),
+            ])}
+          </div>
+        )
+      })()}
+
+      {photos.length > 0 && !studio && (
         // Three across on a phone, so the design box under each is wide
         // enough to type in at 320 px.
         <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
@@ -594,15 +792,45 @@ export default function BulkAdd({
         </p>
       )}
 
-      <div className="flex flex-col gap-1">
-        <label className="text-xs text-muted">Variant name — used for every photo</label>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. Reactive Glaze Bowl"
-          className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
-        />
-      </div>
+      {studio ? (
+        // Studio: the shared name with the word pad. No "same name as A13"
+        // warning: each photo's identifier and design make its name unique.
+        <Suspense
+          fallback={
+            <label className="flex flex-col gap-1 text-xs text-muted">
+              Variant name — shared by every photo
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Say it, or type it"
+                aria-label="Variant name — shared by every photo"
+                className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
+              />
+            </label>
+          }
+        >
+          <WordPadField
+            identifier={idAt(0)}
+            value={name}
+            onChange={setName}
+            earlier={earlier ?? NO_EARLIER}
+            label="Variant name — shared by every photo"
+            checkDuplicate={false}
+            labelClassName="flex flex-col gap-1 text-xs text-muted"
+            inputClassName="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
+          />
+        </Suspense>
+      ) : (
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-muted">Variant name — used for every photo</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Reactive Glaze Bowl"
+            className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
+          />
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-2">
         <div className="flex flex-col gap-1">
@@ -677,6 +905,76 @@ export default function BulkAdd({
       >
         {busy ? 'Listing…' : photos.length > 0 ? `List ${photos.length} — ${range(firstSeq, photos.length)}` : 'List'}
       </button>
+      {/* Studio: room for the shared name above the word pad while it is open. */}
+      {studio && <div aria-hidden="true" className="wp-sheet-spacer" />}
     </div>
   )
 }
+
+/**
+ * One photo in Studio's grid: the photo is the button that makes it the one
+ * being named; the design box under it still takes typing (same name and
+ * placeholder as Classic's). Memoised, so a word tapped for one photo draws
+ * that photo again, not sixty.
+ */
+const StudioTile = memo(function StudioTile({
+  photo,
+  identifier,
+  active,
+  flagged,
+  busy,
+  onActivate,
+  onDesign,
+  onEnter,
+}: {
+  photo: BulkPhoto
+  identifier: string
+  active: boolean
+  flagged: boolean
+  busy: boolean
+  onActivate: (id: number, focus?: boolean) => void
+  onDesign: (id: number, design: string) => void
+  onEnter: (id: number) => void
+}) {
+  const design = photo.design.trim()
+  return (
+    <div className="flex flex-col gap-1 min-w-0">
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => onActivate(photo.id)}
+          aria-pressed={active}
+          aria-label={`Photo ${identifier}${design ? `: ${design}` : ''}. Name it.`}
+          className={`block w-full rounded-lg ${active ? 'ring-2 ring-accent' : flagged ? 'ring-2 ring-warn' : ''}`}
+        >
+          <img src={photo.url} alt="" decoding="async" className="w-full aspect-square object-cover rounded-lg" />
+        </button>
+        <span className="pointer-events-none absolute bottom-0 left-0 right-0 text-[10px] text-center bg-scrim text-identifier font-mono rounded-b-lg">
+          {identifier}
+        </span>
+      </div>
+      <input
+        value={photo.design}
+        onChange={(e) => onDesign(photo.id, e.target.value)}
+        onFocus={() => onActivate(photo.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            onEnter(photo.id)
+          }
+        }}
+        disabled={busy}
+        placeholder="design (optional)"
+        aria-label={`Design for ${identifier}`}
+        aria-invalid={flagged || undefined}
+        data-bulk-design={photo.id}
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        className={`w-full min-w-0 h-10 bg-sunken border rounded-md px-1.5 text-base text-fg outline-none focus:border-accent ${
+          flagged ? 'border-warn-line text-warn' : 'border-line'
+        }`}
+      />
+    </div>
+  )
+})

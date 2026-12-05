@@ -1,5 +1,5 @@
 import { withIdToken, json, methodNotAllowed } from '../lib/http'
-import { generateVariantName, type InlineMediaType } from '../lib/ai-title'
+import { generateVariantName, sanitiseVariantStyle, type InlineMediaType } from '../lib/ai-title'
 import { validateVariantName } from '../../src/lib/tiktok-rules'
 
 /**
@@ -24,6 +24,8 @@ export default withIdToken(async (request, _ctx, raw) => {
     image_url?: string
     product_name?: string
     hint?: string
+    /** Studio's team style (word list, names to copy, length budget). Optional. */
+    style?: unknown
   }
   // Inline bytes are the normal path: the photo lives on the device and in
   // Apps Script, and there is no public URL for it unless Cloudinary is
@@ -40,6 +42,8 @@ export default withIdToken(async (request, _ctx, raw) => {
     // The listing's own name, so the answer distinguishes rather than repeats.
     ...(body.product_name ? { productName: body.product_name } : {}),
     ...(body.hint ? { hint: body.hint } : {}),
+    // Capped and cleaned before it goes near the prompt.
+    ...(sanitiseVariantStyle(body.style) ? { style: sanitiseVariantStyle(body.style)! } : {}),
   })
 
   const problems = validateVariantName(result.variant_name)

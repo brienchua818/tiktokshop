@@ -31,6 +31,8 @@ export default function VoiceCapture({
   onFields: (fields: {
     name?: string
     variant?: string
+    /** The item as said, size included (a newer backend only). Studio snaps it. */
+    spoken?: string
     price?: string
     stock?: number
     weightKg?: string
@@ -97,6 +99,7 @@ export default function VoiceCapture({
             onFields({
               ...(result.title ? { name: result.title } : {}),
               ...(result.variant_name ? { variant: result.variant_name } : {}),
+              ...(result.variant_spoken ? { spoken: result.variant_spoken } : {}),
               ...(result.price ? { price: result.price } : {}),
               ...(result.stock !== undefined ? { stock: result.stock } : {}),
               ...(result.weight_kg ? { weightKg: result.weight_kg } : {}),

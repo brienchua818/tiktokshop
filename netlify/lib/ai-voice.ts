@@ -39,6 +39,7 @@ Extract what they actually said into the fields. Rules:
 - Weight: kilograms as digits. "Eight hundred grams" means "0.8". "Two kilos" means "2".
 - Dimensions: centimetres as digits, no units. "Twenty by twenty by eight" means length 20, width 20, height 8.
 - product_name: a short English product name, not a full sentence.
+- variant_spoken: the words the speaker used to describe this item, in English, in the order they said them, INCLUDING any size, count or volume (e.g. "40 by 40 seat cushion velvet blue"). Do not reword, reorder or title-case it. Leave out the price and the stock.
 
 If the audio is silent, unintelligible, or not about a product, set unintelligible to true and leave everything else empty.`
 
@@ -53,6 +54,11 @@ const RESPONSE_SCHEMA = {
     length_cm: { type: Type.STRING, description: 'Centimetres as digits. Empty if not stated.' },
     width_cm: { type: Type.STRING, description: 'Centimetres as digits. Empty if not stated.' },
     height_cm: { type: Type.STRING, description: 'Centimetres as digits. Empty if not stated.' },
+    variant_spoken: {
+      type: Type.STRING,
+      description:
+        'The words said to describe the item, in English, in the order said, size/count/volume included. Not reworded. No price or stock. Empty if none.',
+    },
     transcript_english: {
       type: Type.STRING,
       description: 'What was said, in English. Shown to the operator so they can check it.',
@@ -71,6 +77,11 @@ export interface VoiceResult {
   length_cm?: string
   width_cm?: string
   height_cm?: string
+  /**
+   * The item as described, size included, in the order said: what Studio
+   * snaps to the team's words. Optional: not every answer has it.
+   */
+  variant_spoken?: string
   /** Echoed back to the operator, so a mishearing is visible rather than silent. */
   transcript_english: string
   unintelligible: boolean
@@ -187,6 +198,8 @@ async function askGemini(
 export function normaliseVoiceResult(result: VoiceResult): {
   name?: string
   variant?: string
+  /** The item as described, size included (Studio snaps it). Withheld if not English. */
+  spoken?: string
   price?: string
   stock?: number
   weightKg?: string
@@ -213,6 +226,12 @@ export function normaliseVoiceResult(result: VoiceResult): {
 
   const variant = result.variant_name?.trim()
   if (variant && !dropped.includes('variant_name')) out.variant = variant
+
+  // Checked on its own and never retried for: it only feeds Studio's snapper,
+  // so a non-English one is withheld without costing a second call or
+  // changing what `dropped` says.
+  const spoken = result.variant_spoken?.replace(/\s+/g, ' ').trim()
+  if (spoken && validateTextCharacters(spoken, 'variant_spoken', 'variant_spoken').length === 0) out.spoken = spoken
 
   const price = cleanDecimal(result.price)
   if (price) out.price = price

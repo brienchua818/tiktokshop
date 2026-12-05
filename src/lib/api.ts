@@ -179,6 +179,24 @@ async function fn<T>(name: string, body: Record<string, unknown>): Promise<T> {
 }
 
 /** What a successful push reports back. */
+/**
+ * The team's style for the AI name (Studio): the identifier and the room
+ * left beside it, the shared word list, and names to copy the pattern of.
+ * Every field is optional and the function caps each again.
+ */
+export interface VariantStyle {
+  identifier?: string
+  /** Characters the name may use: 50 less the identifier and its space. */
+  max_len?: number
+  /** This listing's earlier names, newest first, identifiers off. */
+  examples?: string[]
+  /** Other names the team listed lately, newest first. */
+  team_examples?: string[]
+  vocab?: { tabs: { n: string; w: string[] }[]; sizes: string[] }
+  /** What the field holds already. */
+  typed?: string
+}
+
 export interface PushResult {
   mode: 'variation_added' | 'listing_created'
   listing_id: string
@@ -1200,12 +1218,15 @@ export const api = {
    * `productName` is the listing's own title, passed so the answer
    * distinguishes this piece rather than repeating what the listing says.
    */
-  variantFromPhoto: (imageBase64: string, productName?: string, hint?: string) =>
+  variantFromPhoto: (imageBase64: string, productName?: string, hint?: string, style?: VariantStyle) =>
     fn<{ variant_name: string; material: string | null; problems: string[] }>('ai-variant', {
       image_base64: imageBase64,
       image_mime: 'image/jpeg',
       product_name: productName,
       hint,
+      // Studio only: the team's words and names, so the answer reads like the
+      // team wrote it. An older function ignores it.
+      ...(style ? { style } : {}),
     }),
 
   /** Recording to fields. Accepts English, Mandarin or both; returns English. */
@@ -1215,6 +1236,8 @@ export const api = {
         transcript_english: string
         unintelligible: boolean
         dropped: string[] | null
+        /** The words said for the item, size included, as said (newer function only). */
+        variant_spoken?: string | null
       }
     >('ai-voice', { audio_base64: audioBase64, audio_mime: audioMime }),
 }

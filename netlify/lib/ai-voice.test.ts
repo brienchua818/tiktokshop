@@ -227,3 +227,32 @@ describe('normaliseVoiceResult — Chinese must never reach the form', () => {
     expect(validateTitle(`A1-${out.name}`)).toEqual([])
   })
 })
+
+describe('variant_spoken (the item as said, for Studio to snap)', () => {
+  it('is passed through tidied, size and all, beside the usual fields', () => {
+    const out = normaliseVoiceResult(
+      result({
+        product_name: 'Seat Cushion',
+        variant_name: 'Velvet Blue',
+        variant_spoken: '  forty by forty  seat cushion velvet blue ',
+        price: '18.90',
+      }),
+    )
+    expect(out.spoken).toBe('forty by forty seat cushion velvet blue')
+    expect(out.variant).toBe('Velvet Blue')
+    expect(out.name).toBe('Seat Cushion')
+  })
+
+  it('a non-English one is withheld without changing what dropped says or asking again', () => {
+    const r = result({ product_name: 'Seat Cushion', variant_spoken: '四十乘四十 坐垫' })
+    expect(nonEnglishFields(r)).toEqual([])
+    const out = normaliseVoiceResult(r)
+    expect(out.spoken).toBeUndefined()
+    expect(out.dropped).toBeUndefined()
+    expect(out.name).toBe('Seat Cushion')
+  })
+
+  it('absent from an older answer: nothing changes', () => {
+    expect(normaliseVoiceResult(result({ product_name: 'Rattan Tray' }))).toEqual({ name: 'Rattan Tray' })
+  })
+})

@@ -254,6 +254,6 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-WPD-20` | WordPad.gs:367 | wordPadEdit ops are not JSON. |
 | `TS-WPD-21` | WordPad.gs:376 | Could not save the word pad: |
 | `TS-WPD-22` | WordPad.gs:433 | Word pad predictions could not be built: |
-| `TS-WPD-23` | WordPad.gs:671 | Could not cache the word pad predictions: |
+| `TS-WPD-23` | WordPad.gs:777 | Could not cache the word pad predictions: |
 | `TS-WPD-24` | WordPad.gs:170 | Could not read the word pad to change it ( ). Nothing was changed; the phone sends it again. |
 | `TS-WPD-25` | WordPad.gs:177 | could not be read back for an edit ( |

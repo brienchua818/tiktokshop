@@ -151,3 +151,16 @@ describe('extractFromVoice — enforcing English', () => {
     expect(out.unintelligible).toBe(true)
   })
 })
+
+describe('extractFromVoice — the item as said', () => {
+  it('asks for variant_spoken with the size kept, and a Chinese one alone costs no second call', async () => {
+    generateContent.mockResolvedValueOnce(reply({ variant_spoken: '四十乘四十 坐垫' }))
+    const out = await extractFromVoice('AAAA', 'audio/webm')
+    expect(generateContent).toHaveBeenCalledTimes(1)
+    expect(out.variant_spoken).toBe('四十乘四十 坐垫')
+    expect(promptOf(0)).toMatch(/variant_spoken: .*INCLUDING any size/)
+    const schema = generateContent.mock.calls[0]![0].config.responseSchema
+    expect(schema.properties.variant_spoken.type).toBe('STRING')
+    expect(schema.required).not.toContain('variant_spoken')
+  })
+})

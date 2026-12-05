@@ -26,6 +26,8 @@ export default withIdToken(async (request, _ctx, raw) => {
   return json({
     title: fields.name ?? null,
     variant_name: fields.variant ?? null,
+    // The item as said, size included: Studio snaps it to the team's words.
+    variant_spoken: fields.spoken ?? null,
     price: fields.price ?? null,
     stock: fields.stock ?? null,
     // Echoed back so a mishearing is visible to the operator rather than

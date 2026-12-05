@@ -172,6 +172,47 @@ describe('the word pad store', () => {
     expect(getWordPadState().refused).toMatch(/TS-WPD-13/)
   })
 
+  it('an edit with a word over the limit is said and never queued, so the rest of the queue is safe', async () => {
+    wordPadEdit.mockResolvedValue({ config: server(), applied: 1, ignored: [] })
+    editWordPad([
+      { op: 'addWord', tab: 'Style', word: 'Supercalifragilisticexpialidocious' },
+      { op: 'addWord', tab: 'Colour', word: 'teal' },
+    ])
+    expect(getWordPadState().refused).toMatch(/longer than 30 characters/)
+    expect(getWordPadState().pending.map((o) => (o as { word: string }).word)).toEqual(['teal'])
+    expect(getWordPadState().config.tabs.some((t) => t.w.includes('Supercalifragilisticexpialidocious'))).toBe(false)
+    await flush()
+    expect(wordPadEdit.mock.calls[0]![1].map((o: { word: string }) => o.word)).toEqual(['teal'])
+    editWordPad([{ op: 'addWord', tab: 'Colour', word: '   ' }])
+    expect(getWordPadState().refused).toMatch(/empty word/)
+  })
+
+  it('a batch refused for one op\'s text (TS-WPD-01 to -03) drops only that op and sends the rest again', async () => {
+    // A queue saved before ops were checked on the way in.
+    localStorage.setItem(
+      PENDING_KEY,
+      JSON.stringify([
+        { op: 'addWord', tab: 'Colour', word: 'teal', id: 'a' },
+        { op: 'addWord', tab: 'Style', word: 'Supercalifragilisticexpialidocious', id: 'b' },
+        { op: 'addWord', tab: 'Material', word: 'terracotta', id: 'c' },
+      ]),
+    )
+    resetWordPadStore()
+    wordPadEdit.mockImplementation(async (_v: number, ops: { word: string }[]) => {
+      if (ops.some((o) => o.word.length > 30)) throw new ApiError(400, 'The word is longer than 30 characters.', 'TS-WPD-02')
+      return { config: applyOps(server(), ops as never).config, applied: ops.length, ignored: [] }
+    })
+    await flushWordPad()
+    await flush()
+    expect(wordPadEdit).toHaveBeenCalledTimes(2)
+    expect(wordPadEdit.mock.calls[1]![1].map((o: { id: string }) => o.id)).toEqual(['a', 'c'])
+    const s = getWordPadState()
+    expect(s.pending).toEqual([])
+    expect(s.refused).toMatch(/TS-WPD-02/)
+    expect(s.config.tabs.find((t) => t.n === 'Colour')!.w).toContain('teal')
+    expect(s.config.tabs.find((t) => t.n === 'Material')!.w).toContain('terracotta')
+  })
+
   it('a save or read failure on the backend (TS-WPD-21, TS-WPD-24) keeps the edit queued, with its id', async () => {
     for (const code of ['TS-WPD-21', 'TS-WPD-24']) {
       localStorage.clear()

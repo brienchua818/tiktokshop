@@ -189,6 +189,14 @@ describe('Voice in the team’s words', () => {
     expect(field().value).toBe('3pcs Knife set')
   })
 
+  it('Studio (safer pass): a stock heard is not taken off a count after "set of"', async () => {
+    setSkin('studio')
+    await render()
+    voice.fields = { spoken: 'bowls set of four', stock: 4, price: '20' }
+    await click('Voice')
+    expect(field().value).toBe('Bowls set of 4')
+  })
+
   it('Classic: exactly as before — the variant as heard, never snapped, no undo', async () => {
     setSkin('classic')
     await render()
@@ -253,6 +261,28 @@ describe('AI name in team style', () => {
     variantFromPhoto.mockResolvedValue({ variant_name: 'Velvet Seat Cushion 40x40cm, Blue', material: null, problems: [] })
     await click('AI name')
     expect(field().value).toBe('(40x40cm) Seat cushion velvet blue')
+  })
+
+  it('Studio (safer pass): text typed while the AI is reading is kept, and the answer does not replace it', async () => {
+    setSkin('studio')
+    await render()
+    let answer: (v: unknown) => void = () => {}
+    variantFromPhoto.mockReturnValue(new Promise((r) => (answer = r)))
+    await click('Shoot')
+    await click('AI name')
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      set.call(field(), 'Kori plate')
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => answer({ variant_name: '40 x 40 cm Seat Cushion, Velvet, Blue', material: null, problems: [] }))
+    for (let i = 0; i < 5; i++) await flush()
+    expect(field().value).toBe('Kori plate')
+    expect(btn(/^Undo snap/)).toBeUndefined()
+    // Untouched, the answer lands as before.
+    variantFromPhoto.mockResolvedValue({ variant_name: 'Quilt cover turquoise (270x220cm)', material: null, problems: [] })
+    await click('AI name')
+    expect(field().value).toBe('(270x220cm) Quilt cover turquoise')
   })
 
   it('Studio: a failure leaves the field as typed and says so', async () => {

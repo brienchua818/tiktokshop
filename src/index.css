@@ -729,6 +729,17 @@ html.wp-open .wp-sheet-spacer {
   gap: 4px;
   overflow-y: auto;
   min-height: 0;
+  scrollbar-width: none;
+  /* Tabs that do not fit fade out at the foot, so a tab below (Offer on an
+     iPad on its side) is plainly there to scroll to, as .wp-cats fades at
+     its right edge. The padding lets the last tab scroll clear of the fade,
+     and is empty space when every tab fits. */
+  padding-bottom: 24px;
+  -webkit-mask: linear-gradient(180deg, #000 calc(100% - 24px), transparent);
+  mask: linear-gradient(180deg, #000 calc(100% - 24px), transparent);
+}
+.wp-vtabs::-webkit-scrollbar {
+  display: none;
 }
 .wp-wscroll {
   overflow-y: auto;

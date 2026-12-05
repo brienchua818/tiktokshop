@@ -101,6 +101,7 @@ const UNITS: Record<string, string> = {
   santimeter: 'cm',
   mm: 'mm', millimetre: 'mm', millimetres: 'mm', millimeter: 'mm', millimeters: 'mm',
   inch: 'inch', inches: 'inch', inchs: 'inch',
+  ft: 'ft', feet: 'ft', foot: 'ft',
   l: 'L', el: 'L', ltr: 'L', ltrs: 'L', litre: 'L', litres: 'L', liter: 'L', liters: 'L', leter: 'L',
   ml: 'ml', millilitre: 'ml', milliliter: 'ml', millilitres: 'ml', milliliters: 'ml',
   m: 'mtr', mtr: 'mtr', mtrs: 'mtr', metre: 'mtr', metres: 'mtr', meter: 'mtr', meters: 'mtr',
@@ -108,7 +109,7 @@ const UNITS: Record<string, string> = {
   kg: 'kg', kgs: 'kg', kilo: 'kg', kilos: 'kg', kilogram: 'kg', kilograms: 'kg',
 }
 /** Units a size may carry; anything else on a size is read as cm. */
-const DIM_UNITS = new Set(['cm', 'mm', 'inch', 'mtr'])
+const DIM_UNITS = new Set(['cm', 'mm', 'inch', 'mtr', 'ft'])
 
 type Item =
   | { k: 'w'; t: string; orig: string }
@@ -123,7 +124,11 @@ type Item =
  * grammar only: "two seventy" stops after "two", and the caller decides
  * whether the pair is 270 (inside a size) or two numbers.
  */
-function readNumber(toks: string[], i: number, light = false): { value: number; end: number; single: boolean; words: boolean } | null {
+function readNumber(
+  toks: string[],
+  i: number,
+  light = false,
+): { value: number; end: number; single: boolean; words: boolean; text?: string } | null {
   let total = 0
   let cur = 0
   let got = false
@@ -134,7 +139,7 @@ function readNumber(toks: string[], i: number, light = false): { value: number; 
   // An AI answer writes its numbers: "Two tone vase" stays as written.
   if (light) {
     const w = toks[i]
-    return w !== undefined && DIGIT.test(w) ? { value: Number(w), end: i + 1, single: false, words: false } : null
+    return w !== undefined && DIGIT.test(w) ? { value: Number(w), end: i + 1, single: false, words: false, text: w } : null
   }
   while (j < toks.length) {
     const w = toks[j]!
@@ -217,7 +222,9 @@ function readNumber(toks: string[], i: number, light = false): { value: number; 
     break
   }
   if (!got) return null
-  return { value: total + cur, end: j, single: count === 1 && last === 'one', words }
+  // Digits alone are kept as written: "007", "2.50", a long code.
+  const text = count === 1 && last === 'digit' ? toks[i] : undefined
+  return { value: total + cur, end: j, single: count === 1 && last === 'one', words, ...(text ? { text } : {}) }
 }
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3))))
@@ -279,6 +286,12 @@ function vowelSound(w: string): string {
     .replace(/a[iy]/g, 'E')
 }
 
+/** The first vowel sound after the first letter ("qu" read as k): "salver" a, "silver" i, "quilt" i. */
+function firstVowel(w: string): string {
+  const m = /[aeiouy]/.exec(vowelSound(w.replace(/^qu/, 'k')).slice(1).replace(/[UIE]/g, (c) => c.toLowerCase()))
+  return m ? m[0] : ''
+}
+
 /** The first sound, accent-tolerant: c/k/q, s/z, v/w/b, f/p, and any vowel. */
 function firstSound(w: string): string {
   return skeleton(w)[0] ?? ''
@@ -313,6 +326,10 @@ const PROTECTED = new Set([
   'angel', 'ankle', 'oval', 'evil', 'navel', 'novel', 'naval', 'medal', 'model', 'middle', 'mini', 'many', 'money',
   'mono', 'menu', 'rectangular', 'square', 'squared', 'squire', 'sphere', 'spare', 'super', 'paper', 'pepper',
   'proper', 'copper', 'cover', 'clover', 'glover', 'glove', 'gloves', 'globe', 'punk', 'pond', 'poke',
+  // Real words a letter from a pad word: "gas stove" is not "Gas stone",
+  // "metal chain" not "Metal chair", "scone" not "Stone".
+  'stove', 'stoves', 'chain', 'chains', 'spool', 'spools', 'quiet', 'quite', 'char', 'salver', 'salvers', 'scone',
+  'scones', 'orang', 'spoil', 'spill', 'chin', 'charm', 'chart', 'shore', 'shower', 'flower', 'flour', 'floor',
   // (Pad words are here too: a word said exactly is never bent onto another.)
 ])
 
@@ -323,12 +340,19 @@ function wordMatch(h: string, t: string, inPhrase: boolean): { q: Quality; plura
   if (h === t) return { q: 3, plural: false }
   if (/^[a-z]+$/.test(h) && /^[a-z]+$/.test(t) && (singularWord(h) === t || pluralWord(t) === h)) return { q: 2, plural: true }
   if (!/^[a-z]+$/.test(h) || !/^[a-z]/.test(t)) return { q: 0, plural: false }
-  if (!inPhrase && PROTECTED.has(h)) return { q: 0, plural: false }
+  // A protected word is never bent on its own, and inside a phrase only to
+  // a word of the same consonant skeleton (an accent: "sit kushan" is "seat
+  // cushion"), never across a consonant ("metal chain" is not "metal chair").
+  if (PROTECTED.has(h) && (!inPhrase || skeleton(h) !== skeleton(t))) return { q: 0, plural: false }
   if (firstSound(h) !== firstSound(t)) return { q: 0, plural: false }
   const fh = fold(h)
   const ft = fold(t)
   const d = lev(fh, ft)
-  if (ft.length >= 5 && d <= (ft.length >= 8 ? 2 : 1)) return { q: 1, plural: false }
+  // On its own, one letter swapped for another is a different word unless
+  // the two sound alike ("velwet"/"velvet", "organiser"/"organizer"):
+  // "stove" is not "stone", "spool" not "stool", "quiet" not "quilt".
+  const swapOk = inPhrase || fh.length !== ft.length || skeleton(fh) === skeleton(ft)
+  if (ft.length >= 5 && d <= (ft.length >= 8 ? 2 : 1) && swapOk) return { q: 1, plural: false }
   // The same word spelt another way for the same sound: "poof"/"pouf".
   if (fh.length >= 4 && vowelSound(fh) === vowelSound(ft)) return { q: 1, plural: false }
   // A non-rhotic ending: "coasta" is "coaster", "organisa" "organizer".
@@ -349,9 +373,10 @@ function wordMatch(h: string, t: string, inPhrase: boolean): { q: Quality; plura
   // skeleton (four sounds: "turkois"/"turquoise") with at most three edits.
   // Inside a phrase the other words vouch for it: "sit kushan" is "seat
   // cushion" at three edits.
+  // On its own the first vowel must agree too: "salver" is not "silver".
   const ok = inPhrase
     ? (st.length >= 2 && d <= 2) || (st.length >= 3 && d <= 3)
-    : (st.length >= 3 && d <= 1) || (st.length >= 4 && d <= 3)
+    : ((st.length >= 3 && d <= 1) || (st.length >= 4 && d <= 3)) && firstVowel(fh) === firstVowel(ft)
   return ok ? { q: 1, plural: false } : { q: 0, plural: false }
 }
 
@@ -420,17 +445,35 @@ function bestPhrase(
 
 /** Hesitations and tags: dropped wherever they are said. */
 const HESITATIONS = new Set([
-  'uh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'eh', 'hmm', 'okay', 'ok', 'lah', 'leh', 'la', 'po', 'ji', 'haan',
+  'uh', 'um', 'umm', 'uhm', 'er', 'erm', 'ah', 'eh', 'hmm', 'okay', 'ok', 'lah', 'leh', 'ji', 'haan',
   // Singlish particles and exclamations: never a word of a name.
   'lor', 'meh', 'hor', 'sia', 'wah', 'walao', 'aiyah', 'aiya', 'aiyo', 'aiyoh', 'alamak', 'liddat', 'abit',
 ])
 /**
  * Said at the very end and dropped there only (repeatedly, so "brand new one
- * lor" loses both): "mah" may start a word pair elsewhere ("mah jong").
+ * lor" loses both): "mah" may start a word pair elsewhere ("mah jong"), and
+ * so may "la" and "po" ("La la land", "PO box").
  */
-const TRAIL_PARTICLES = new Set(['mah'])
-/** Words before a trailing "one" that make it part of the name: "All in one", "Size one", "41". */
-const ONE_KEEPS = new Set(['in', 'of', 'no', 'number', 'size', 'type', 'grade', 'part', 'model', 'version', 'and', 'or', 'any', 'every'])
+const TRAIL_PARTICLES = new Set(['mah', 'la', 'po'])
+/**
+ * Words before a trailing "one" that make it part of the name: "All in one",
+ * "Size one", "41", a size side ("25 by 25 by one") and an offer ("set of
+ * two plus one", "buy two get one").
+ */
+const ONE_KEEPS = new Set([
+  'in', 'of', 'no', 'number', 'size', 'type', 'grade', 'part', 'model', 'version', 'and', 'or', 'any', 'every',
+  'by', 'x', 'into', 'cross', 'multiply', 'multiplied', 'times', 'bye', 'plus', 'get', 'buy',
+])
+/**
+ * Words a spoken number counts: "a four seater sofa" on A4 is a 4 seater
+ * sofa, not the identifier, as "a seven piece knife set" is 7pcs.
+ */
+const COUNT_NOUNS = new Set([
+  'seater', 'seaters', 'tier', 'tiers', 'layer', 'layers', 'drawer', 'drawers', 'door', 'doors', 'pack', 'packs',
+  'star', 'stars', 'step', 'steps', 'shelf', 'shelves', 'piece', 'pieces', 'way', 'ways', 'ply', 'in', 'of',
+  'burner', 'burners', 'tone', 'slot', 'slots', 'compartment', 'compartments', 'hook', 'hooks', 'pocket', 'pockets',
+  'pair', 'pairs', 'speed', 'speeds', 'level', 'levels', 'cup', 'cups', 'set', 'sets',
+])
 /**
  * The spoken framing before the item ("so the next item is …"): dropped only
  * before the first word that stays. Later in the name they are words: "All
@@ -471,6 +514,8 @@ function dropIdentifier(toks: string[], identifier: string | undefined): { start
   const prefix = m[1]!.toLowerCase()
   const seq = Number(m[2])
   const at = (i: number): number => {
+    // Written whole by the speech model: "A3", "a03".
+    if (toks[i] !== undefined && /\d/.test(toks[i]!) && stripIdentifier(toks[i]!, identifier) === '') return i + 1
     let k = i
     if (toks[k] === prefix) k += 1
     else if (prefix.length > 1 && toks.slice(k, k + prefix.length).join('') === prefix) k += prefix.length
@@ -484,7 +529,9 @@ function dropIdentifier(toks: string[], identifier: string | undefined): { start
   const e = at(0)
   if (e > 0 && e < toks.length) {
     const nxt = toks[e]!
-    if (!Object.prototype.hasOwnProperty.call(UNITS, nxt) && !BY.has(nxt)) return { start: e, end: toks.length }
+    if (!Object.prototype.hasOwnProperty.call(UNITS, nxt) && !BY.has(nxt) && !COUNT_NOUNS.has(nxt)) {
+      return { start: e, end: toks.length }
+    }
   }
   for (let i = Math.max(1, toks.length - 6); i < toks.length; i++) {
     if (at(i) === toks.length) return { start: 0, end: i }
@@ -586,7 +633,7 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
   for (let i = t.length - 1; i > 0; i--) {
     if (!MONEY.has(t[i]!)) continue
     let k = i
-    while (k > 0 && (isNumberWord(t[k - 1]) || t[k - 1] === 'and' || t[k - 1] === 'point')) k--
+    while (k > 0 && (isNumberWord(t[k - 1]) || /^(and|point|hundred|thousand)$/.test(t[k - 1]!))) k--
     if (k < i) {
       t.splice(k, i - k + 1)
       o.splice(k, i - k + 1)
@@ -607,14 +654,31 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
     // Emoji never belong in a name (TikTok refuses them): dropped.
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
     .replace(/[×✕✖]/g, ' x ')
+    // Feet and inch marks straight after a number: 5'x7' is 5x7ft, 10.5" is
+    // 10.5 inch. Not an apostrophe in a word ("90's", "Rock'n'roll").
+    .replace(/(\d)\s*(?:"|”|''|″)(?!(?!x\s*\d)[a-z])/gi, '$1 inch ')
+    .replace(/(\d)\s*['’′](?!(?!x\s*\d)[a-z])/gi, '$1 ft ')
+    .replace(/(\s(?:inch|ft)\s+)x(?=\s*\d)/gi, '$1x ')
     .replace(/[“”"‘`]/g, ' ')
   s = light ? s.replace(/’/g, "'") : s.replace(/[’']/g, '')
   s = s
+    // Numbers as written: "1,200" is 1200, "30,5x20,5cm" is 30.5x20.5cm and
+    // ".75L" is 0.75L, before commas and stray dots become spaces.
+    .replace(/(^|[^\d.,])(\d{1,3}(?:,\d{3})+)(?![\d,])/g, (_m, a: string, n: string) => a + n.replace(/,/g, ''))
+    .replace(/(\d),(\d{1,2})(?=[a-z×*]|\s*x\s*\d)/gi, '$1.$2')
+    .replace(/(^|[\s(x*])\.(\d)/gi, '$10.$2')
     .replace(/[,;:!?()[\]{}|]/g, ' ')
     .replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
-    .replace(/(\d)\s*[x*]\s*(?=\d)/gi, '$1 x ')
-    .replace(/(\d)([a-z])/gi, '$1 $2')
-    .replace(/([a-z])(\d)/gi, '$1 $2')
+    .replace(/(\d)\s*[x*]\s*(?=\.?\d)/gi, '$1 x ')
+  // A number and its unit come apart ("40cm" is 40 cm, "6pcs" 6 pcs). Any
+  // other mix of letters and digits is a code, kept whole as written: "3D",
+  // "S24", "4K", "E27", "B12", "2in1" (a spoken identifier, "A3", is
+  // dropped whole by dropIdentifier).
+  s = s
+    .replace(/(^|[^a-z\d.])(\d+(?:\.\d+)?)([a-z]+)(?![a-z\d])/gi, (m, a: string, n: string, u: string) =>
+      Object.prototype.hasOwnProperty.call(UNITS, u.toLowerCase()) || /^(in|ft)$/i.test(u) ? `${a}${n} ${u}` : m,
+    )
+    .replace(/(^|\s)x(?=\d)/gi, '$1x ')
     .replace(/(^|\s)-+(?=\s|$)/g, ' ')
   // "fo-ty" is one number word said in two beats: joined, not split.
   if (!light) {
@@ -656,7 +720,7 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
   while (i < toks.length) {
     const n = readNumber(toks, i, light)
     if (n) {
-      items.push({ k: 'num', v: fmt(n.value), single: n.single, words: n.words, lone: n.end - i === 1 && toks[i] === 'one' })
+      items.push({ k: 'num', v: n.text ?? fmt(n.value), single: n.single, words: n.words, lone: n.end - i === 1 && toks[i] === 'one' })
       i = n.end
       continue
     }
@@ -681,6 +745,9 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
     }
     if (j > 0 && isNumAt(j - 1) && isUnit(it.t)) {
       items[j] = { k: 'unit', u: UNITS[it.t]!, orig: it.orig }
+    } else if (light && it.t === 'in' && j > 0 && isNumAt(j - 1) && !isNumAt(j + 1)) {
+      // Written "5x7in" is inches; "2 in 1" is not.
+      items[j] = { k: 'unit', u: 'inch', orig: it.orig }
     }
   }
   // A lone "one" is a number only beside a size word or a unit: "next one is
@@ -791,6 +858,11 @@ export function snapSpoken(
   const tidied = tidy(text, light)
   let toks = tidied.toks
   let orig = tidied.orig
+  if (light && toks.length > 1 && opts.identifier && stripIdentifier(orig[orig.length - 1]!, opts.identifier) === '') {
+    // An AI answer that put the identifier at the end: "Cushion blue A7".
+    toks = toks.slice(0, -1)
+    orig = orig.slice(0, -1)
+  }
   if (!light) {
     const { start, end } = dropIdentifier(toks, opts.identifier)
     const prepped = voicePrep(toks.slice(start, end), orig.slice(start, end), config)
@@ -869,7 +941,8 @@ export function snapSpoken(
         continue
       }
       const o = run[i]!.orig
-      const keepCase = isAcronym(o) || (light && !titleCase) || (/^[A-Z]$/.test(o) && parts.length > 0)
+      const keepCase =
+        isAcronym(o) || (light && !titleCase) || (/^[A-Z]$/.test(o) && parts.length > 0) || (/\d/.test(o) && /[A-Z]/.test(o))
       parts.push({ text: keepCase ? o : w, kind: 'word', known: false })
       if (/^[a-z]{3,}$/i.test(w)) unknown.push(w)
       i++
@@ -949,6 +1022,41 @@ export function snapSpoken(
   const budget = opts.max ?? VALUE_NAME_MAX - (opts.identifier ? opts.identifier.trim().length + 1 : 0)
   if (name.length > budget) name = fitName(name, config, budget)
   return { name, snapped, unknown }
+}
+
+/**
+ * A snapped spoken name without the price and stock the AI also heard, when
+ * they were left on its end: "Seat cushion velvet blue 25 4pcs" with price
+ * 25 and stock 4 is "Seat cushion velvet blue". Only at the end, only the
+ * very numbers heard, and never a count that is part of the name: "3pcs
+ * Knife set", "6pcs" with a stock of 4, and "Bowls set of 4" with a stock
+ * of 4 all stay.
+ */
+export function withoutPriceAndStock(name: string, heard: { price?: string; stock?: number }): string {
+  let out = name.trim()
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // A number straight after one of these is the name's own count.
+  const counted = /(?:^|\s)(?:of|set|sets|pack|packs|pair|pairs|box|boxes|bundle|lot|x|by|plus|get|buy|size|no|number)$/i
+  const cut = (re: RegExp) => {
+    const m = re.exec(out)
+    if (!m) return
+    const before = out.slice(0, m.index)
+    if (counted.test(before)) return
+    out = before
+  }
+  for (let guard = 0; guard < 3; guard++) {
+    const before = out
+    if (heard.stock !== undefined && Number.isFinite(heard.stock)) {
+      cut(new RegExp(`\\s+${heard.stock}\\s*(?:pcs|units?|stocks?|sets?)?$`, 'i'))
+    }
+    const p = heard.price ? Number(heard.price) : NaN
+    if (Number.isFinite(p) && p > 0) {
+      const forms = [...new Set([heard.price!, String(p), p.toFixed(2)])].map(esc).join('|')
+      cut(new RegExp(`\\s+(?:\\$\\s*)?(?:${forms})(?:\\s*(?:dollars?|sgd))?$`, 'i'))
+    }
+    if (out === before) break
+  }
+  return out.trim()
 }
 
 // ---------------------------------------------------------------------------

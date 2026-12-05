@@ -10,6 +10,8 @@ import {
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
   VALUE_NAME_MAX,
+  STOCK_MIN,
+  STOCK_MAX,
   type CostCurrency,
   type Violation,
 } from '../lib/tiktok-rules'
@@ -20,6 +22,7 @@ import Icon from '../ui/Icon'
 import CostField, { useCost } from './CostField'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
+import BulkCamera from './BulkCamera'
 
 /**
  * Studio only, and loaded only there (as the listing screen loads the word
@@ -31,20 +34,17 @@ const WordPadField = lazy(loadWordPad)
 const BulkStrip = lazy(loadStrip)
 const NO_EARLIER: readonly EarlierName[] = []
 
-/** Three tiles a row on a phone, four from 640 px: where the design strip goes. */
-function useCols(): number {
-  const query = '(min-width: 640px)'
-  const read = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(query).matches ? 4 : 3)
-  const [cols, setCols] = useState(read)
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return
-    const mq = window.matchMedia(query)
-    const on = () => setCols(mq.matches ? 4 : 3)
-    mq.addEventListener?.('change', on)
-    return () => mq.removeEventListener?.('change', on)
-  }, [])
-  return cols
+/**
+ * A photo's quantity as typed, as a number for validateStock: digits only, so
+ * "2.5", "-1" and "" are all refused rather than quietly read as 2, 1 or 0.
+ */
+export function parseQty(qty: string): number {
+  const t = qty.trim()
+  return /^\d+$/.test(t) ? Number(t) : Number.NaN
 }
+
+/** How many recent shots the camera's strip shows. */
+const CAMERA_THUMBS = 12
 
 /**
  * The shared details of a batch: everything Bulk Add asks for once.
@@ -56,6 +56,11 @@ function useCols(): number {
 export interface BulkDetails {
   name: string
   price: string
+  /**
+   * Classic's shared stock. Studio asks per photo instead (Brien, 5 Dec) and
+   * carries this through untouched, so details saved by either skin load in
+   * the other.
+   */
   stock: string
   cost: string
   currency?: CostCurrency
@@ -83,6 +88,11 @@ interface BulkPhoto {
   small: Blob | null
   /** Optional words that tell this piece from the others, e.g. "peacock". */
   design: string
+  /**
+   * Studio: how many of this one are available, as typed (Brien, 5 Dec:
+   * "blue, qty 1; yellow, qty 3"). Classic uses the shared stock instead.
+   */
+  qty: string
 }
 
 /**
@@ -193,7 +203,6 @@ export default function BulkAdd({
   const [stripAuto, setStripAuto] = useState(true)
   const [stripUndo, setStripUndoState] = useState<StripUndo | null>(null)
   const stripUndoRef = useRef<StripUndo | null>(null)
-  const cols = useCols()
 
   useEffect(() => {
     if (studio) {
@@ -277,7 +286,11 @@ export default function BulkAdd({
       name.trim() && photo.design.trim()
         ? validateVariantName(full).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
         : []
-    return { identifier, words, full, valueName, problems: tileProblems }
+    // Studio: this photo's own quantity, checked as the shared stock was.
+    const qtyProblems: Violation[] = studio
+      ? validateStock(parseQty(photo.qty)).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
+      : []
+    return { identifier, words, full, valueName, problems: tileProblems, qtyProblems }
   })
 
   // The preview shows the longest name, the one most likely to be too long.
@@ -292,6 +305,41 @@ export default function BulkAdd({
     : sampleValueName
   const shownProblems = longest && longest.problems.length > 0 ? longest.problems : variantProblems
 
+  /**
+   * One square JPEG into the batch: a small copy for the tile, the full one
+   * kept for the queue. False when the screen closed meanwhile.
+   */
+  async function addSquare(blob: Blob): Promise<boolean> {
+    // Forty full-size images decoded in a grid is what makes a phone
+    // reload the page mid-batch. The tile gets a small copy; the full
+    // one waits, encoded, for the queue.
+    let small: Blob | null = null
+    try {
+      small = await toSquareJpeg(blob, { target: PREVIEW_PX, quality: 0.7 })
+    } catch {
+      /* the full one will do for the tile */
+    }
+    const url = URL.createObjectURL(small ?? blob)
+    if (!alive.current) {
+      URL.revokeObjectURL(url)
+      return false
+    }
+    urls.current.push(url)
+    const photo: BulkPhoto = { id: nextId.current++, blob, url, small, design: '', qty: '1' }
+    // Added as each one finishes, so forty photos show up one by one
+    // rather than all at once after a long blank wait.
+    setPhotos((prev) => [...prev, photo])
+    return true
+  }
+
+  /** Studio's in-app camera: each shot is already square (captureFrame). */
+  const addShot = useCallback(async (blob: Blob) => {
+    setError('')
+    await addSquare(blob)
+    // addSquare reads only refs and setters, so this stays stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   async function addFiles(files: FileList | null) {
     if (!files?.length) return
     setError('')
@@ -305,25 +353,7 @@ export default function BulkAdd({
           // Same square-crop path as a live capture, so a gallery photo and a
           // camera shot reach TikTok identically.
           const blob = await toSquareJpeg(file)
-          // Forty full-size images decoded in a grid is what makes a phone
-          // reload the page mid-batch. The tile gets a small copy; the full
-          // one waits, encoded, for the queue.
-          let small: Blob | null = null
-          try {
-            small = await toSquareJpeg(blob, { target: PREVIEW_PX, quality: 0.7 })
-          } catch {
-            /* the full one will do for the tile */
-          }
-          const url = URL.createObjectURL(small ?? blob)
-          if (!alive.current) {
-            URL.revokeObjectURL(url)
-            return
-          }
-          urls.current.push(url)
-          const photo: BulkPhoto = { id: nextId.current++, blob, url, small, design: '' }
-          // Added as each one finishes, so forty photos show up one by one
-          // rather than all at once after a long blank wait.
-          setPhotos((prev) => [...prev, photo])
+          if (!(await addSquare(blob))) return
         } catch {
           skipped.push(file.name)
         }
@@ -383,6 +413,11 @@ export default function BulkAdd({
     setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, design } : p)))
   }, [])
 
+  /** Studio: one photo's quantity, typed or stepped. */
+  const setQty = useCallback((id: number, qty: string) => {
+    setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, qty } : p)))
+  }, [])
+
   /** Studio: make a photo the one being named; `focus` moves the keyboard to its box (inside the tap, for iOS). */
   const activate = useCallback((id: number, focus = false) => {
     setActiveId(id)
@@ -438,7 +473,8 @@ export default function BulkAdd({
     ...tiles.flatMap((t) => t.problems),
     ...validatePrice(price),
     ...(costSupported ? validateCost(unitCost.cost) : []),
-    ...validateStock(Number.parseInt(stock, 10)),
+    // Studio asks each photo for its own quantity; Classic shares one stock.
+    ...(studio ? tiles.flatMap((t) => t.qtyProblems) : validateStock(Number.parseInt(stock, 10))),
     ...(photos.length === 0 ? [{ field: 'photos', message: 'Add at least one photo.' }] : []),
   ]
   // Every reason List is greyed out, beside it. The empty grid is left out:
@@ -548,7 +584,8 @@ export default function BulkAdd({
             variant_name: words,
             price,
             ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
-            stock: Number.parseInt(stock, 10),
+            // Studio: this photo's own quantity (Brien, 5 Dec). Classic: the shared stock.
+            stock: studio ? parseQty(photo.qty) : Number.parseInt(stock, 10),
             weight_kg: DEFAULT_WEIGHT_KG,
             dimensions: { ...DEFAULT_DIMENSIONS },
             include_dims_in_title: false,
@@ -640,22 +677,34 @@ export default function BulkAdd({
           photos" never offered one (Brien, 29 Nov). "Take photo" opens the
           camera straight away (`capture`) and adds one shot each time, so a
           batch can be shot, picked, or both. */}
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          onClick={() => shootRef.current?.click()}
+      {studio ? (
+        <BulkCamera
+          onShot={addShot}
+          onChoose={() => fileRef.current?.click()}
+          onFallback={() => shootRef.current?.click()}
+          count={photos.length}
+          thumbs={photos.slice(-CAMERA_THUMBS).map((p) => p.url)}
+          nextIdentifier={idAt(photos.length)}
           disabled={pickDisabled}
-          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
-        >
-          Take photo
-        </button>
-        <button
-          onClick={() => fileRef.current?.click()}
-          disabled={pickDisabled}
-          className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
-        >
-          Choose photos
-        </button>
-      </div>
+        />
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            onClick={() => shootRef.current?.click()}
+            disabled={pickDisabled}
+            className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
+          >
+            Take photo
+          </button>
+          <button
+            onClick={() => fileRef.current?.click()}
+            disabled={pickDisabled}
+            className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
+          >
+            Choose photos
+          </button>
+        </div>
+      )}
       <input
         ref={shootRef}
         type="file"
@@ -691,10 +740,11 @@ export default function BulkAdd({
         // in the grid after the row with that photo.
         const fallback = photos.find((p) => !p.design.trim()) ?? photos[0]!
         const active = photos.some((p) => p.id === activeId) ? activeId! : fallback.id
-        const ai = photos.findIndex((p) => p.id === active)
-        const stripAfter = Math.min(photos.length - 1, Math.floor(ai / cols) * cols + cols - 1)
+        // One photo a row (Brien, 5 Dec: each photo has its own design and
+        // quantity), so the strip goes straight under the active one.
+        const stripAfter = photos.findIndex((p) => p.id === active)
         return (
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 gap-2">
             {/* One flat keyed list: the strip keeps key "strip" as it moves
                 between rows, so React moves it rather than remounting it. */}
             {photos.flatMap((photo, index) => [
@@ -704,9 +754,11 @@ export default function BulkAdd({
                   identifier={tiles[index]!.identifier}
                   active={photo.id === active}
                   flagged={tiles[index]!.problems.length > 0}
+                  qtyFlagged={tiles[index]!.qtyProblems.length > 0}
                   busy={busy}
                   onActivate={activate}
                   onDesign={setDesign}
+                  onQty={setQty}
                   onEnter={enterNext}
                 />,
                 index === stripAfter && (
@@ -843,16 +895,19 @@ export default function BulkAdd({
             className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </div>
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-muted">Stock, each</label>
-          <input
-            inputMode="numeric"
-            value={stock}
-            onChange={(e) => setStock(e.target.value)}
-            placeholder="50"
-            className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
-          />
-        </div>
+        {/* Studio asks each photo for its quantity, under its photo. */}
+        {!studio && (
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-muted">Stock, each</label>
+            <input
+              inputMode="numeric"
+              value={stock}
+              onChange={(e) => setStock(e.target.value)}
+              placeholder="50"
+              className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
+            />
+          </div>
+        )}
       </div>
 
       {costSupported && (
@@ -912,40 +967,54 @@ export default function BulkAdd({
 }
 
 /**
- * One photo in Studio's grid: the photo is the button that makes it the one
- * being named; the design box under it still takes typing (same name and
- * placeholder as Classic's). Memoised, so a word tapped for one photo draws
- * that photo again, not sixty.
+ * One photo in Studio's list: the photo, then its design and its quantity
+ * beside it — "BRI7 · blue · Qty [−] 1 [+]" (Brien, 5 Dec). The photo is the
+ * button that makes it the one being named; the design box still takes typing
+ * (same name and placeholder as Classic's). Every control is 44 px, the
+ * touch floor, on a 320 px phone and in the iPad's sheet alike. Memoised, so
+ * a word tapped for one photo draws that photo again, not sixty.
  */
 const StudioTile = memo(function StudioTile({
   photo,
   identifier,
   active,
   flagged,
+  qtyFlagged,
   busy,
   onActivate,
   onDesign,
+  onQty,
   onEnter,
 }: {
   photo: BulkPhoto
   identifier: string
   active: boolean
   flagged: boolean
+  qtyFlagged: boolean
   busy: boolean
   onActivate: (id: number, focus?: boolean) => void
   onDesign: (id: number, design: string) => void
+  onQty: (id: number, qty: string) => void
   onEnter: (id: number) => void
 }) {
   const design = photo.design.trim()
+  const n = parseQty(photo.qty)
+  const step = (by: number) => {
+    const from = Number.isFinite(n) ? n : 1
+    onQty(photo.id, String(Math.min(STOCK_MAX, Math.max(STOCK_MIN, from + by))))
+  }
   return (
-    <div className="flex flex-col gap-1 min-w-0">
-      <div className="relative">
+    <div
+      className={`flex gap-2 min-w-0 rounded-xl p-1.5 ${active ? 'bg-sunken' : ''}`}
+      data-bulk-row={photo.id}
+    >
+      <div className="relative w-[4.5rem] sm:w-24 shrink-0 self-start">
         <button
           type="button"
           onClick={() => onActivate(photo.id)}
           aria-pressed={active}
           aria-label={`Photo ${identifier}${design ? `: ${design}` : ''}. Name it.`}
-          className={`block w-full rounded-lg ${active ? 'ring-2 ring-accent' : flagged ? 'ring-2 ring-warn' : ''}`}
+          className={`block w-full rounded-lg ${active ? 'ring-2 ring-accent' : flagged || qtyFlagged ? 'ring-2 ring-warn' : ''}`}
         >
           <img src={photo.url} alt="" decoding="async" className="w-full aspect-square object-cover rounded-lg" />
         </button>
@@ -953,28 +1022,66 @@ const StudioTile = memo(function StudioTile({
           {identifier}
         </span>
       </div>
-      <input
-        value={photo.design}
-        onChange={(e) => onDesign(photo.id, e.target.value)}
-        onFocus={() => onActivate(photo.id)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            onEnter(photo.id)
-          }
-        }}
-        disabled={busy}
-        placeholder="design (optional)"
-        aria-label={`Design for ${identifier}`}
-        aria-invalid={flagged || undefined}
-        data-bulk-design={photo.id}
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        className={`w-full min-w-0 h-10 bg-sunken border rounded-md px-1.5 text-base text-fg outline-none focus:border-accent ${
-          flagged ? 'border-warn-line text-warn' : 'border-line'
-        }`}
-      />
+      <div className="flex-1 min-w-0 flex flex-col gap-1">
+        <input
+          value={photo.design}
+          onChange={(e) => onDesign(photo.id, e.target.value)}
+          onFocus={() => onActivate(photo.id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              onEnter(photo.id)
+            }
+          }}
+          disabled={busy}
+          placeholder="design (optional)"
+          aria-label={`Design for ${identifier}`}
+          aria-invalid={flagged || undefined}
+          data-bulk-design={photo.id}
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          className={`w-full min-w-0 h-11 bg-surface border rounded-md px-2 text-base text-fg outline-none focus:border-accent ${
+            flagged ? 'border-warn-line text-warn' : 'border-line'
+          }`}
+        />
+        <div className="flex items-center gap-1 min-w-0">
+          <span className="text-xs text-muted shrink-0 pr-1">Qty</span>
+          <button
+            type="button"
+            onClick={() => step(-1)}
+            disabled={busy || (Number.isFinite(n) && n <= STOCK_MIN)}
+            aria-label={`One fewer for ${identifier}`}
+            className="w-11 h-11 shrink-0 rounded-md bg-chip2 text-fg text-lg leading-none disabled:opacity-40"
+          >
+            −
+          </button>
+          <input
+            value={photo.qty}
+            onChange={(e) => onQty(photo.id, e.target.value)}
+            onFocus={(e) => e.target.select()}
+            inputMode="numeric"
+            pattern="[0-9]*"
+            disabled={busy}
+            aria-label={`Qty for ${identifier}`}
+            aria-invalid={qtyFlagged || undefined}
+            data-bulk-qty={photo.id}
+            autoComplete="off"
+            className={`w-0 flex-1 min-w-11 max-w-20 h-11 bg-surface border rounded-md px-1 text-base text-center text-fg outline-none focus:border-accent ${
+              qtyFlagged ? 'border-warn-line text-warn' : 'border-line'
+            }`}
+          />
+          <button
+            type="button"
+            onClick={() => step(1)}
+            disabled={busy || (Number.isFinite(n) && n >= STOCK_MAX)}
+            aria-label={`One more for ${identifier}`}
+            className="w-11 h-11 shrink-0 rounded-md bg-chip2 text-fg text-lg leading-none disabled:opacity-40"
+          >
+            +
+          </button>
+        </div>
+      </div>
     </div>
   )
 })

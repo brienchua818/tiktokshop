@@ -34,6 +34,8 @@ import path from 'node:path'
 
 const SHOTS = process.argv.includes('--shots')
 const ROTATION_ONLY = process.argv.includes('--rotation-only')
+// AUDIT_ONLY=<screen id>: sweep that one screen, for checking a fix quickly.
+const ONLY = process.env.AUDIT_ONLY || ''
 const OUT = new URL('../dist/ui-audit', import.meta.url).pathname
 if (SHOTS) fs.mkdirSync(OUT, { recursive: true })
 
@@ -332,6 +334,41 @@ const SCREENS = [
       await page.waitForTimeout(300)
     },
   },
+  {
+    // Bulk Add's in-app camera (Studio, 5 Dec): Chromium's fake camera, two
+    // shots, the viewfinder still open inside the sheet, and a quantity under
+    // each photo. Run in its own browser (fakeCamera) so no other screen's
+    // camera starts.
+    id: 'listing-bulk-camera',
+    path: '/live-listing',
+    skins: ['studio'],
+    fakeCamera: true,
+    setup: async (page) => {
+      const row = page.locator('text=I12 Clearance Sale').first()
+      if (await row.count()) await row.click()
+      await page.waitForTimeout(500)
+      const open = page.getByRole('button', { name: 'Bulk add', exact: true }).first()
+      if (await open.count()) await open.click()
+      await page.waitForTimeout(300)
+      const take = page.getByRole('button', { name: 'Take photo', exact: true }).first()
+      if (await take.count()) await take.click()
+      const shutter = page.locator('[data-testid="bulk-viewfinder"]').getByRole('button', { name: 'Take', exact: true })
+      await shutter.waitFor({ timeout: 5000 }).catch(() => {})
+      await page.waitForFunction(() => {
+        const b = [...document.querySelectorAll('[data-testid="bulk-viewfinder"] button')].find((x) => x.textContent?.trim() === 'Take')
+        return b && !b.disabled
+      }, null, { timeout: 8000 }).catch(() => {})
+      for (let i = 0; i < 2; i++) {
+        if (await shutter.count()) await shutter.click().catch(() => {})
+        await page.waitForTimeout(400)
+      }
+      await page.waitForFunction(() => document.querySelectorAll('input[aria-label^="Qty for"]').length >= 2, null, { timeout: 5000 }).catch(() => {})
+      // The general description, as Brien writes it first.
+      const name = page.getByLabel('Variant name — shared by every photo')
+      if (await name.count()) await name.fill('Storage box w wheel')
+      await page.waitForTimeout(300)
+    },
+  },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
   { id: 'profit', path: '/profit', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more', path: '/more', setup: async (page) => page.waitForTimeout(300) },
@@ -625,6 +662,17 @@ let checked = 0
 const seenControls = new Set()
 
 const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium' })
+// Only for screens marked fakeCamera: a camera that grants itself and draws
+// Chromium's test pattern, so Bulk Add's viewfinder is swept live.
+let camBrowser = null
+const browserFor = async (screen) => {
+  if (!screen.fakeCamera) return browser
+  camBrowser ??= await chromium.launch({
+    executablePath: '/opt/pw-browsers/chromium',
+    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+  })
+  return camBrowser
+}
 
 // Classic in both themes, then Studio (the new display style, 29 Nov) in
 // dark on the smallest phone, a usual phone and the iPad both ways: Studio
@@ -642,8 +690,9 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
     if (skin === 'studio' && !['iPhone SE', 'iPhone 15', 'iPad Pro 11', 'iPad Pro 11 land'].includes(device.name)) continue
 
     for (const screen of SCREENS) {
+      if (ONLY && screen.id !== ONLY) continue
       if (screen.skins && !screen.skins.includes(skin)) continue
-      const context = await browser.newContext({
+      const context = await (await browserFor(screen)).newContext({
         viewport: { width: device.width, height: device.height },
         deviceScaleFactor: device.dpr,
         hasTouch: device.touch,
@@ -755,6 +804,33 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         if (got.tiles !== 4) issues.push(`bulk add: expected 4 photos, found ${got.tiles}`)
         if (!got.strip) issues.push('bulk add: the design strip did not appear')
         else if (got.chips === 0) issues.push('bulk add: the design strip has no words')
+      }
+
+      // Bulk Add's camera: live, inside the sheet (not the whole screen), still
+      // open after two shots, and each shot a row with its own quantity.
+      if (screen.id === 'listing-bulk-camera') {
+        const got = await page.evaluate(() => {
+          const finder = document.querySelector('[data-testid="bulk-viewfinder"]')
+          const video = finder?.querySelector('video')
+          const r = finder?.getBoundingClientRect()
+          return {
+            finder: !!finder,
+            playing: !!video && video.videoWidth > 0,
+            width: r ? Math.round(r.width) : 0,
+            vw: window.innerWidth,
+            vh: window.innerHeight,
+            height: r ? Math.round(r.height) : 0,
+            qty: document.querySelectorAll('input[aria-label^="Qty for"]').length,
+            count: finder?.querySelector('[role="status"]')?.textContent?.match(/(\d+) in batch/)?.[1] ?? null,
+          }
+        })
+        if (!got.finder) issues.push('bulk camera: the in-app viewfinder did not open')
+        else {
+          if (!got.playing) issues.push('bulk camera: the viewfinder shows no picture')
+          if (got.width >= got.vw && got.height >= got.vh) issues.push(`bulk camera: viewfinder fills the screen (${got.width}x${got.height})`)
+          if (got.qty !== 2) issues.push(`bulk camera: expected 2 photos with a quantity after two shots, found ${got.qty}`)
+          if (got.count !== '2') issues.push(`bulk camera: the count reads ${got.count ?? 'nothing'}, expected 2`)
+        }
       }
 
       // Scroll to the bottom and check nothing readable is stranded under a
@@ -1091,6 +1167,7 @@ const ROTATION_INSPECT = (expected) => {
       // The word pad screens are swept on phone and iPad above; turning the
       // iPad is about the page's own frame.
       if (screen.skins) continue
+      if (ONLY && screen.id !== ONLY) continue
       const context = await browser.newContext({
         viewport: LANDSCAPE,
         screen: PORTRAIT,
@@ -1171,6 +1248,7 @@ const ROTATION_INSPECT = (expected) => {
 }
 
 await browser.close()
+await camBrowser?.close()
 server.close()
 
 console.log(`\n${checked} control renders inspected, ${clicked} clicked, ${seenControls.size} distinct controls`)

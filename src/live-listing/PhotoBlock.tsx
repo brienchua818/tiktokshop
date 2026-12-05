@@ -310,7 +310,7 @@ export function ActionButton({
   onClick: () => void
   disabled?: boolean
   tone: 'primary' | 'voice' | 'plain' | 'stop'
-  icon: 'camera' | 'mic' | 'image' | 'sparkle' | 'close'
+  icon: 'camera' | 'mic' | 'image' | 'sparkle' | 'close' | 'check'
   children: ReactNode
 }) {
   const studio = useSkin() === 'studio'

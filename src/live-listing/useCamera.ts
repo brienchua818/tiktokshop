@@ -27,8 +27,20 @@ import {
  * getUserMedia outright and losing the ability to photograph a product would
  * stop the whole job.
  */
-export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
+export function useCamera(
+  onCapture: (blob: Blob) => void | Promise<void>,
+  /**
+   * `continuous` (Studio Bulk Add, 5 Dec): the shutter leaves the camera on
+   * for the next shot instead of closing it, shots are delivered in the order
+   * they were taken, and the stream is stopped when the app goes to the
+   * background. Off by default, so the single-variant camera is unchanged.
+   */
+  opts: { continuous?: boolean } = {},
+) {
+  const continuous = opts.continuous === true
   const [live, setLive] = useState(false)
+  /** getUserMedia is in flight: the frame shows "Starting…" before there is a stream. */
+  const [opening, setOpening] = useState(false)
   /** Has the video produced a frame? Until it has, there is nothing to shoot. */
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
@@ -39,6 +51,8 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
   const starting = useRef(false)
   /** Still mounted. A stream that arrives after Back is stopped, not kept. */
   const alive = useRef(true)
+  /** Continuous mode: shots run one after another, so tiles keep shutter order. */
+  const chain = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     alive.current = true
@@ -48,6 +62,23 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
       streamRef.current = null
     }
   }, [])
+
+  // Continuous mode only: a camera left on behind a backgrounded app keeps the
+  // phone's camera light on and the battery draining, and iOS freezes the
+  // feed anyway. Back in the app, the operator taps the camera again.
+  useEffect(() => {
+    if (!continuous) return
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && streamRef.current) {
+        stopStream(streamRef.current)
+        streamRef.current = null
+        setLive(false)
+        setReady(false)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [continuous])
 
   useEffect(() => {
     const video = videoRef.current
@@ -86,6 +117,7 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
     starting.current = true
     setError('')
     setReady(false)
+    if (continuous) setOpening(true)
     try {
       const stream = await openCamera()
       if (!alive.current) {
@@ -101,6 +133,7 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
       setLive(false)
     } finally {
       starting.current = false
+      if (continuous && alive.current) setOpening(false)
     }
   }
 
@@ -113,6 +146,20 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
 
   async function shoot() {
     if (!videoRef.current) return
+    if (continuous) {
+      const video = videoRef.current
+      const next = chain.current.then(async () => {
+        try {
+          const blob = await captureFrame(video)
+          if (!alive.current) return
+          await onCapture(blob)
+        } catch (e: unknown) {
+          if (alive.current) setError(e instanceof Error ? e.message : String(e))
+        }
+      })
+      chain.current = next
+      return next
+    }
     try {
       const blob = await captureFrame(videoRef.current)
       stop()
@@ -134,5 +181,5 @@ export function useCamera(onCapture: (blob: Blob) => void | Promise<void>) {
     }
   }
 
-  return { live, ready, error, videoRef, fileRef, start, stop, shoot, fromFile }
+  return { live, ready, opening, error, videoRef, fileRef, start, stop, shoot, fromFile }
 }

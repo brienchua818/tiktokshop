@@ -8,6 +8,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const wordPad = vi.fn()
 const wordPadEdit = vi.fn()
+// The word pad is switched off in the app for now (wordpad/flag.ts); these
+// tests are about the pad itself, so they run with it on.
+vi.mock('./flag', () => ({ WORDPAD_ON: true }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   return {

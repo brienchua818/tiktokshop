@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { WORDPAD_ON } from './src/wordpad/flag.ts'
 
 export default defineConfig({
   plugins: [
@@ -36,6 +37,9 @@ export default defineConfig({
         // never cached — stale listings are worse than none. Unpushed work
         // lives in the IndexedDB queue, not in the HTTP cache.
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // The word pad switched off (src/wordpad/flag.ts): its chunks are
+        // still built (never imported) but phones do not download them.
+        globIgnores: WORDPAD_ON ? [] : ['**/WordPad-*.js', '**/BulkStrip-*.js'],
         navigateFallback: '/index.html',
         runtimeCaching: [
           {

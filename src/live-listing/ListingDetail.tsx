@@ -29,6 +29,7 @@ import { rememberLiveListing } from '../live-sales/liveListing'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import { stripIdentifier } from '../wordpad/identifier'
+import { WORDPAD_ON } from '../wordpad/flag'
 import DraftQueue from './DraftQueue'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
@@ -650,6 +651,15 @@ function SkuForm({
   // says "A7 is the blue one" and the buyer looks for A7.
   const valueName = variantValueName(identifier, variant)
   const variantProblems = variant ? validateVariantName(valueName) : []
+  // With the word pad off (flag.ts), the Studio plain box keeps the pad
+  // field's own warnings: the full name past TikTok's 50 (valueName is
+  // already clipped, so validateVariantName cannot see it) and a name an
+  // earlier variation of this listing already has.
+  const plainName = variant.replace(/\s+/g, ' ').trim()
+  const plainTooLong = plainName.length > 0 && `${identifier} ${plainName}`.length > VALUE_NAME_MAX
+  const plainDup = plainName
+    ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
+    : undefined
 
   // The product title comes from the listing, unchanged per SKU.
   const productTitle = listing.product_name ?? shop.brand
@@ -830,8 +840,16 @@ function SkuForm({
   const studio = useSkin() === 'studio'
   useEffect(() => {
     if (studio) {
-      void loadWordPad().catch(() => {})
-      void loadSnap().catch(() => {})
+      // The pad itself only while it is switched on (wordpad/flag.ts); the
+      // snapper is voice's and AI name's, and stays.
+      if (WORDPAD_ON) void loadWordPad().catch(() => {})
+      // With the pad off, voice and AI name still tidy with the team's
+      // current words: one silent read a session, never a write.
+      void loadSnap()
+        .then(([, store]) => {
+          if (!WORDPAD_ON) store.refreshWordList()
+        })
+        .catch(() => {})
     }
   }, [studio])
   const empty = [
@@ -1007,11 +1025,12 @@ function SkuForm({
         {voiceStatus.notice && <p className="text-xs text-info">{voiceStatus.notice}</p>}
         {voiceStatus.error && <p className="text-xs text-warn">{voiceStatus.error}</p>}
 
-        {/* The keyboard as before, with one row of the team's next words and
-            the word pad a tap away (Brien approved, 5 Dec). The value is the
-            same variant state typing sets. */}
-        <Suspense
-          fallback={
+        {/* With the word pad on: the keyboard as before, with one row of the
+            team's next words and the pad a tap away (Brien approved, 5 Dec).
+            Switched off for now (wordpad/flag.ts): the plain box alone. Either
+            way the value is the same variant state typing sets. */}
+        {(() => {
+          const plain = (
             <label className={label}>
               Variant name
               <input
@@ -1026,17 +1045,34 @@ function SkuForm({
                 className={field}
               />
             </label>
-          }
-        >
-          <WordPadField
-            identifier={identifier}
-            value={variant}
-            onChange={setVariant}
-            earlier={earlier}
-            inputClassName={field}
-            labelClassName={label}
-          />
-        </Suspense>
+          )
+          return WORDPAD_ON ? (
+            <Suspense fallback={plain}>
+              <WordPadField
+                identifier={identifier}
+                value={variant}
+                onChange={setVariant}
+                earlier={earlier}
+                inputClassName={field}
+                labelClassName={label}
+              />
+            </Suspense>
+          ) : (
+            plain
+          )
+        })()}
+        {/* The two checks the word pad field carried in keyboard mode too
+            (WordPad.tsx): kept with the pad switched off. */}
+        {!WORDPAD_ON && plainDup && (
+          <p className="text-xs text-warn -mt-1.5">
+            Same name as {plainDup.identifier} — change a word so buyers can tell them apart.
+          </p>
+        )}
+        {!WORDPAD_ON && plainTooLong && (
+          <p className="text-xs text-warn -mt-1.5">
+            Too long for TikTok: buyers see the first {VALUE_NAME_MAX} characters. Try “w/” for “with”, or drop a word.
+          </p>
+        )}
         {/* TikTok's own 50-character ceiling, shown as it is approached rather
             than discovered on rejection. */}
         {variantProblems.map((p) => (

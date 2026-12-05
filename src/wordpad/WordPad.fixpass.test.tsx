@@ -12,6 +12,9 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+// The word pad is switched off in the app for now (wordpad/flag.ts); these
+// tests are about the pad itself, so they run with it on.
+vi.mock('./flag', () => ({ WORDPAD_ON: true }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   return {

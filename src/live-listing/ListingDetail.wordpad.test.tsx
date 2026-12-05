@@ -14,6 +14,9 @@ import { setSkin } from '../lib/skin'
 const wordPad = vi.fn(async () => {
   throw new Error('offline')
 })
+// The word pad is switched off in the app for now (wordpad/flag.ts); these
+// tests are about the pad itself, so they run with it on.
+vi.mock('../wordpad/flag', () => ({ WORDPAD_ON: true }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   return {

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { api, ApiError } from '../lib/api'
+import { WORDPAD_ON } from './flag'
 import {
   applyOps,
   defaultConfig,
@@ -103,37 +104,55 @@ let flushing = false
  * backend; every call sends whatever edits are still queued.
  */
 export function ensureWordPad(): void {
+  // Switched off (flag.ts): no read and no queued edit goes out from here.
+  if (!WORDPAD_ON) return
   if (!fetched && !fetching) {
-    fetching = true
-    api
-      .wordPad()
-      .then((r) => {
-        fetched = true
-        if (!r) return
-        const model = isModel(r.model) ? r.model : state.model
-        // A read answered after an edit's reply can carry an older config
-        // (it was read before the edit saved), and a backend that could not
-        // read its property serves the suggested set at version 0. Neither
-        // may replace a newer copy this phone already has; the model is
-        // still taken.
-        if (isConfig(r.config) && Number(r.config.version) >= Number(state.base.version || 0)) {
-          adopt(r.config, model, state.pending)
-        } else {
-          writeStored(CACHE_KEY, { config: state.base, model, at: Date.now() })
-          set({ model })
-        }
-      })
-      .catch(() => {
-        // Offline or slow: the pad goes on with what it has. Asked again on
-        // the next open.
-      })
-      .finally(() => {
-        fetching = false
-        void flushWordPad()
-      })
+    readWordList()
     return
   }
   void flushWordPad()
+}
+
+/**
+ * With the pad switched off (flag.ts): the team's current word list, read
+ * once a session for voice and AI name to tidy with. Read only: no queued
+ * edit is sent (flushWordPad is gated off too) and nothing is learned. A
+ * no-op while the pad is on, where ensureWordPad does the read.
+ */
+export function refreshWordList(): void {
+  if (WORDPAD_ON || fetched || fetching) return
+  readWordList()
+}
+
+function readWordList(): void {
+  fetching = true
+  api
+    .wordPad()
+    .then((r) => {
+      fetched = true
+      if (!r) return
+      const model = isModel(r.model) ? r.model : state.model
+      // A read answered after an edit's reply can carry an older config
+      // (it was read before the edit saved), and a backend that could not
+      // read its property serves the suggested set at version 0. Neither
+      // may replace a newer copy this phone already has; the model is
+      // still taken.
+      if (isConfig(r.config) && Number(r.config.version) >= Number(state.base.version || 0)) {
+        adopt(r.config, model, state.pending)
+      } else {
+        writeStored(CACHE_KEY, { config: state.base, model, at: Date.now() })
+        set({ model })
+      }
+    })
+    .catch(() => {
+      // Offline or slow: the pad goes on with what it has. Asked again on
+      // the next open.
+    })
+    .finally(() => {
+      fetching = false
+      // Gated: sends nothing while the pad is switched off.
+      void flushWordPad()
+    })
 }
 
 /** A fresh op id: the backend skips a resend of an op it already handled. */
@@ -200,6 +219,8 @@ export function opProblem(op: WordPadOp): string {
  * the queue down with it.
  */
 export function editWordPad(ops: readonly WordPadOp[]): void {
+  // Switched off (flag.ts): nothing writes to the team's words.
+  if (!WORDPAD_ON) return
   const ok = ops.filter((o) => !opProblem(o))
   const bad = ops.find((o) => opProblem(o))
   const refused = bad ? opProblem(bad) : ''
@@ -215,6 +236,9 @@ export function editWordPad(ops: readonly WordPadOp[]): void {
 
 /** Send the queue, a batch at a time, until it is empty or the send fails. */
 export async function flushWordPad(): Promise<void> {
+  // Switched off (flag.ts): edits queued before stay on this phone, unsent,
+  // until the pad is back.
+  if (!WORDPAD_ON) return
   if (flushing || state.pending.length === 0) return
   flushing = true
   let again = false

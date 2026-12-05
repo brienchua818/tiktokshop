@@ -143,6 +143,15 @@ function readNumber(
     const w = toks[i]
     return w !== undefined && DIGIT.test(w) ? { value: Number(w), end: i + 1, single: false, words: false, text: w } : null
   }
+  // "a hundred and twenty" is 120, as "one hundred and twenty" is.
+  if (toks[i] === 'a' && (toks[i + 1] === 'hundred' || toks[i + 1] === 'thousand')) {
+    cur = 1
+    got = true
+    words = true
+    last = 'one'
+    j++
+    count++
+  }
   while (j < toks.length) {
     const w = toks[j]!
     if (DIGIT.test(w)) {
@@ -525,7 +534,21 @@ const LEAD_FILLERS = new Set([
   'den', 'dis', 'dat', 'same', 'but',
   // A false start: "aiyah sorry ceramic mug green".
   'sorry',
+  // Talking to the viewers: "eh guys this one ah cushion cover".
+  'guys',
 ])
+/**
+ * Singlish "one" as the sentence-ender, said in the middle: after "the" and
+ * a describing word ("the brass one, forty centimetre"), after an
+ * intensifier and a word ("very soft one, seventy by one forty"), or after
+ * praise ("nice one, six dollars"). Before a number it is never a hundred.
+ */
+const INTENSIFIERS = /^(very|so|super|really|damn)$/
+const PRAISE = /^(nice|beautiful|pretty|chio|shiok|lovely|cute)$/
+/** "a four" is the paper size A4 after one of these, or before "size"/"paper": "poster frame a three". */
+const PAPER_BEFORE = /^(frame|frames|poster|posters|paper|print|prints|canvas|folder|folders|notebook|notebooks|binder|binders|envelope|envelopes|file|files)$/
+/** "e twenty seven" is the lamp base E27: only these sizes. */
+const LAMP_BASES = new Set([10, 11, 12, 14, 17, 26, 27, 40])
 /** After these, "one" is the framing ("next one is"), not a count. */
 const ONE_AFTER = new Set(['next', 'this', 'that', 'another', 'which', 'the', 'dis', 'dat'])
 /** Words a lone "one" counts: "one seater sofa" is "1 seater", as "three seater" is "3 seater". */
@@ -602,6 +625,10 @@ function dropIdentifier(toks: string[], identifier: string | undefined): { start
  *     a "can" after a colour or style word, "colour" after a colour, money
  *     ("twenty five dollars"), and "one" as the sentence-ender ("the blue
  *     one") — but not "all in one", "size one" or a number ("forty one").
+ *   - "one" as the sentence-ender before a number ("the brass one, forty
+ *     centimetre", "very soft one, seventy by one forty"): never a hundred.
+ *   - A price said the colloquial way is one number: "three fifty dollars".
+ *   - "a four" by a frame or before "size" is A4; "e twenty seven" is E27.
  */
 function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { toks: string[]; orig: string[] } {
   const t: string[] = []
@@ -641,6 +668,50 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
         continue
       }
     }
+    if (w === 'one' && (n1 === undefined || isNumberWord(n1))) {
+      // The sentence-ender before a number or at the end: "the brass one,
+      // forty centimetre" is 40cm brass, never 140cm.
+      const word = (x: string | undefined) =>
+        x !== undefined &&
+        /^[a-z]{3,}$/.test(x) &&
+        !isNumberWord(x) &&
+        !ONE_KEEPS.has(x) &&
+        !ONE_AFTER.has(x) &&
+        !LEAD_FILLERS.has(x) &&
+        !HESITATIONS.has(x) &&
+        !MONEY.has(x)
+      const n = t.length
+      const theAt =
+        t[n - 2] === 'the' && word(t[n - 1]) ? n - 2 : t[n - 3] === 'the' && word(t[n - 2]) && word(t[n - 1]) ? n - 3 : -1
+      if (theAt >= 0) {
+        // "the gold one" is "gold": the article goes with it.
+        t.splice(theAt, 1)
+        o.splice(theAt, 1)
+        continue
+      }
+      if (word(t[n - 1]) && (INTENSIFIERS.test(t[n - 2] ?? '') || PRAISE.test(t[n - 1]!))) continue
+    }
+    // Paper sizes and lamp bases said as a letter and a number: "poster
+    // frame a three" is A3, "e twenty seven bulb" E27. A count stays a count:
+    // "a three piece set", "a two by three".
+    if (w === 'a' && n1 !== undefined) {
+      const v = n1 in ONES ? ONES[n1]! : /^\d$/.test(n1) ? Number(n1) : -1
+      const n2 = toks[i + 2]
+      const counts = n2 !== undefined && (Object.prototype.hasOwnProperty.call(UNITS, n2) || BY.has(n2) || COUNT_NOUNS.has(n2) || MAYBE_COUNT_NOUNS.has(n2) || isNumberWord(n2))
+      if (v >= 0 && v <= 6 && !counts && (PAPER_BEFORE.test(toks[i - 1] ?? '') || n2 === 'size' || n2 === 'paper')) {
+        push(`a${v}`, `A${v}`)
+        i += n2 === 'size' ? 2 : 1
+        continue
+      }
+    }
+    if (w === 'e' && isNumberWord(n1)) {
+      const r = readNumber(toks, i + 1)
+      if (r && LAMP_BASES.has(r.value) && !Object.prototype.hasOwnProperty.call(UNITS, toks[r.end] ?? '') && !BY.has(toks[r.end] ?? '')) {
+        push(`e${r.value}`, `E${r.value}`)
+        i = r.end - 1
+        continue
+      }
+    }
     if (w === 'one' && n1 === 'set' && !isNumberWord(toks[i - 1])) {
       const n2 = toks[i + 2]
       if (n2 === 'of') continue
@@ -674,22 +745,26 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
     if (isParticle(toks, orig, i)) continue
     push(w, orig[i] ?? w)
   }
-  // The end of what was said.
-  for (let guard = 0; guard < 12 && t.length > 1; guard++) {
-    const n = t.length
-    const last = t[n - 1]!
-    const prev = t[n - 2]!
-    let cut = 0
-    if (TRAIL_PARTICLES.has(last) || HESITATIONS.has(last)) cut = 1
-    else if (n > 3 && last === 'not' && prev === 'or' && t[n - 3] === 'can') cut = 3
-    else if (n > 2 && last === 'that' && prev === 'like') cut = 2
-    else if (last === 'can' && (colours.has(prev) || styles.has(prev))) cut = 1
-    else if ((last === 'colour' || last === 'color') && colours.has(prev)) cut = 1
-    else if (last === 'one' && !isNumberWord(prev) && !ONE_KEEPS.has(prev) && !ONE_AFTER.has(prev) && !LEAD_FILLERS.has(prev)) cut = 1
-    if (!cut) break
-    t.splice(n - cut, cut)
-    o.splice(n - cut, cut)
+  // The end of what was said: before the money, and again after it ("mug
+  // nice one six dollars" ends on "one" once the price is gone).
+  const tidyEnd = () => {
+    for (let guard = 0; guard < 12 && t.length > 1; guard++) {
+      const n = t.length
+      const last = t[n - 1]!
+      const prev = t[n - 2]!
+      let cut = 0
+      if (TRAIL_PARTICLES.has(last) || HESITATIONS.has(last)) cut = 1
+      else if (n > 3 && last === 'not' && prev === 'or' && t[n - 3] === 'can') cut = 3
+      else if (n > 2 && last === 'that' && prev === 'like') cut = 2
+      else if (last === 'can' && (colours.has(prev) || styles.has(prev))) cut = 1
+      else if ((last === 'colour' || last === 'color') && colours.has(prev)) cut = 1
+      else if (last === 'one' && !isNumberWord(prev) && !ONE_KEEPS.has(prev) && !ONE_AFTER.has(prev) && !LEAD_FILLERS.has(prev)) cut = 1
+      if (!cut) break
+      t.splice(n - cut, cut)
+      o.splice(n - cut, cut)
+    }
   }
+  tidyEnd()
   // Money, anywhere: a number then "dollars" (the number and the word go),
   // with "a" before "a hundred", and a price word left before it at the end
   // ("cushion for twenty dollars"). "Hundred" alone is not a price: "hundred
@@ -715,11 +790,32 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
       }
     }
     if (k === i && i > 1 && /^(hundred|thousand)$/.test(t[i - 1]!) && t[i - 2] === 'a') k = i - 2
+    // A price said the colloquial way: "three fifty dollars" is 350, "one
+    // nineteen dollars" 119. Not a count ("set of three twenty dollars"), a
+    // side ("by two twenty dollars") or a number's own ones ("forty two").
+    if (k < i && k > 0) {
+      const r = readNumber(t, k)
+      const p = t[k - 1]!
+      const before = t[k - 2]
+      if (
+        r &&
+        r.value >= 10 &&
+        r.value <= 99 &&
+        !DIGIT.test(t[k]!) &&
+        p in ONES &&
+        ONES[p]! >= 1 &&
+        ONES[p]! <= 9 &&
+        !(before !== undefined && (before in TENS || BY.has(before) || /^(of|pack|packs|set|sets|pair|pairs|lot|bundle)$/.test(before)))
+      ) {
+        k--
+      }
+    }
     if (k < i) {
       const end = i === t.length - 1
       t.splice(k, i - k + 1)
       o.splice(k, i - k + 1)
-      if (end && k > 1 && /^(at|for|only|price|is|@)$/.test(t[k - 1]!)) {
+      // "for" stays in an offer: "five for ten dollars".
+      if (end && k > 1 && /^(at|for|only|price|is|@)$/.test(t[k - 1]!) && !(t[k - 1] === 'for' && isNumberWord(t[k - 2]))) {
         t.splice(k - 1, 1)
         o.splice(k - 1, 1)
         k--
@@ -727,6 +823,7 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
       i = k
     }
   }
+  tidyEnd()
   return { toks: t, orig: o }
 }
 
@@ -740,6 +837,16 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
     .normalize('NFKC')
     // Emoji never belong in a name (TikTok refuses them): dropped.
     .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}]/gu, ' ')
+  if (light) {
+    // A count spaced before a size written whole is a pack of that size:
+    // "Cushion Cover 2 x 45x45cm" is two 45x45cm covers, never a 2x45x45cm
+    // size.
+    s = s.replace(
+      /(^|[\s,(])([2-9])\s*[x×]\s+(\d+(?:\.\d+)?[x×]\d+(?:\.\d+)?(?:[x×]\d+(?:\.\d+)?)?(?:cm|mm|inch|in|m)?)(?![\w.])/gi,
+      '$1$3 x$2',
+    )
+  }
+  s = s
     .replace(/[×✕✖]/g, ' x ')
     // Feet and inches together, 5'3", are one side kept as written ("5ft3"):
     // never read as a side of 3 and another of 5ft.
@@ -773,8 +880,11 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
   // "S24", "4K", "E27", "B12", "2in1" (a spoken identifier, "A3", is
   // dropped whole by dropIdentifier).
   s = s
-    .replace(/(^|[^a-z\d.])(\d+(?:\.\d+)?)([a-z]+)(?![a-z\d])/gi, (m, a: string, n: string, u: string) =>
-      Object.prototype.hasOwnProperty.call(UNITS, u.toLowerCase()) || /^ft$/i.test(u)
+    .replace(/(^|[^a-z\d.])(\d+(?:\.\d+)?)([a-z]+)(?![a-z\d])/gi, (m, a: string, n: string, u: string, at: number, all: string) =>
+      // The brand 3M is not three metres: "Hooks 3M Adhesive", "3M tape".
+      light && n === '3' && u === 'M' && /^\s+(?:adhesive|command|tape|tapes|strips?|sticky|double|mounting|hooks?|scotch|brand)\b/i.test(all.slice(at + m.length))
+        ? m
+        : Object.prototype.hasOwnProperty.call(UNITS, u.toLowerCase()) || /^ft$/i.test(u)
         ? `${a}${n} ${u}`
         : // Written "8in" is 8 inch ("2in1" is a code, and a spaced "6 in a
           // pack" is the word "in").
@@ -813,6 +923,13 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
 const COUNTED_AFTER_SIZE = new Set([
   'pcs', 'pc', 'piece', 'pieces', 'peace', 'pis', 'set', 'sets', 'pack', 'packs', 'panel', 'panels', 'pair', 'pairs',
   'pillow', 'pillows', 'pillowcase', 'pillowcases', 'unit', 'units', 'nos',
+])
+
+/** Things sold in packs, where "2 x 140 x 260" may be two of them. */
+const TEXTILES = new Set([
+  'towel', 'towels', 'curtain', 'curtains', 'panel', 'panels', 'sheet', 'sheets', 'bedsheet', 'bedsheets', 'napkin',
+  'napkins', 'cover', 'covers', 'pillowcase', 'pillowcases', 'cushion', 'cushions', 'pillow', 'pillows', 'blind',
+  'blinds', 'drape', 'drapes', 'quilt', 'quilts', 'blanket', 'blankets', 'throw', 'throws',
 ])
 
 /** Units a speech model mishears into: read as units in voice, never in an AI answer ("2 peace lily"). */
@@ -937,6 +1054,10 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
   }
   // Sizes.
   const out: Item[] = []
+  // What comes in packs of two or more: a small number beside its size may
+  // be the count.
+  const textile = toks.some((t) => TEXTILES.has(t))
+  const isCount = (n: number, most: number) => Number.isInteger(n) && n >= 2 && n <= most
   for (let j = 0; j < items.length; ) {
     const it = items[j]!
     if (it.k !== 'num') {
@@ -951,11 +1072,14 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
     let unit: string | null = null
     let k = j + 1
     if (items[k]?.k === 'unit') unit = (items[k++] as { u: string }).u
+    const firstUnit = unit
     // Once a side carried its unit, a small number after an "x" (or
     // "times") without one is a count: "Bowl 15cm x 4" and "40x40cm x 2".
     // A side like the first is still a side: "120 cm x 180", "60cm x 90",
     // "Frame 5inch x 7", and "Ten mm by ten" is a size.
     const countAfter = (at: number) => {
+      // A number of pieces is never a side: "Plates 4pcs x 27cm", "330ml x 4pcs".
+      if (unit === 'pcs' || (items[at + 2] as { u?: string } | undefined)?.u === 'pcs') return true
       if (!unit || items[at + 2]?.k === 'unit') return false
       if (!/^(x|\*|times|multiply|multiplied)$/i.test((items[at] as { orig: string }).orig)) return false
       const n = Number((items[at + 1] as { v: string }).v)
@@ -976,15 +1100,32 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
         if (i < nums.length - 1) out.push({ k: 'num', v })
       })
       out.push({ k: 'nu', text: plainNum(nums[nums.length - 1]!) + unit })
-    } else if (nums.length === 3 && sides[0]! < 10 && sides[1]! >= 50 && sides[2]! >= 50) {
-      // A pack count before a big size: "Curtains 2 x 140 x 260 cm" is a
-      // pair of 140x260cm curtains, not a third side.
+    } else if (nums.length === 3 && textile && isCount(sides[0]!, 9) && sides[1]! >= 50 && sides[2]! >= 50) {
+      // A pack count before a big size, on what comes in packs: "Curtains 2
+      // x 140 x 260 cm" is a pair of 140x260cm curtains, not a third side.
+      // Elsewhere it is a side: "Foam Mattress 5 x 90 x 190 cm" is 5cm thick.
       out.push({ k: 'dim', text: nums.slice(1).map(plainNum).join('x') + (unit && DIM_UNITS.has(unit) ? unit : 'cm') })
       out.push({ k: 'w', t: `x${plainNum(nums[0]!)}`, orig: `x${plainNum(nums[0]!)}` })
-    } else if (nums.length === 3 && !unit && sides[2]! <= 4 && sides[0]! >= 50 && sides[1]! >= 50) {
-      // ... or after one written with no unit: "Towel 70 x 140 x 2".
+    } else if (nums.length === 3 && textile && !unit && isCount(sides[2]!, 4) && sides[0]! >= 30 && sides[1]! >= 30) {
+      // ... or after one written with no unit: "Towel 70 x 140 x 2",
+      // "Cushion 45 x 45 x 2". Not "Shelf 80 x 60 x 2" (2cm thick), and
+      // never a count of 1.
       out.push({ k: 'dim', text: nums.slice(0, 2).map(plainNum).join('x') + 'cm' })
       out.push({ k: 'w', t: `x${plainNum(nums[2]!)}`, orig: `x${plainNum(nums[2]!)}` })
+    } else if (
+      light &&
+      nums.length === 2 &&
+      !firstUnit &&
+      unit &&
+      DIM_UNITS.has(unit) &&
+      isCount(sides[0]!, 9) &&
+      sides[0]! * 2 < sides[1]!
+    ) {
+      // A count times one measure, written: "Plates 4 x 27cm" is four 27cm
+      // plates, never a 4x27cm size. Kept as written.
+      out.push({ k: 'num', v: nums[0]! })
+      out.push({ k: 'w', t: 'x', orig: 'x' })
+      out.push({ k: 'nu', text: plainNum(nums[1]!) + unit })
     } else if (nums.length > 1) {
       out.push({ k: 'dim', text: nums.map(plainNum).join('x') + (unit && DIM_UNITS.has(unit) ? unit : 'cm') })
     } else if (unit) {
@@ -1015,7 +1156,14 @@ function listSize(text: string, config: WordPadConfig): string | null {
  */
 export function snapSpoken(
   raw: string,
-  opts: { config: WordPadConfig; identifier?: string; max?: number; light?: boolean },
+  opts: {
+    config: WordPadConfig
+    identifier?: string
+    max?: number
+    light?: boolean
+    /** The price and stock heard with the words: off the end before the name is fitted (see withoutPriceAndStock). */
+    heard?: { price?: string; stock?: number }
+  },
 ): SnapResult {
   const { config } = opts
   const light = !!opts.light
@@ -1042,8 +1190,14 @@ export function snapSpoken(
   // Units and size letters ("x", "cm") are not words: "40 x 40 cm" does not
   // stop "Velvet Seat Cushion 40 x 40 cm, Blue" from being Title Case.
   // Nor is a glued count: "Glass Mug Double Wall 250ml x2".
+  // Nor are the small joining words Title Case leaves in lower case: "Set
+  // of 3", "with Glass Front".
   const letters = orig.filter(
-    (o) => /^[a-z]/i.test(o) && !Object.prototype.hasOwnProperty.call(UNITS, o.toLowerCase()) && !/^(x|by|x\d+)$/i.test(o),
+    (o) =>
+      /^[a-z]/i.test(o) &&
+      !Object.prototype.hasOwnProperty.call(UNITS, o.toLowerCase()) &&
+      !/^(x|by|x\d+)$/i.test(o) &&
+      !/^(of|with|w\/|and|for|in|on|to|or|the|a|an)$/.test(o),
   )
   const titleCase = letters.length >= 2 && letters.every((o) => /^[A-Z]/.test(o))
 
@@ -1197,6 +1351,9 @@ export function snapSpoken(
   }
   if (sized && at > 0 && at < toksOut.length) toksOut[at] = capital(toksOut[at]!)
   let name = toksOut.join(' ').replace(/\s+/g, ' ').trim()
+  // The price and stock go before the name is fitted, so they never cost a
+  // real word ("… small medium large white 8 sets" keeps "large").
+  if (opts.heard) name = withoutPriceAndStock(name, opts.heard)
 
   const budget = opts.max ?? VALUE_NAME_MAX - (opts.identifier ? opts.identifier.trim().length + 1 : 0)
   if (name.length > budget) name = fitName(name, config, budget)
@@ -1219,24 +1376,28 @@ export function withoutPriceAndStock(name: string, heard: { price?: string; stoc
   // "pair" or "number" the AI's own price or stock still goes ("Tea set 15
   // 10" with price 15 and stock 10 is "Tea set").
   const counted = /(?:^|\s)(?:of|x|by|plus|size)$/i
-  const cut = (re: RegExp) => {
+  const cut = (re: RegExp): boolean => {
     const m = re.exec(out)
-    if (!m) return
+    if (!m) return false
     const before = out.slice(0, m.index)
-    if (counted.test(before)) return
+    if (counted.test(before)) return false
     out = before
+    return true
   }
-  for (let guard = 0; guard < 3; guard++) {
-    const before = out
-    if (heard.stock !== undefined && Number.isFinite(heard.stock)) {
-      cut(new RegExp(`\\s+${heard.stock}\\s*(?:pcs|units?|stocks?|sets?)?$`, 'i'))
+  // Each was said once, so each goes once: "Mug 6pcs" with a stock of 6
+  // keeps its 6pcs once "6 sets" is gone.
+  let stockGone = !(heard.stock !== undefined && Number.isFinite(heard.stock))
+  const p = heard.price ? Number(heard.price) : NaN
+  let priceGone = !(Number.isFinite(p) && p > 0)
+  for (let guard = 0; guard < 2; guard++) {
+    if (!stockGone) {
+      // "… last 5pcs only", "5 left" too.
+      stockGone = cut(new RegExp(`\\s+(?:last\\s+)?${heard.stock}\\s*(?:pcs|units?|stocks?|sets?)?(?:\\s+(?:only|left))?$`, 'i'))
     }
-    const p = heard.price ? Number(heard.price) : NaN
-    if (Number.isFinite(p) && p > 0) {
+    if (!priceGone) {
       const forms = [...new Set([heard.price!, String(p), p.toFixed(2)])].map(esc).join('|')
-      cut(new RegExp(`\\s+(?:\\$\\s*)?(?:${forms})(?:\\s*(?:dollars?|sgd))?$`, 'i'))
+      priceGone = cut(new RegExp(`\\s+(?:\\$\\s*)?(?:${forms})(?:\\s*(?:dollars?|sgd))?$`, 'i'))
     }
-    if (out === before) break
   }
   return out.trim()
 }
@@ -1278,7 +1439,7 @@ const NEVER_DROP = /^(free|gift|gifts|each|pair|pairs|set|bundle|pack|display|ne
  * on its own.
  */
 function unitsOf(text: string, config: WordPadConfig): string[] {
-  const phrases = [...allWords(config), 'Set of', 'Bundle of']
+  const phrases = [...allWords(config), 'Set of', 'Bundle of', ...COMPOUNDS]
     .filter((w) => w.trim().includes(' '))
     .map((w) => houseForm(w).split(' '))
     .sort((a, b) => b.length - a.length)
@@ -1287,11 +1448,50 @@ function unitsOf(text: string, config: WordPadConfig): string[] {
   for (let i = 0; i < words.length; ) {
     const hit = phrases.find((p) => p.every((x, k) => words[i + k] !== undefined && houseForm(words[i + k]!) === x))
     const n = hit ? hit.length : 1
+    // "BPA free" is one thing: never "free" left on its own as if a gift.
+    if (!hit && words[i + 1] !== undefined && /^free$/i.test(words[i + 1]!) && !/^gifts?$/i.test(words[i + 2] ?? '') && (isAcronym(words[i]!) || FREE_OF.test(words[i]!))) {
+      out.push(words.slice(i, i + 2).join(' '))
+      i += 2
+      continue
+    }
     out.push(words.slice(i, i + n).join(' '))
     i += n
   }
   return out
 }
+
+/**
+ * Two words that say one thing, dropped together or not at all: never
+ * "full" without "length", "wall" without "mounted", "room" without
+ * "living".
+ */
+const COMPOUNDS = [
+  'full length', 'wall mounted', 'wall mount', 'double wall', 'living room', 'dining room', 'non slip', 'anti slip',
+  'heavy duty', 'extra large', 'extra long', 'extra wide',
+]
+/** What a thing can be free of: "BPA free", "lead free". */
+const FREE_OF = /^(lead|toxin|toxic|plastic|pvc|phthalate|latex|sugar|gluten|rust|odour|odor|dust|cruelty|maintenance|tangle|scratch|stain|wrinkle|chemical|cadmium|nickel)$/i
+/**
+ * Words that describe the thing named before them: the opening run of plain
+ * words stops here, so the noun before is kept ("Wooden picture frame
+ * walnut", "Linen duvet cover king", "Makeup organizer acrylic").
+ */
+const MATERIAL_WORDS = new Set([
+  'walnut', 'oak', 'teak', 'pine', 'acacia', 'beech', 'birch', 'maple', 'cherry', 'mahogany', 'bamboo', 'rattan',
+  'wicker', 'cane', 'sheesham', 'linen', 'wool', 'woollen', 'silk', 'satin', 'acrylic', 'borosilicate', 'metal',
+  'iron', 'steel', 'resin', 'felt', 'foam', 'leather', 'cotton', 'velvet', 'ceramic', 'porcelain', 'stoneware',
+])
+/** Colours the pad may not have: they stop the run too ("Linen duvet cover rust"). */
+const COLOUR_WORDS = new Set([
+  'rust', 'charcoal', 'sage', 'olive', 'taupe', 'ivory', 'natural', 'teal', 'maroon', 'burgundy', 'lilac', 'lavender',
+  'coral', 'mint', 'khaki', 'camel', 'ochre', 'mauve', 'plum', 'bronze', 'champagne', 'blush', 'ecru', 'oatmeal',
+])
+const runStop = (u: string) => {
+  const k = u.toLowerCase()
+  return MATERIAL_WORDS.has(k) || COLOUR_WORDS.has(k) || SIZE_WORDS.test(k)
+}
+/** Bed and pack sizes: say as little as a style word. */
+const SIZE_WORDS = /^(king|queen|twin|super)$/i
 
 /** The tab a unit is on, by its house form; -1 when it is on none. */
 function tabAt(config: WordPadConfig, unit: string): number {
@@ -1337,47 +1537,91 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
   }
   // The product noun: the last word of the name's opening run of plain
   // words ("Blackout curtain", "Wall mirror", "Bamboo drawer organiser"),
-  // which ends at a number, a describing word or a pad word that is not an
-  // item. Kept like the item, and so is the run's second word (a name is
-  // often two words: "Blackout curtain eyelet" keeps "curtain").
+  // which ends at a number, a describing word, a material or a bed size
+  // ("Wooden picture frame walnut", "Linen duvet cover king"), or a pad word
+  // that is not an item. Kept like the item, and so is the run's second
+  // word (a name is often two words: "Blackout curtain eyelet" keeps
+  // "curtain").
+  const compound = (u: string) => /^[a-z]+(?: [a-z]+)+$/i.test(u) && tabName(u) === '' && !/^(set of|bundle of)$/i.test(u)
+  const word = (u: string) => /^[a-z]{3,}$/i.test(u) || compound(u)
   const plain = (u: string) =>
-    /^[a-z]{3,}$/i.test(u) && !NEVER_DROP.test(u) && !CONNECTOR.test(u) && !DESCRIBING.test(u) && !DESCRIBING_WORDS.has(u.toLowerCase())
+    word(u) && !NEVER_DROP.test(u) && !CONNECTOR.test(u) && !DESCRIBING.test(u) && !DESCRIBING_WORDS.has(u.toLowerCase())
   let head = lead
-  while (head + 1 < units.length && plain(units[head + 1]!) && ['', 'items'].includes(tabName(units[head + 1]!))) head++
-  let best: { at: number; rank: number; mod: boolean } | null = null
-  let colours = 0
-  units.forEach((t, i) => {
-    if (i === 0 || i === lead || i === head || (i === lead + 1 && head > lead) || isNum(t) || /^(set of|bundle of)$/i.test(t) || CONNECTOR.test(t) || NEVER_DROP.test(t)) return
-    // What a bare number counts stays with it: "6 compartments".
-    if (i > lead && /^\d+$/.test(units[i - 1]!)) return
-    const tab = tabName(t)
-    let rank = 0
-    let mod = false
-    if (tab === 'style') rank = 1
-    else if (tab === 'colour' || tab === 'color') {
-      colours++
-      if (colours > 1) rank = 3
-    } else if (tab === 'material') rank = 4
-    else if (tab === '' && /^[a-z]{3,}$/i.test(t)) {
-      const prev = units[i - 1] ?? ''
-      if (tabName(prev) === 'items' || NEVER_DROP.test(prev)) return
-      // A describing word ("thermal", "arched", "adjustable", "matte")
-      // goes before a word that may name the thing.
-      if (DESCRIBING.test(t) || DESCRIBING_WORDS.has(t.toLowerCase())) rank = 1.5
-      else rank = 2
-      const nxt = units[i + 1] ?? ''
-      mod = nxt !== '' && tabName(nxt) === '' && /^[a-z]{3,}$/i.test(nxt) && !NEVER_DROP.test(nxt)
-    }
-    if (!rank) return
-    const b = best as { at: number; rank: number; mod: boolean } | null
+  while (
+    head + 1 < units.length &&
+    plain(units[head + 1]!) &&
+    !runStop(units[head + 1]!) &&
+    ['', 'items'].includes(tabName(units[head + 1]!))
+  ) {
+    head++
+  }
+  let best: { from: number; to: number; rank: number; mod: boolean } | null = null
+  const consider = (from: number, to: number, rank: number, mod = false) => {
+    const b = best
     // Lower rank first; among words off the pad a modifier first (the
     // first one); otherwise the last of its rank.
     const better =
       !b || rank < b.rank || (rank === b.rank && (rank === 2 && mod !== b.mod ? mod : !(rank === 2 && mod)))
-    if (better) best = { at: i, rank, mod }
+    if (better) best = { from, to, rank, mod }
+  }
+  let colours = 0
+  const forAt = units.findIndex((u, i) => i > lead && /^for$/i.test(u))
+  units.forEach((t, i) => {
+    if (i === 0 || i === lead || i === head || (i === lead + 1 && head > lead) || isNum(t) || /^(set of|bundle of)$/i.test(t) || CONNECTOR.test(t) || NEVER_DROP.test(t)) return
+    const tab = tabName(t)
+    let rank = 0
+    let mod = false
+    if (tab === 'colour' || tab === 'color') {
+      colours++
+      // The one colour goes last of all, and only when nothing else can.
+      rank = colours > 1 ? 3 : 11
+    } else if (tab === 'style' || (tab === '' && SIZE_WORDS.test(t))) rank = 1
+    else if (tab === 'material') rank = 4
+    else if (tab === '' && word(t)) {
+      if (DESCRIBING.test(t) || DESCRIBING_WORDS.has(t.toLowerCase())) rank = 1.5
+      else rank = 2
+      const nxt = units[i + 1] ?? ''
+      // Not a material or a two-word unit: "oak frame" keeps its order of
+      // going with the rest ("… mirror oak frame wall mounted" loses "wall
+      // mounted" first).
+      mod =
+        !compound(t) &&
+        !MATERIAL_WORDS.has(t.toLowerCase()) &&
+        nxt !== '' &&
+        tabName(nxt) === '' &&
+        /^[a-z]{3,}$/i.test(nxt) &&
+        !NEVER_DROP.test(nxt)
+      // What it is for outlasts how it looks: "… metal frame for living room
+      // bathroom" loses "frame" and "metal" before "bathroom".
+      if (forAt >= 0 && i > forAt) {
+        rank = 2.5
+        mod = false
+      }
+    }
+    const prev = units[i - 1] ?? ''
+    // What a bare number counts stays with it: "6 compartments". Not a
+    // style or colour: "set of 3 small" may lose "small".
+    if (i > lead && /^\d+$/.test(prev) && rank !== 1 && rank !== 3 && rank !== 11) return
+    if (rank !== 1 && rank !== 3 && rank !== 11 && NEVER_DROP.test(prev)) return
+    // A word straight after a pad item stays unless nothing else can go.
+    if (rank === 2 || rank === 2.5 || rank === 1.5 || rank === 4) {
+      if (tabName(prev) === 'items') {
+        rank = 10
+        mod = false
+      }
+    }
+    if (rank) consider(i, i + 1, rank, mod)
   })
-  const b = best as { at: number } | null
-  return b ? [b.at, b.at + 1] : null
+  // Nothing else: a trailing "w/ …" with no number or offer in it ("w/
+  // glass front"), before a word kept for its place.
+  for (let i = units.length - 2; i > Math.max(lead, head); i--) {
+    if (!/^(w\/|with)$/i.test(units[i]!)) continue
+    const tail = units.slice(i + 1)
+    if (tail.length <= 3 && tail.every((u) => word(u) && !NEVER_DROP.test(u) && tabName(u) !== 'colour')) consider(i, units.length, 9)
+    break
+  }
+  const b = best as { from: number; to: number } | null
+  return b ? [b.from, b.to] : null
 }
 
 /** Words that look like they describe rather than name: "thermal", "insulated", "adjustable", "speckled". */

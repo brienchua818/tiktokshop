@@ -764,9 +764,10 @@ function SkuForm({
    */
   async function snapVoice(said: string, heard: { price?: string; stock?: number } = {}) {
     try {
-      const [{ snapSpoken, withoutPriceAndStock }, { getWordPadState }] = await loadSnap()
-      const r = snapSpoken(said, { config: getWordPadState().config, identifier })
-      const name = withoutPriceAndStock(r.name, heard) || said
+      const [{ snapSpoken }, { getWordPadState }] = await loadSnap()
+      // The price and stock come off before the name is fitted to the limit.
+      const r = snapSpoken(said, { config: getWordPadState().config, identifier, heard })
+      const name = r.name || said
       // Only while the field still holds the words as said: anything typed
       // while the snapper loaded is the operator's and stays.
       setVariant((cur) => (cur === said ? name : cur))

@@ -158,12 +158,58 @@ export const REFUSED_CODES: ReadonlySet<string> = new Set(
   ),
 )
 
-/** An edit: shown at once, queued, and sent. */
+/** Codes for one op's own text (empty, too long, a control character): only that op is dropped. */
+const TEXT_CODES: ReadonlySet<string> = new Set(['TS-WPD-01', 'TS-WPD-02', 'TS-WPD-03'])
+
+/**
+ * What the backend would refuse in this op's own text, in its words
+ * (wordPadCheckText_ in WordPad.gs), or '' when it is fine. Checked before an
+ * op is queued, and to find the one op a refused batch was refused for.
+ */
+export function opProblem(op: WordPadOp): string {
+  const texts: [unknown, number, string][] = []
+  switch (op.op) {
+    case 'addWord':
+    case 'removeWord':
+    case 'moveWord':
+      texts.push([op.word, LIMITS.word, 'word'], [op.tab, LIMITS.tabName, 'tab name'])
+      break
+    case 'renameTab':
+      texts.push([op.from, LIMITS.tabName, 'tab name'], [op.to, LIMITS.tabName, 'tab name'])
+      break
+    case 'addTab':
+    case 'removeTab':
+    case 'moveTab':
+      texts.push([op.name, LIMITS.tabName, 'tab name'])
+      break
+    default:
+      break
+  }
+  for (const [value, max, what] of texts) {
+    const s = String(value ?? '').replace(/\s+/g, ' ').trim()
+    if (!s) return `An empty ${what} cannot be saved.`
+    if (s.length > max) return `The ${what} "${s.slice(0, 40)}" is longer than ${max} characters.`
+    if (/[\u0000-\u001f\u007f]/.test(s)) return `The ${what} contains a control character.`
+  }
+  return ''
+}
+
+/**
+ * An edit: shown at once, queued, and sent. An op the backend would refuse
+ * for its own text is said and never queued, so it cannot take the rest of
+ * the queue down with it.
+ */
 export function editWordPad(ops: readonly WordPadOp[]): void {
-  if (!ops.length) return
-  const pending = [...state.pending, ...ops.map((o) => (o.id ? o : { ...o, id: opId() }))]
+  const ok = ops.filter((o) => !opProblem(o))
+  const bad = ops.find((o) => opProblem(o))
+  const refused = bad ? opProblem(bad) : ''
+  if (!ok.length) {
+    if (refused) set({ refused })
+    return
+  }
+  const pending = [...state.pending, ...ok.map((o) => (o.id ? o : { ...o, id: opId() }))]
   writeStored(PENDING_KEY, pending)
-  set({ pending, config: applyOps(state.config, ops).config, refused: '' })
+  set({ pending, config: applyOps(state.config, ok).config, refused })
   void flushWordPad()
 }
 
@@ -184,7 +230,21 @@ export async function flushWordPad(): Promise<void> {
     } catch (e) {
       // Refused outright by the word pad's own rules (too long, too many):
       // dropped and said. Anything else stays queued (REFUSED_CODES).
-      if (e instanceof ApiError && typeof e.code === 'string' && REFUSED_CODES.has(e.code)) {
+      // A refusal for one op's own text (TS-WPD-01 to -03) drops only the
+      // ops that would be refused for it, and the rest are sent again; one
+      // bad word must not cost the phone its whole queue. (A queue saved
+      // before ops were checked on the way in can still hold one.)
+      const offenders = batch.filter((o) => opProblem(o))
+      if (e instanceof ApiError && typeof e.code === 'string' && TEXT_CODES.has(e.code) && offenders.length > 0) {
+        const rest = state.pending.filter((o) => !offenders.includes(o))
+        writeStored(PENDING_KEY, rest)
+        set({
+          pending: rest,
+          config: applyOps(state.base, rest).config,
+          refused: e.display,
+        })
+        again = rest.length > 0
+      } else if (e instanceof ApiError && typeof e.code === 'string' && REFUSED_CODES.has(e.code)) {
         const rest = state.pending.slice(batch.length)
         writeStored(PENDING_KEY, rest)
         set({

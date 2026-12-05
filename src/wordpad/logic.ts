@@ -247,8 +247,8 @@ export function allWords(c: WordPadConfig): string[] {
   return c.tabs.flatMap((t) => t.w)
 }
 
-/** A number or a size: "40", "40x40cm", "(40x40cm)", "3pcs", "35L". */
-const NUMTOK = /^\(?\d[\d.]*(?:[x*]\d[\d.]*)*(?:cm|mm|mtr|m|L|Ltr|ml|kg|inch|pcs|pc)?\)?$/i
+/** A number or a size: "40", "40x40cm", "(40x40cm)", "3pcs", "35L", "(5x7ft)". */
+const NUMTOK = /^\(?\d[\d.]*(?:[x*]\d[\d.]*)*(?:cm|mm|mtr|m|L|Ltr|ml|kg|inch|ft|pcs|pc)?\)?$/i
 export const isNum = (t: string): boolean => NUMTOK.test(t)
 
 /** The class the model counts under: <DIM>, <NUM_UNIT>, <NUM>, or the word itself. */
@@ -573,7 +573,8 @@ export function learnCandidate(name: string, c: WordPadConfig, asked: ReadonlySe
   const known = new Set(allWords(c).map(lower))
   const parts = new Set(allWords(c).flatMap((p) => lower(p).split(' ')))
   for (const w of name.split(/\s+/)) {
-    if (!/^[a-z]{3,}$/i.test(w)) continue
+    // Over the pad's word limit, the backend would refuse it: never offered.
+    if (!/^[a-z]{3,}$/i.test(w) || w.length > LIMITS.word) continue
     const k = lower(w)
     if (known.has(k) || parts.has(k) || asked.has(k)) continue
     return w

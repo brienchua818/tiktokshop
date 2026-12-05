@@ -4,15 +4,25 @@
  * loaded only when Studio shows it (ListingDetail's lazy import).
  */
 
-/** The identifier off the front of a listed name: "A12 Blue bowl" -> "Blue bowl". */
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * The identifier off the front of a listed name: "A12 Blue bowl" -> "Blue bowl".
+ *
+ * With an identifier given, only that identifier is taken off (any case, and
+ * "A03" for "A3"): another code at the front is part of the name ("E27 Lamp
+ * holder", "A4 Paper tray" on A3). With none given, any leading code that
+ * looks like one ("L11 Chrome Trolley") goes, as before.
+ */
 export function stripIdentifier(name: string, identifier?: string | null): string {
   const n = String(name ?? '').trim()
-  if (identifier) {
-    const id = identifier.trim()
-    if (id && n.toUpperCase().startsWith(id.toUpperCase())) {
-      const rest = n.slice(id.length)
-      if (rest === '' || /^[\s:\-(]/.test(rest)) return rest.replace(/^[\s:-]+/, '').trim()
-    }
+  const id = String(identifier ?? '').trim()
+  if (id) {
+    const m = /^([A-Za-z]{1,4})(\d{1,4})([A-Za-z]?)$/.exec(id)
+    const re = m
+      ? new RegExp(`^${escape(m[1]!)}0*${Number(m[2])}${escape(m[3]!)}(?=[\\s:\\-(]|$)[\\s:-]*`, 'i')
+      : new RegExp(`^${escape(id)}(?=[\\s:\\-(]|$)[\\s:-]*`, 'i')
+    return n.replace(re, '').trim()
   }
   return n.replace(/^\s*[A-Z]{1,4}\d{1,3}[A-Z]?(?=[\s:\-(]|$)[\s:-]*/, '').trim()
 }

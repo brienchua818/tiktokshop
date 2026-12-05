@@ -561,9 +561,12 @@ function Sheet({
 }
 
 /**
- * The word pad's code is loaded only for Studio: Classic (the default, and
- * Sheerah's) never fetches or parses it on the way to the screen. Studio
- * asks for it as soon as the listing opens, so it is normally there before
+ * The word pad's code is a chunk of its own, imported only for Studio:
+ * Classic (the default, and Sheerah's) never asks for it or runs it on the
+ * way to the screen. (The service worker still precaches every chunk at
+ * install, the pad's too, so it is on every phone for offline use; that is
+ * a background download, not work on the way to the screen.) Studio asks
+ * for it as soon as the listing opens, so it is normally there before
  * the field is reached; until then the field is the plain input, bound to
  * the same state, so nothing typed is lost when the pad's version arrives.
  */
@@ -572,33 +575,10 @@ const WordPadField = lazy(loadWordPad)
 /**
  * Studio's snapper and the word list it snaps to, loaded with the pad: voice
  * and AI name answers are put into the team's words and format before they
- * land in the field. Classic never loads them and is unchanged.
+ * land in the field. Classic never imports or runs them and is unchanged
+ * (precached like every chunk, as above).
  */
 const loadSnap = () => Promise.all([import('../wordpad/snap'), import('../wordpad/store')])
-
-/**
- * A snapped spoken name without the price and stock the AI also heard, when
- * they were left on its end: "Seat cushion velvet blue 25 4pcs" with price
- * 25 and stock 4 is "Seat cushion velvet blue". Only at the end and only the
- * very numbers heard, so "3pcs Knife set", or "6pcs" with a stock of 4, stays.
- */
-function withoutPriceAndStock(name: string, heard: { price?: string; stock?: number }): string {
-  let out = name.trim()
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  for (let guard = 0; guard < 3; guard++) {
-    const before = out
-    if (heard.stock !== undefined && Number.isFinite(heard.stock)) {
-      out = out.replace(new RegExp(`\\s+${heard.stock}\\s*(?:pcs|units?|stocks?|sets?)?$`, 'i'), '')
-    }
-    const p = heard.price ? Number(heard.price) : NaN
-    if (Number.isFinite(p) && p > 0) {
-      const forms = [...new Set([heard.price!, String(p), p.toFixed(2)])].map(esc).join('|')
-      out = out.replace(new RegExp(`\\s+(?:\\$\\s*)?(?:${forms})(?:\\s*(?:dollars?|sgd))?$`, 'i'), '')
-    }
-    if (out === before) break
-  }
-  return out.trim()
-}
 
 function SkuForm({
   shop,
@@ -635,6 +615,9 @@ function SkuForm({
   // listing and is set once — asking for it per SKU invited 200 slightly
   // different titles for one factory run.
   const [variant, setVariant] = useState('')
+  /** The field as it is now, for an answer that comes back after a wait. */
+  const variantNow = useRef(variant)
+  variantNow.current = variant
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const unitCost = useCost()
@@ -728,6 +711,9 @@ function SkuForm({
    * it always did and the answer is used as given.
    */
   async function fillFromPhotoInTeamStyle(base64: string) {
+    // What the field held when the photo went: an answer only replaces that.
+    // Anything typed while "Reading…" showed is the operator's and stays.
+    const sent = variant
     let tools: Awaited<ReturnType<typeof loadSnap>> | null = null
     try {
       tools = await loadSnap()
@@ -760,7 +746,9 @@ function SkuForm({
       setError('The AI gave no usable name for this photo. Type it, or try again.')
       return
     }
-    setVariant(name)
+    if (variantNow.current !== sent) return
+    variantNow.current = name
+    setVariant((cur) => (cur === sent ? name : cur))
     // The model's own answer one tap away, as for voice.
     const same = (a: string) => a.replace(/\s+/g, ' ').trim()
     setSnapNote(same(name) === same(result.variant_name) ? null : { raw: result.variant_name.trim(), name, from: 'ai' })
@@ -777,8 +765,9 @@ function SkuForm({
   async function snapVoice(said: string, heard: { price?: string; stock?: number } = {}) {
     try {
       const [{ snapSpoken }, { getWordPadState }] = await loadSnap()
-      const r = snapSpoken(said, { config: getWordPadState().config, identifier })
-      const name = withoutPriceAndStock(r.name, heard) || said
+      // The price and stock come off before the name is fitted to the limit.
+      const r = snapSpoken(said, { config: getWordPadState().config, identifier, heard })
+      const name = r.name || said
       // Only while the field still holds the words as said: anything typed
       // while the snapper loaded is the operator's and stays.
       setVariant((cur) => (cur === said ? name : cur))

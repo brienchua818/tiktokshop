@@ -154,7 +154,9 @@ describe('the Shorten chip keeps the product noun', () => {
   }
   it('drops describing words first', () => {
     expect(firstDrop('(140x260cm) Blackout curtain thermal insulated eyelet pair grey')).toBe('insulated')
-    expect(firstDrop('Set of 6 stoneware mugs speckled assorted colours 350ml each')).toBe('speckled')
+    // "colours" after a colour says nothing more, then the describing word (round 3).
+    expect(firstDrop('Set of 6 stoneware mugs speckled assorted colours 350ml each')).toBe('colours')
+    expect(firstDrop('Set of 6 stoneware mugs speckled assorted 350ml each')).toBe('speckled')
     expect(firstDrop('Picture frame 8x10inch black matte w/ mat for 5x7inch photo')).toBe('matte')
     expect(firstDrop('Bamboo drawer organiser 6 compartments adjustable natural wood')).toBe('natural')
   })

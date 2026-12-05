@@ -37,9 +37,10 @@
  *   7. Never longer than 50 with the identifier: "with" -> "w/", "and" ->
  *      "&", then the least informative words go (an article, then a tail
  *      clause with no pad word, then a style word, a word off the pad, a
- *      second colour, a material; never the item, an offer or part of a pad
- *      phrase), then it is clipped at a word boundary; a joining word is
- *      never left at the end.
+ *      second colour, a material, a bed size; never the item, an offer or
+ *      part of a pad phrase), then it is clipped at a word boundary; a
+ *      joining word is never left at the end, nor pointing at the wrong
+ *      thing.
  *
  * Voice also goes through voicePrep first: Singlish particles and framing,
  * "one" as the sentence-ender, "can or not", money, and the accent forms of
@@ -118,7 +119,7 @@ type Item =
   | { k: 'num'; v: string; single?: boolean; words?: boolean; lone?: boolean }
   | { k: 'unit'; u: string; orig: string }
   | { k: 'by'; orig: string }
-  | { k: 'dim'; text: string }
+  | { k: 'dim'; text: string; bare?: boolean }
   | { k: 'nu'; text: string }
 
 /**
@@ -553,6 +554,8 @@ const LAMP_BASES = new Set([10, 11, 12, 14, 17, 26, 27, 40])
 const ONE_AFTER = new Set(['next', 'this', 'that', 'another', 'which', 'the', 'dis', 'dat'])
 /** Words a lone "one" counts: "one seater sofa" is "1 seater", as "three seater" is "3 seater". */
 const COUNTED = new Set(['seater', 'seaters', 'tier', 'tiers', 'door', 'doors', 'drawer', 'drawers', 'layer', 'layers', 'burner', 'burners'])
+/** What follows the stock said at the end: "two left", "four packs", "last one only". */
+const STOCK_AFTER = /^(pcs|pc|piece|pieces|peace|pis|unit|units|sets|packs|boxes|pairs|nos|left|only|stock|stocks|available|remaining)$/
 /** Money said with the name: "twenty five dollars" is the price, not part of the name. */
 const MONEY = new Set(['dollar', 'dollars', 'bucks', 'sgd', 'cents', 'cent'])
 /** "Queen size", "king size": the size word belongs to the name. */
@@ -630,13 +633,33 @@ function dropIdentifier(toks: string[], identifier: string | undefined): { start
  *   - A price said the colloquial way is one number: "three fifty dollars".
  *   - "a four" by a frame or before "size" is A4; "e twenty seven" is E27.
  */
-function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { toks: string[]; orig: string[] } {
+function voicePrep(
+  toks: string[],
+  orig: string[],
+  config: WordPadConfig,
+  pause: boolean[] = [],
+  heard: { price?: string; stock?: number } = {},
+): { toks: string[]; orig: string[]; took: { price: boolean; stock: boolean } } {
   const t: string[] = []
   const o: string[] = []
+  /** A pause heard after each word kept. */
+  const pz: boolean[] = []
+  let src = 0
   const push = (a: string, b: string) => {
     t.push(a)
     o.push(b)
+    pz.push(!!pause[src])
   }
+  const del = (at: number, n: number) => {
+    t.splice(at, n)
+    o.splice(at, n)
+    pz.splice(at, n)
+  }
+  const hp = heard.price !== undefined && heard.price !== '' ? Number(heard.price) : NaN
+  const heardPrice = Number.isFinite(hp) && hp > 0 ? hp : null
+  const heardStock = heard.stock !== undefined && Number.isFinite(heard.stock) && heard.stock >= 0 ? heard.stock : null
+  // Each was said once, so each is taken once (see withoutPriceAndStock).
+  const took = { price: false, stock: false }
   const tabWords = (re: RegExp) =>
     new Set(config.tabs.filter((x) => re.test(x.n)).flatMap((x) => x.w.map((w) => w.toLowerCase())))
   const colours = tabWords(/^colou?r/i)
@@ -645,6 +668,7 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
   for (let i = 0; i < toks.length; i++) {
     const w = toks[i]!
     const n1 = toks[i + 1]
+    src = i
     if (w === 'wif') {
       push('with', 'with')
       continue
@@ -685,12 +709,16 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
         t[n - 2] === 'the' && word(t[n - 1]) ? n - 2 : t[n - 3] === 'the' && word(t[n - 2]) && word(t[n - 1]) ? n - 3 : -1
       if (theAt >= 0) {
         // "the gold one" is "gold": the article goes with it.
-        t.splice(theAt, 1)
-        o.splice(theAt, 1)
+        del(theAt, 1)
         continue
       }
       if (word(t[n - 1]) && (INTENSIFIERS.test(t[n - 2] ?? '') || PRAISE.test(t[n - 1]!))) continue
+      // A pause straight after it: "lamp brass one, fifty centimetre" is a
+      // 50cm brass lamp. Without the pause "one fifty" may be 150.
+      if (pause[i] && n1 !== undefined && word(t[n - 1])) continue
     }
+    // "rug the one by one point five metre": the first side, not "the one".
+    if (w === 'the' && n1 === 'one' && BY.has(toks[i + 2] ?? '') && isNumberWord(toks[i + 3])) continue
     // Paper sizes and lamp bases said as a letter and a number: "poster
     // frame a three" is A3, "e twenty seven bulb" E27. A count stays a count:
     // "a three piece set", "a two by three".
@@ -760,11 +788,57 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
       else if ((last === 'colour' || last === 'color') && colours.has(prev)) cut = 1
       else if (last === 'one' && !isNumberWord(prev) && !ONE_KEEPS.has(prev) && !ONE_AFTER.has(prev) && !LEAD_FILLERS.has(prev)) cut = 1
       if (!cut) break
-      t.splice(n - cut, cut)
-      o.splice(n - cut, cut)
+      del(n - cut, cut)
     }
   }
-  tidyEnd()
+  // The stock and price the AI heard, said at the end in a form the money
+  // rule below does not take: "two left", "four packs", "last one only",
+  // "thirty nine ninety" (39.90), "one dollar fifty" (1.50). Only the very
+  // values heard, and only at the end.
+  const heardEnd = () => {
+    for (let guard = 0; guard < 4; guard++) {
+      if (heardStock !== null && !took.stock) {
+        let e = t.length
+        while (e > 1 && STOCK_AFTER.test(t[e - 1]!)) e--
+        let gone = false
+        for (let s = e - 1; s >= Math.max(1, e - 4); s--) {
+          const r = readNumber(t, s)
+          if (!r || r.end !== e || r.value !== heardStock) continue
+          const from = t[s - 1] === 'last' && s > 1 ? s - 1 : s
+          // A stock word after it, or "last" before: a bare number may be the name's.
+          if (e === t.length && from === s) break
+          // The name's own count stays: "set of four", "pack of six".
+          if (/^(of|x|by|plus|size|set|pack|bundle)$/.test(t[from - 1]!)) break
+          del(from, t.length - from)
+          gone = took.stock = true
+          break
+        }
+        if (gone) continue
+      }
+      const before = t.length
+      tidyEnd()
+      if (t.length < before) continue
+      if (heardPrice !== null && !took.price) {
+        let gone = false
+        for (let s = Math.max(1, t.length - 6); s < t.length - 1 && !gone; s++) {
+          const r1 = readNumber(t, s)
+          if (!r1 || DIGIT.test(t[s]!)) continue
+          let m = r1.end
+          if (t[m] === 'dollar' || t[m] === 'dollars') m++
+          const r2 = readNumber(t, m)
+          if (!r2 || DIGIT.test(t[m] ?? '') || r2.value < 10 || r2.value > 99) continue
+          const end = t[r2.end] === 'cents' || t[r2.end] === 'cent' ? r2.end + 1 : r2.end
+          if (end !== t.length || Math.abs(r1.value + r2.value / 100 - heardPrice) > 1e-9) continue
+          if (BY.has(t[s - 1]!) || /^(of|x|plus|size)$/.test(t[s - 1]!)) continue
+          del(s, t.length - s)
+          gone = took.price = true
+        }
+        if (gone) continue
+      }
+      break
+    }
+  }
+  heardEnd()
   // Money, anywhere: a number then "dollars" (the number and the word go),
   // with "a" before "a hundred", and a price word left before it at the end
   // ("cushion for twenty dollars"). "Hundred" alone is not a price: "hundred
@@ -780,8 +854,30 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
     let from = i
     while (from > 0 && (isNumberWord(t[from - 1]) || /^(and|point|hundred|thousand)$/.test(t[from - 1]!))) from--
     let k = i
-    for (let s = from; s < i; s++) {
-      if (s > 1 && BY.has(t[s - 1]!) && isNumberWord(t[s - 2])) continue
+    const afterSide = (s: number) => s > 1 && BY.has(t[s - 1]!) && isNumberWord(t[s - 2])
+    // The price the AI heard, when one reading of the words is that very
+    // number: "two thirty, one ninety nine dollars" (199) leaves the side
+    // 230, "two hundred, two hundred dollars" the side 200.
+    let known = false
+    if (heardPrice !== null && !took.price) {
+      for (let s = from; s < i && !known; s++) {
+        if (afterSide(s)) continue
+        const r = readNumber(t, s)
+        if (r && r.end === i && r.value === heardPrice) {
+          k = s
+          known = true
+          break
+        }
+        const h = t[s]! in ONES ? ONES[t[s]!]! : 0
+        const r2 = h >= 1 && h <= 9 && !DIGIT.test(t[s + 1] ?? '') ? readNumber(t, s + 1) : null
+        if (r2 && r2.end === i && r2.value >= 10 && r2.value <= 99 && h * 100 + r2.value === heardPrice) {
+          k = s
+          known = true
+        }
+      }
+    }
+    for (let s = from; s < i && !known; s++) {
+      if (afterSide(s)) continue
       if (t[s]! in TENS && t.slice(s, i).some((w) => w === 'hundred' || w === 'thousand')) continue
       const r = readNumber(t, s)
       if (r && r.end === i) {
@@ -789,11 +885,12 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
         break
       }
     }
-    if (k === i && i > 1 && /^(hundred|thousand)$/.test(t[i - 1]!) && t[i - 2] === 'a') k = i - 2
+    if (!known && k === i && i > 1 && /^(hundred|thousand)$/.test(t[i - 1]!) && t[i - 2] === 'a') k = i - 2
     // A price said the colloquial way: "three fifty dollars" is 350, "one
     // nineteen dollars" 119. Not a count ("set of three twenty dollars"), a
-    // side ("by two twenty dollars") or a number's own ones ("forty two").
-    if (k < i && k > 0) {
+    // side ("by two twenty dollars") or a number's own ones ("forty two"),
+    // unless a pause comes between ("by two thirty, one ninety nine dollars").
+    if (!known && k < i && k > 0) {
       const r = readNumber(t, k)
       const p = t[k - 1]!
       const before = t[k - 2]
@@ -805,26 +902,29 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
         p in ONES &&
         ONES[p]! >= 1 &&
         ONES[p]! <= 9 &&
-        !(before !== undefined && (before in TENS || BY.has(before) || /^(of|pack|packs|set|sets|pair|pairs|lot|bundle)$/.test(before)))
+        !(
+          before !== undefined &&
+          ((before in TENS && !pz[k - 2]) || BY.has(before) || /^(of|pack|packs|set|sets|pair|pairs|lot|bundle)$/.test(before))
+        )
       ) {
         k--
       }
     }
     if (k < i) {
       const end = i === t.length - 1
-      t.splice(k, i - k + 1)
-      o.splice(k, i - k + 1)
+      if (known) took.price = true
+      del(k, i - k + 1)
       // "for" stays in an offer: "five for ten dollars".
       if (end && k > 1 && /^(at|for|only|price|is|@)$/.test(t[k - 1]!) && !(t[k - 1] === 'for' && isNumberWord(t[k - 2]))) {
-        t.splice(k - 1, 1)
-        o.splice(k - 1, 1)
+        del(k - 1, 1)
         k--
       }
       i = k
     }
   }
+  heardEnd()
   tidyEnd()
-  return { toks: t, orig: o }
+  return { toks: t, orig: o, took }
 }
 
 /**
@@ -832,7 +932,7 @@ function voicePrep(toks: string[], orig: string[], config: WordPadConfig): { tok
  * (an AI answer) keeps hyphens, slashes and apostrophes as written:
  * "Anti-slip", "Black/White", "Men's".
  */
-function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
+function tidy(raw: string, light: boolean): { toks: string[]; orig: string[]; pause: boolean[] } {
   let s = String(raw ?? '')
     .normalize('NFKC')
     // Emoji never belong in a name (TikTok refuses them): dropped.
@@ -872,6 +972,9 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
     )
     .replace(/(?<![\d.,])(\d+),(\d)(?![\d,])(?=[a-z×*]|\s*[x×*]\s*\d|\s*(?:cm|mm|m|mtr|l|ltr|ml|kg|inch|ft)\b)/gi, '$1.$2')
     .replace(/(^|[\s(x*])\.(\d)/gi, '$10.$2')
+    // A comma or semicolon in what was heard is a pause (voice only): kept
+    // as a mark, so "brass one, fifty centimetre" is not 150cm.
+    .replace(/[,;]/g, light ? ' ' : ` ${PAUSE} `)
     .replace(/[,;:!?()[\]{}|]/g, ' ')
     .replace(/(?<!\d)\.|\.(?!\d)/g, ' ')
     .replace(/(\d)\s*[x*]\s*(?=\.?\d)/gi, '$1 x ')
@@ -905,19 +1008,29 @@ function tidy(raw: string, light: boolean): { toks: string[]; orig: string[] } {
   // "w / free gift" and "w/" stay whole; any other slash splits (voice only).
   const out: string[] = []
   const keep: string[] = []
+  const pause: boolean[] = []
   for (const o of orig) {
+    if (o === PAUSE) {
+      if (pause.length > 0) pause[pause.length - 1] = true
+      continue
+    }
     if (light || /^w\/$/i.test(o) || !o.includes('/')) {
       out.push(o.toLowerCase())
       keep.push(o)
+      pause.push(false)
     } else {
       for (const p of o.split('/').filter(Boolean)) {
         out.push(p.toLowerCase())
         keep.push(p)
+        pause.push(false)
       }
     }
   }
-  return { toks: out, orig: keep }
+  return { toks: out, orig: keep, pause }
 }
+
+/** A pause heard (a comma in the transcript): a mark between words, never a word. */
+const PAUSE = '\u241f'
 
 /** Words a count after a size counts: "… by two thirty two pcs", "two panels", "two pillow case". */
 const COUNTED_AFTER_SIZE = new Set([
@@ -1046,7 +1159,10 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
     const secondSide = before?.k === 'by' && isNumAt(j - 2)
     const one = Number((items[j] as { v: string }).v) === 1
     const volume = after?.k === 'unit' && after.u === 'ml'
-    if (rightBig || leftBig || secondSide || one || volume) {
+    // "one forty wide, two forty long": the second measure after a big first.
+    const measure = (x: Item | undefined) => x?.k === 'w' && MEASURE_WORDS.test(x.t)
+    const nextMeasure = measure(after) && measure(before) && big(j - 2)
+    if (rightBig || leftBig || secondSide || one || volume || nextMeasure) {
       const a = items[j] as { v: string }
       const b = items[j + 1] as { v: string }
       items.splice(j, 2, { k: 'num', v: String(Number(a.v) * 100 + Number(b.v)), words: true })
@@ -1126,8 +1242,20 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
       out.push({ k: 'num', v: nums[0]! })
       out.push({ k: 'w', t: 'x', orig: 'x' })
       out.push({ k: 'nu', text: plainNum(nums[1]!) + unit })
+    } else if (
+      nums.length === 2 &&
+      !unit &&
+      out[out.length - 1]?.k === 'w' &&
+      (out[out.length - 1] as { t: string }).t === 'of' &&
+      sides.every((n) => Number.isInteger(n) && n <= 24)
+    ) {
+      // Counts, not a size: "Pack of 2 x 3 hooks" is never a 2x3cm size.
+      out.push({ k: 'num', v: nums[0]! })
+      out.push({ k: 'w', t: 'x', orig: 'x' })
+      out.push({ k: 'num', v: nums[1]! })
     } else if (nums.length > 1) {
-      out.push({ k: 'dim', text: nums.map(plainNum).join('x') + (unit && DIM_UNITS.has(unit) ? unit : 'cm') })
+      const dimUnit = !!unit && DIM_UNITS.has(unit)
+      out.push({ k: 'dim', text: nums.map(plainNum).join('x') + (dimUnit ? unit : 'cm'), ...(dimUnit ? {} : { bare: true }) })
     } else if (unit) {
       out.push({ k: 'nu', text: plainNum(nums[0]!) + unit })
     } else {
@@ -1135,8 +1263,19 @@ function itemsOf(toks: string[], orig: string[], light: boolean): Item[] {
     }
     j = k
   }
+  // A size written without its unit after (or before) one in inches or feet
+  // takes that unit: "Frame 11x14 inch matted to 8x10" is 8x10inch, never cm.
+  const stated = out.filter((x): x is { k: 'dim'; text: string; bare?: boolean } => x.k === 'dim' && !x.bare)
+  const unitOf = (d: { text: string }) => /(inch|ft)$/.exec(d.text)?.[1] ?? ''
+  const u0 = stated[0] ? unitOf(stated[0]) : ''
+  if (u0 && stated.every((d) => unitOf(d) === u0)) {
+    for (const x of out) if (x.k === 'dim' && x.bare) x.text = x.text.replace(/cm$/, u0)
+  }
   return out
 }
+
+/** Words that name a measure after its number: "one forty wide, two forty long". */
+const MEASURE_WORDS = /^(wide|long|high|tall|deep|width|length|height|depth)$/
 
 /** The word list's own form of a size, orientation kept: "(270x220cm)". */
 function listSize(text: string, config: WordPadConfig): string | null {
@@ -1173,6 +1312,7 @@ export function snapSpoken(
   const tidied = tidy(text, light)
   let toks = tidied.toks
   let orig = tidied.orig
+  let heard = opts.heard
   if (light && toks.length > 1 && opts.identifier && stripIdentifier(orig[orig.length - 1]!, opts.identifier) === '') {
     // An AI answer that put the identifier at the end: "Cushion blue A7".
     toks = toks.slice(0, -1)
@@ -1180,9 +1320,15 @@ export function snapSpoken(
   }
   if (!light) {
     const { start, end } = dropIdentifier(toks, opts.identifier)
-    const prepped = voicePrep(toks.slice(start, end), orig.slice(start, end), config)
+    const prepped = voicePrep(toks.slice(start, end), orig.slice(start, end), config, tidied.pause.slice(start, end), opts.heard)
     toks = prepped.toks
     orig = prepped.orig
+    if (heard) {
+      heard = {
+        ...(prepped.took.price ? {} : { price: heard.price }),
+        ...(prepped.took.stock ? {} : { stock: heard.stock }),
+      }
+    }
   }
   const items = itemsOf(toks, orig, light)
   // An answer in Title Case ("Blue Velvet Seat Cushion") is not the model's
@@ -1353,7 +1499,7 @@ export function snapSpoken(
   let name = toksOut.join(' ').replace(/\s+/g, ' ').trim()
   // The price and stock go before the name is fitted, so they never cost a
   // real word ("… small medium large white 8 sets" keeps "large").
-  if (opts.heard) name = withoutPriceAndStock(name, opts.heard)
+  if (heard) name = withoutPriceAndStock(name, heard)
 
   const budget = opts.max ?? VALUE_NAME_MAX - (opts.identifier ? opts.identifier.trim().length + 1 : 0)
   if (name.length > budget) name = fitName(name, config, budget)
@@ -1467,7 +1613,8 @@ function unitsOf(text: string, config: WordPadConfig): string[] {
  */
 const COMPOUNDS = [
   'full length', 'wall mounted', 'wall mount', 'double wall', 'living room', 'dining room', 'non slip', 'anti slip',
-  'heavy duty', 'extra large', 'extra long', 'extra wide',
+  'heavy duty', 'extra large', 'extra long', 'extra wide', 'quick dry', 'touch control', 'tie back', 'tie backs',
+  'pillow case', 'pillow cases', 'deep pocket', 'rod pocket', 'king size', 'queen size', 'twin size', 'super single',
 ]
 /** What a thing can be free of: "BPA free", "lead free". */
 const FREE_OF = /^(lead|toxin|toxic|plastic|pvc|phthalate|latex|sugar|gluten|rust|odour|odor|dust|cruelty|maintenance|tangle|scratch|stain|wrinkle|chemical|cadmium|nickel)$/i
@@ -1488,10 +1635,18 @@ const COLOUR_WORDS = new Set([
 ])
 const runStop = (u: string) => {
   const k = u.toLowerCase()
-  return MATERIAL_WORDS.has(k) || COLOUR_WORDS.has(k) || SIZE_WORDS.test(k)
+  return MATERIAL_WORDS.has(k) || COLOUR_WORDS.has(k) || SIZE_WORDS.test(k) || BED_SIZE.test(k)
 }
-/** Bed and pack sizes: say as little as a style word. */
-const SIZE_WORDS = /^(king|queen|twin|super)$/i
+/** "Super" (super single, super soft): says as little as a style word. */
+const SIZE_WORDS = /^super$/i
+/**
+ * A bed size is the variant's own spec ("Bedsheet queen", "Comforter set king
+ * size"): it outlasts the describing words, the words off the pad and the
+ * material.
+ */
+const BED_SIZE = /^(king|queen|twin|super single)(?: size)?$/i
+/** A plural noun: the product in "Kids room curtains star pattern". Not "glass", "canvas", "lotus". */
+const PLURAL_NOUN = /^[a-z]{2,}[^aisu]s$/i
 
 /** The tab a unit is on, by its house form; -1 when it is on none. */
 function tabAt(config: WordPadConfig, unit: string): number {
@@ -1526,6 +1681,8 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
   while (lead < units.length && isNum(units[lead]!)) lead++
   for (let i = units.length - 1; i > lead; i--) {
     if (SLIGHT.test(units[i]!)) return [i, i + 1]
+    // "assorted colour": the word "colour" after a colour says nothing more.
+    if (/^colou?rs?$/i.test(units[i]!) && /^colou?r$/.test(tabName(units[i - 1]!))) return [i, i + 1]
   }
   for (let i = units.length - 2; i > lead; i--) {
     if (!CLAUSE_JOIN.test(units[i]!)) continue
@@ -1541,7 +1698,8 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
   // ("Wooden picture frame walnut", "Linen duvet cover king"), or a pad word
   // that is not an item. Kept like the item, and so is the run's second
   // word (a name is often two words: "Blackout curtain eyelet" keeps
-  // "curtain").
+  // "curtain"). A plural noun ends the run too: "Kids room curtains star
+  // pattern" keeps "curtains".
   const compound = (u: string) => /^[a-z]+(?: [a-z]+)+$/i.test(u) && tabName(u) === '' && !/^(set of|bundle of)$/i.test(u)
   const word = (u: string) => /^[a-z]{3,}$/i.test(u) || compound(u)
   const plain = (u: string) =>
@@ -1554,6 +1712,7 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
     ['', 'items'].includes(tabName(units[head + 1]!))
   ) {
     head++
+    if (head > lead && PLURAL_NOUN.test(units[head]!)) break
   }
   let best: { from: number; to: number; rank: number; mod: boolean } | null = null
   const consider = (from: number, to: number, rank: number, mod = false) => {
@@ -1575,7 +1734,8 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
       colours++
       // The one colour goes last of all, and only when nothing else can.
       rank = colours > 1 ? 3 : 11
-    } else if (tab === 'style' || (tab === '' && SIZE_WORDS.test(t))) rank = 1
+    } else if (tab === '' && BED_SIZE.test(t)) rank = 5
+    else if (tab === 'style' || (tab === '' && SIZE_WORDS.test(t))) rank = 1
     else if (tab === 'material') rank = 4
     else if (tab === '' && word(t)) {
       if (DESCRIBING.test(t) || DESCRIBING_WORDS.has(t.toLowerCase())) rank = 1.5
@@ -1601,7 +1761,10 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
     const prev = units[i - 1] ?? ''
     // What a bare number counts stays with it: "6 compartments". Not a
     // style or colour: "set of 3 small" may lose "small".
-    if (i > lead && /^\d+$/.test(prev) && rank !== 1 && rank !== 3 && rank !== 11) return
+    // A count after "of" in the middle is the pack's own: "… pack of 6 quick
+    // dry" may lose "quick dry".
+    const packCount = i - 2 > lead && /^of$/i.test(units[i - 2] ?? '')
+    if (i > lead && /^\d+$/.test(prev) && !packCount && rank !== 1 && rank !== 3 && rank !== 11) return
     if (rank !== 1 && rank !== 3 && rank !== 11 && NEVER_DROP.test(prev)) return
     // A word straight after a pad item stays unless nothing else can go.
     if (rank === 2 || rank === 2.5 || rank === 1.5 || rank === 4) {
@@ -1621,7 +1784,21 @@ function leastRange(units: string[], config: WordPadConfig): [number, number] | 
     break
   }
   const b = best as { from: number; to: number } | null
-  return b ? [b.from, b.to] : null
+  if (!b) return null
+  // A joining word is never left pointing at the wrong thing: the last word
+  // of what "w/" or "&" joins goes with it and its own modifiers ("… white
+  // w/ handle set of 4" loses "w/ handle", "w/ bamboo lids" never becomes
+  // "w/ bamboo").
+  const joined = (u: string | undefined) =>
+      u !== undefined && word(u) && !NEVER_DROP.test(u) && !CONNECTOR.test(u) && !/^(set of|bundle of)$/i.test(u)
+    const noun = (u: string | undefined) =>
+      joined(u) && !DESCRIBING.test(u!) && !DESCRIBING_WORDS.has(u!.toLowerCase()) && !runStop(u!) && ['', 'items'].includes(tabName(u!))
+  if (b.to === b.from + 1 && noun(units[b.from])) {
+    let c = b.from - 1
+    while (c > lead && joined(units[c])) c--
+    if (c > Math.max(lead, head) && /^(w\/|with|&|and|\+)$/i.test(units[c]!) && !noun(units[b.to])) return [c, b.to]
+  }
+  return [b.from, b.to]
 }
 
 /** Words that look like they describe rather than name: "thermal", "insulated", "adjustable", "speckled". */

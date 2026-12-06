@@ -36,6 +36,7 @@ export type IconName =
   | 'tag'
   | 'grid'
   | 'keyboard'
+  | 'chart'
 
 const PATHS: Record<IconName, string> = {
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4z M15.2 13a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0',
@@ -68,6 +69,8 @@ const PATHS: Record<IconName, string> = {
   // The word pad and the keyboard, for the switch under the variant name.
   grid: 'M4 4h6.5v6.5H4z M13.5 4H20v6.5h-6.5z M4 13.5h6.5V20H4z M13.5 13.5H20V20h-6.5z',
   keyboard: 'M3 6.5h18v11H3z M6.5 10h.01 M10 10h.01 M14 10h.01 M17.5 10h.01 M7.5 14h9',
+  // Bars, for the Ads tab.
+  chart: 'M4 20h16 M7 16v-5 M12 16V6 M17 16v-8',
 }
 
 export default function Icon({

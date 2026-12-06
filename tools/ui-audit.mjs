@@ -45,6 +45,13 @@ const DIST = new URL('../dist', import.meta.url).pathname
  * build was made from. Off, its screens are not swept, and the Studio screens
  * that had it are checked to have none of it.
  */
+/**
+ * The Ads tab's switch (src/ads/flag.ts). On, its screens are swept in Studio
+ * as an admin; Classic is checked to have no trace of it either way.
+ */
+const ADS_ON = /ADS_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
+  fs.readFileSync(new URL('../src/ads/flag.ts', import.meta.url), 'utf8'),
+)
 const WORDPAD_ON = /WORDPAD_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
   fs.readFileSync(new URL('../src/wordpad/flag.ts', import.meta.url), 'utf8'),
 )
@@ -210,6 +217,9 @@ const DESTRUCTIVE = [
   // Photos do (Studio Bulk Add is swept since 5 Dec).
   /^take photo$/i, /^choose photos$/i,
   /^export purchase order$/i, /^start continuation/i, /^retry/i, /^bulk add$/i,
+  // The Ads tab's top-up pages (6 Dec): they open TikTok's payment site in a
+  // new tab, which is spending money. Their URLs are checked below instead.
+  /^open tiktok/i,
 ]
 const isDestructive = (name) => DESTRUCTIVE.some((re) => re.test(name.trim()))
 
@@ -391,12 +401,61 @@ const SCREENS = [
       await page.waitForTimeout(300)
     },
   },
+  // The Ads tab (GMV Max prototype on test data, 6 Dec): Studio, admin only.
+  // The mock answers after a deliberate delay, so each setup waits for the
+  // campaigns to be drawn, then opens the sheet it is about.
+  { id: 'ads', path: '/ads', skins: ['studio'], ads: true, setup: async (page) => adsReady(page) },
+  {
+    // A campaign's detail sheet: budget and ROI target, TikTok's recommendation.
+    id: 'ads-campaign', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: /^Open HOUZE · All products/ }).first().click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // The same sheet one step on: the confirm, after raising the budget S$5.
+    id: 'ads-review', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: /^Open HOUZE · All products/ }).first().click().catch(() => {})
+      await page.waitForTimeout(200)
+      await page.getByRole('button', { name: 'Raise Daily budget in S$' }).click().catch(() => {})
+      await page.getByRole('button', { name: 'Review change' }).click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // The on/off confirm, from a campaign's switch.
+    id: 'ads-toggle', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: 'HOUZE · Factory LIVE: on' }).first().click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // Top up: TikTok's web payment pages only, never the app (Apple's ~30%).
+    id: 'ads-topup', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: 'Top up HOUZE' }).first().click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
   { id: 'profit', path: '/profit', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more', path: '/more', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-users', path: '/more/users', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-about', path: '/more/about', setup: async (page) => page.waitForTimeout(300) },
 ]
+
+/** The Ads screen has drawn its test data (the mock answers after ~1 s). */
+async function adsReady(page) {
+  await page.getByRole('heading', { name: 'Campaigns' }).waitFor({ timeout: 8000 }).catch(() => {})
+  await page.waitForTimeout(200)
+}
 
 /** Enumerate every visible control and report what is wrong with it. */
 const INSPECT = () => {
@@ -716,6 +775,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       if (screen.skins && !screen.skins.includes(skin)) continue
       // The word pad's own screens, only while it is switched on.
       if (screen.wordpad && !WORDPAD_ON) continue
+      if (screen.ads && !ADS_ON) continue
       const context = await (await browserFor(screen)).newContext({
         viewport: { width: device.width, height: device.height },
         deviceScaleFactor: device.dpr,
@@ -838,6 +898,35 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           }))
           if (rows.qty !== 4) issues.push(`bulk add: expected a Qty for each of 4 photos, found ${rows.qty}`)
           if (rows.remove !== 4) issues.push(`bulk add: expected a remove for each of 4 photos, found ${rows.remove}`)
+        }
+      }
+
+      // The Ads tab: only in Studio (the audit signs in as an admin), never in
+      // Classic, and only while its flag is on.
+      {
+        const tab = await page.evaluate(() => document.querySelectorAll('a[href="/ads"]').length)
+        const want = ADS_ON && skin === 'studio'
+        if (want && tab === 0) issues.push('ads: the Ads tab is missing for an admin in Studio')
+        if (!want && tab > 0) issues.push(`ads: an Ads tab is showing ${skin === 'classic' ? 'in Classic' : 'with the flag off'}`)
+      }
+      if (screen.ads) {
+        const got = await page.evaluate(() => ({
+          banner: document.body.textContent.includes('Prototype — test data, not your real ads.'),
+          campaigns: document.querySelectorAll('button[aria-label^="Open "]').length,
+          dialog: !!document.querySelector('[role="dialog"]'),
+          topup: [...document.querySelectorAll('[data-topup-url]')].map((b) => b.getAttribute('data-topup-url')),
+          tiktokLinks: [...document.querySelectorAll('a[href*="tiktok"]')].map((a) => a.getAttribute('href')),
+        }))
+        if (!got.banner) issues.push('ads: the "Prototype — test data" banner is not showing')
+        if (got.campaigns === 0) issues.push('ads: no campaigns drawn')
+        if (screen.id !== 'ads' && !got.dialog) issues.push(`ads: the sheet for ${screen.id} did not open`)
+        got.tiktokLinks.forEach((h) => issues.push(`ads: a link to TikTok the phone could hand to its app: ${h}`))
+        if (screen.id === 'ads-topup') {
+          if (got.topup.length !== 2) issues.push(`ads: expected 2 top-up pages, found ${got.topup.length}`)
+          for (const u of got.topup) {
+            const host = (() => { try { return new URL(u).hostname } catch { return '' } })()
+            if (!['ads.tiktok.com', 'business.tiktok.com'].includes(host)) issues.push(`ads: top-up opens ${u}, not TikTok's web payment page`)
+          }
         }
       }
 

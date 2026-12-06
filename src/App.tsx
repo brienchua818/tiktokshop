@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ApiError, api, SignedOutMeanwhile, type Me } from './lib/api'
 import { getSessionToken, hasCredential, hasLiveSession, sessionMsLeft, setIdToken, setSessionToken } from './lib/script-api'
@@ -23,6 +23,15 @@ import { apply, readChoice, resolve, store, systemPrefersDark, watchSystem, type
 import { useAppUpdate } from './lib/pwa'
 import { useTopRefresh } from './lib/top-refresh'
 import { CheckedAge } from './ui/CheckedAge'
+import { useSkin } from './lib/skin'
+import { ADS_ON } from './ads/flag'
+import { adsTabVisible } from './ads/access'
+
+/**
+ * The Ads tab (GMV Max prototype, 6 Dec): loaded only when it is shown, so
+ * Classic and non-admins never fetch its code.
+ */
+const Ads = lazy(() => import('./ads/Ads'))
 
 /** How often the header re-reads the queue when nothing has said it changed. */
 const QUEUE_FALLBACK_POLL_MS = 10_000
@@ -47,6 +56,7 @@ export default function App() {
   /** Of those, the ones that stopped and need a person (refused, or out of tries). */
   const [stuck, setStuck] = useState(0)
   const [theme, setTheme] = useState<ThemeChoice>(readChoice)
+  const skin = useSkin()
   const online = useOnlineStatus()
   // Leaving a screen that failed to draw tries the next one afresh.
   const { pathname } = useLocation()
@@ -412,6 +422,9 @@ export default function App() {
   if (!user) return <SignIn onSignedIn={signedIn} />
 
   const shop = shops.find((s) => s.shop_id === shopId) ?? null
+  // Admins, in Studio, with the flag on (ads/access.ts). Anywhere else there
+  // is no tab and no route, so Classic renders exactly as before.
+  const showAds = adsTabVisible({ flag: ADS_ON, skin, admin: (user as { admin?: boolean }).admin === true })
 
   return (
     <div className="min-h-dvh flex flex-col bg-ink">
@@ -474,6 +487,7 @@ export default function App() {
             <TopTab to="/orders">Orders</TopTab>
             <TopTab to="/profit">Profit</TopTab>
             <TopTab to="/prices">Prices</TopTab>
+            {showAds && <TopTab to="/ads">Ads</TopTab>}
             <TopTab to="/more">More</TopTab>
           </nav>
 
@@ -546,6 +560,16 @@ export default function App() {
             <Route path="/orders" element={shop ? <Orders shop={shop} /> : null} />
             <Route path="/profit" element={<Profit />} />
             <Route path="/prices" element={<Prices />} />
+            {showAds && (
+              <Route
+                path="/ads"
+                element={
+                  <Suspense fallback={<p className="text-sm text-faint py-10 text-center">Loading…</p>}>
+                    <Ads user={user} />
+                  </Suspense>
+                }
+              />
+            )}
             <Route
               path="/more"
               element={
@@ -565,7 +589,7 @@ export default function App() {
         )}
       </main>
 
-      <TabBar pending={pending} />
+      <TabBar pending={pending} ads={showAds} />
     </div>
   )
 }
@@ -577,12 +601,14 @@ export default function App() {
  * in the top strip instead, so this hides at `md`. `pb-[env(safe-area-…)]`
  * keeps it clear of the home indicator rather than under it.
  */
-function TabBar({ pending }: { pending: number }) {
+function TabBar({ pending, ads }: { pending: number; ads: boolean }) {
   const tabs: { to: string; label: string; icon: IconName; badge?: number }[] = [
     { to: '/live-listing', label: 'Listing', icon: 'list', badge: pending },
     { to: '/orders', label: 'Orders', icon: 'receipt' },
     { to: '/profit', label: 'Profit', icon: 'sliders' },
     { to: '/prices', label: 'Prices', icon: 'tag' },
+    // A sixth tab, Studio admins only (ads/access.ts).
+    ...(ads ? [{ to: '/ads', label: 'Ads', icon: 'chart' as IconName }] : []),
     { to: '/more', label: 'More', icon: 'dots' },
   ]
   return (

@@ -15,7 +15,13 @@ import BarSpacer from '../ui/BarSpacer'
 import { useDismiss } from '../ui/useDismiss'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { useSkin } from '../lib/skin'
-import { compactMoney, money } from '../live-sales/liveSales'
+import { money } from '../live-sales/liveSales'
+
+/** "$29,413": the whole amount without cents, for the Studio Sales tile. */
+export function wholeDollars(n: number): string {
+  const v = Number.isFinite(n) ? n : 0
+  return `${v < 0 ? '-' : ''}$${Math.round(Math.abs(v)).toLocaleString('en-SG')}`
+}
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -487,16 +493,24 @@ export default function Orders({ shop }: { shop: Shop }) {
     const tile = (label: string, shown: string, exact?: string) => (
       <div className="bg-raised border border-line2 rounded-[20px] p-3 min-[400px]:p-3.5 min-w-0" title={exact}>
         <p className="text-xs text-muted truncate">{label}</p>
-        <p className="studio-pixel mt-1.5 text-[26px] min-[400px]:text-[32px] font-bold tracking-tight tabular-nums leading-none text-fg truncate">
-          {exact ? (
-            <>
-              <span aria-hidden="true">{shown}</span>
-              <span className="sr-only">{exact}</span>
-            </>
-          ) : (
-            shown
-          )}
-        </p>
+        {/* Sized to fit its third of the row so the whole figure shows: the
+            dotted face is ~0.6em a character, so the size is the tile's width
+            over the character count, capped at the usual 26/32px (Brien, 7 Dec). */}
+        <div className="[container-type:inline-size]">
+          <p
+            className="studio-pixel mt-1.5 [--tmax:26px] min-[400px]:[--tmax:32px] font-bold tracking-tight tabular-nums leading-none text-fg whitespace-nowrap overflow-hidden"
+            style={{ fontSize: `min(var(--tmax), calc(100cqw / ${(Math.max(shown.length, 1) * 0.6).toFixed(2)}))` }}
+          >
+            {exact ? (
+              <>
+                <span aria-hidden="true">{shown}</span>
+                <span className="sr-only">{exact}</span>
+              </>
+            ) : (
+              shown
+            )}
+          </p>
+        </div>
       </div>
     )
 
@@ -538,7 +552,7 @@ export default function Orders({ shop }: { shop: Shop }) {
             <div className="grid grid-cols-3 gap-2">
               {tile('Orders', String(summary.total_orders))}
               {tile('Units', String(summary.total_units))}
-              {tile('Sales', compactMoney(summary.total_revenue), money(summary.total_revenue))}
+              {tile('Sales', wholeDollars(summary.total_revenue), money(summary.total_revenue))}
             </div>
             <p className="text-xs text-muted px-1">
               {error || readError ? (

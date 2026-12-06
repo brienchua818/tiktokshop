@@ -90,8 +90,8 @@ describe('Orders in Studio', () => {
     const tiles = el.querySelector('.grid-cols-3')!
     expect(tiles.textContent).toContain('Orders50')
     expect(tiles.textContent).toContain('Units59')
-    // Sales compact, the exact figure in the title and for a screen reader.
-    expect(tiles.textContent).toContain('$2.4k')
+    // Sales in whole dollars sized to fit (Brien, 7 Dec: "$29.…" was cut off); exact in title + screen reader.
+    expect(tiles.textContent).toContain('$2,395')
     expect(tiles.querySelector('[title="$2,394.55"]')).not.toBeNull()
     expect(tiles.textContent).toContain('$2,394.55')
     expect(el.textContent).toMatch(/Synced from TikTok \d\d:\d\d SGT · up to date/)

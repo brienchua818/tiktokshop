@@ -569,6 +569,16 @@ export default function DraftQueue({
   // Parked because the listing filled up, rather than because the SKU is bad.
   const full = allStuck.filter((d) => d.error?.includes(LISTING_FULL_MARKER))
   const stuck = allStuck.filter((d) => !d.error?.includes(LISTING_FULL_MARKER))
+  // The cap the backend said it filled at ("full at N variations": 150 tried,
+  // or the figure TikTok taught it), so the banner never claims a number the
+  // listing did not stop at.
+  const fullAt = (() => {
+    for (const d of full) {
+      const m = /full at (\d+) variations/.exec(d.error ?? '')
+      if (m) return Number(m[1])
+    }
+    return MAX_SKUS_PER_PRODUCT
+  })()
 
   /**
    * Move every SKU waiting on the full listing into one new continuation
@@ -871,15 +881,16 @@ export default function DraftQueue({
         </p>
       )}
 
-      {/* A full listing is not a fault — Singapore allows 100 variations per
-          product, so a long factory run simply outgrows one. It gets its own
+      {/* A full listing is not a fault — a product caps out (150 tried, 100
+          documented, or what TikTok refused above), so a long factory run
+          simply outgrows one. It gets its own
           banner and its own action, well away from the failure banner, so
           nobody reads "could not be listed" and assumes something broke. */}
       {full.length > 0 && (
         <div className="text-xs bg-warn-tint border border-warn-line rounded-lg px-3 py-2.5 space-y-2">
           <p className="text-warn">
-            This listing is full at {MAX_SKUS_PER_PRODUCT} variations — TikTok's limit for
-            Singapore. {full.length} SKU{full.length === 1 ? '' : 's'} waiting.
+            This listing is full at {fullAt} variations. {full.length} SKU{full.length === 1 ? '' : 's'}{' '}
+            waiting.
           </p>
           <button
             onClick={() => void continueInNewListing()}

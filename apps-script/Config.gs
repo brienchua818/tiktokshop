@@ -93,15 +93,34 @@ var DEFAULT_DIMS = { length: '10', width: '10', height: '10' };
  * a gallery of photos to tap.
  */
 var VARIANT_ATTRIBUTE_NAME = 'Design';   // max 20 chars, English only
-var VALUE_NAME_MAX = 50;                 // sales_attributes.value_name
+/**
+ * Variant (sales-attribute value) name length, two numbers (Brien, 6 Dec).
+ *
+ * TikTok's docs are ambiguous about the value-name ceiling; 50 is the figure
+ * this app has always sent and is proven. The owner decided to try 80. A name
+ * up to VALUE_NAME_MAX is sent whole; if TikTok refuses it for length, the push
+ * is retried ONCE at VALUE_NAME_PROVEN (word-boundary clip, TS-PRD-46) and that
+ * shop remembers the smaller figure (LEARNED_LIMITS, see learnedLimits_).
+ */
+var VALUE_NAME_MAX = 80;                 // sales_attributes.value_name, what we try
+var VALUE_NAME_PROVEN = 50;              // what TikTok has always accepted
 
 /**
- * Variations per product. Singapore gets 100 — "Max SKUs for BR, EU, JP, MX,
- * UK, US: 300. Max SKUs for other regions: 100" — so a 200-SKU factory run
- * needs a continuation listing, and finding that out at SKU 101 mid-broadcast
- * would be the worst possible moment.
+ * Variations per product, two numbers (Brien, 6 Dec: "Set it to 150").
+ *
+ * The docs say Singapore gets 100 — "Max SKUs for BR, EU, JP, MX, UK, US: 300.
+ * Max SKUs for other regions: 100" — and no listing here has ever gone past
+ * 100, so it has never been tested. The owner believes TikTok allows more, so
+ * the app now tries up to MAX_SKUS_PER_PRODUCT. If TikTok refuses a SKU past
+ * MAX_SKUS_PROVEN for a SKU-count reason (ttSkuCapRefusal_), the backend logs
+ * TikTok's code and message (TS-PRD-44), remembers the cap for that shop
+ * (LEARNED_LIMITS) and answers LISTING_FULL, so the draft keeps its photo and
+ * the phone offers the continuation listing exactly as it did at 100. Every
+ * new high-water mark past 100 is logged once ("TikTok accepted SKU 101 on
+ * <listing>", action limit_probe).
  */
-var MAX_SKUS_PER_PRODUCT = 100;
+var MAX_SKUS_PER_PRODUCT = 150;          // what we try
+var MAX_SKUS_PROVEN = 100;               // documented for SG, and all ever used
 
 /** Sheet tab names. */
 var TAB_LISTINGS = 'Listings';

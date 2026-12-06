@@ -245,14 +245,14 @@ function handle_(e, method) {
     // burns the shop's daily allowance, while NOT retrying a busy one loses a
     // SKU mid-livestream.
 
-    // The listing filled up. Singapore allows 100 variations per product, so a
-    // long factory run simply outgrows one; the client offers a continuation
-    // listing rather than showing an error.
+    // The listing filled up at its cap (maxSkusFor_: 150 tried, or the figure
+    // TikTok taught us for this shop), so a long factory run simply outgrows
+    // one; the client offers a continuation listing rather than an error.
     if (err && err.code === 'LISTING_FULL') {
       return json_({
         error: message, code: 'LISTING_FULL',
         product_id: err.listingId || '', sku_count: err.skuCount || 0,
-        max_skus: MAX_SKUS_PER_PRODUCT, next: 'start_new_listing'
+        max_skus: err.maxSkus || MAX_SKUS_PER_PRODUCT, next: 'start_new_listing'
       }, 409);
     }
 

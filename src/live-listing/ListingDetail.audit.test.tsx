@@ -180,3 +180,67 @@ describe('Prefix seeding on a slow open (audit, 29 Nov)', () => {
     expect(listButton().textContent).toBe('List A1')
   })
 })
+
+describe('the raised limits (owner, 6 Dec: 150 variations, 80-character names)', () => {
+  const liveWith = (over: Record<string, unknown>) => ({
+    listing_id: 'L1', title: 'Trays', product_status: 'ACTIVATE', audit_reasons: [],
+    variations_on_tiktok: 40, max_skus: 150, checked_at: '',
+    variants: Array.from({ length: 40 }, (_, i) => ({
+      identifier: `BRI${i + 1}`, variant: 'x', price: '1', status: 'ACTIVATE', external: false,
+    })),
+    ...over,
+  })
+  const note = () => el.querySelector('[data-testid="buyer-sees-note"]')?.textContent ?? null
+  const LONG = 'Hand thrown reactive glaze stoneware dinner plate with gold rim'
+
+  beforeEach(() => {
+    h.listed.mockResolvedValue([])
+    h.reserve.mockImplementation(async (_l: string, prefix: string) => at(prefix, 41))
+  })
+
+  it('the header counts against the cap the backend states', async () => {
+    h.live = liveWith({ max_skus: 150 })
+    await render()
+    expect(el.textContent).toContain('40/150')
+    await act(async () => root?.unmount())
+    h.live = liveWith({ max_skus: 100 })
+    await render()
+    expect(el.textContent).toContain('40/100')
+  })
+
+  it('Classic: a 66-character name goes whole at 80, with no note', async () => {
+    const { setSkin } = await import('../lib/skin')
+    setSkin('classic')
+    h.live = liveWith({})
+    await render()
+    await act(async () => type(input('Variant name'), LONG))
+    expect(el.textContent).toContain(`BRI41 ${LONG}`)
+    expect(el.textContent).toContain('/80')
+    expect(note()).toBeNull()
+  })
+
+  it('Classic: on a shop TikTok held to 50, the clip is said, not silent', async () => {
+    const { setSkin } = await import('../lib/skin')
+    setSkin('classic')
+    h.live = liveWith({ value_name_max: 50 })
+    await render()
+    await act(async () => type(input('Variant name'), LONG))
+    expect(note()).toBe('Buyers will see: “BRI41 Hand thrown reactive glaze stoneware dinner”')
+    expect(el.textContent).toContain('/50')
+  })
+
+  it('Studio: the note appears only once the name passes the limit', async () => {
+    const { setSkin } = await import('../lib/skin')
+    setSkin('studio')
+    try {
+      h.live = liveWith({})
+      await render()
+      await act(async () => type(input('Variant name'), LONG))
+      expect(note()).toBeNull()
+      await act(async () => type(input('Variant name'), `${LONG} and matching saucer in a box`))
+      expect(note()).toMatch(/^Buyers will see: “BRI41 Hand thrown/)
+    } finally {
+      setSkin('classic')
+    }
+  })
+})

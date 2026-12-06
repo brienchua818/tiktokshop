@@ -123,7 +123,7 @@ export class ProductFullError extends Error {
   readonly skuCount: number
   constructor(productId: string, skuCount: number) {
     super(
-      `This listing already holds ${skuCount} of the ${MAX_SKUS_PER_PRODUCT} variations TikTok allows per product in Singapore. A continuation listing is needed.`,
+      `This listing already holds ${skuCount} of the ${MAX_SKUS_PER_PRODUCT} variations a product may hold. A continuation listing is needed.`,
     )
     this.name = 'ProductFullError'
     this.productId = productId

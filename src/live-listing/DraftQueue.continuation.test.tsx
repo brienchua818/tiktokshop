@@ -140,3 +140,22 @@ describe('queue thumbnails (29 Nov audit)', () => {
     expect(vi.mocked(q.getPhoto)).not.toHaveBeenCalled()
   })
 })
+
+describe('the full banner names the cap the listing actually stopped at (6 Dec)', () => {
+  it('says the figure the backend answered with, learned or tried', async () => {
+    const at100 = d({ draft_id: 'f1', identifier: 'A101', status: 'failed', attempts: q.MAX_AUTO_ATTEMPTS,
+      retryAfter: q.PARKED, error: `${LISTING_FULL_MARKER} This listing is full at 100 variations. Start a continuation listing to carry on.` })
+    await mount([at100])
+    expect(el.textContent).toContain('This listing is full at 100 variations. 1 SKU waiting.')
+    expect(el.textContent).not.toContain('Singapore')
+    await act(async () => root?.unmount())
+    const at150 = { ...at100, error: `${LISTING_FULL_MARKER} This listing is full at 150 variations. Start a continuation listing to carry on.` }
+    await mount([at150])
+    expect(el.textContent).toContain('This listing is full at 150 variations.')
+  })
+
+  it('falls back to the cap tried when an older answer gives no figure', async () => {
+    await mount([parkedFull('f2', 'A9')])
+    expect(el.textContent).toContain('This listing is full at 150 variations.')
+  })
+})

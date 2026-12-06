@@ -740,7 +740,7 @@ export function isStuck(draft: QueuedDraft): boolean {
  * still due to be pushed.
  *
  * When one push comes back LISTING_FULL every later draft of that stream will,
- * one backend push each — forty of them for a Bulk Add that crosses the 100
+ * one backend push each — forty of them for a Bulk Add that crosses the listing's
  * limit. Parking them all at once spares those pushes and lands them in the
  * exact state each would have reached alone, so "Start continuation listing"
  * moves them together, as it always moved everything parked full.

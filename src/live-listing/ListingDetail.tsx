@@ -8,6 +8,7 @@ import {
   validateStock,
   validateWeight,
   variantValueName,
+  buyerSeesNote,
   cleanPrefix,
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
@@ -250,11 +251,15 @@ export default function ListingDetail({
 
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
+  // This shop's caps, as the backend states them (150 / 80 tried, or what
+  // TikTok taught it). Before the first read: the figures we try.
+  const maxSkus = live?.max_skus ?? MAX_SKUS_PER_PRODUCT
+  const nameMax = live?.value_name_max ?? VALUE_NAME_MAX
   // Room on this listing, counted as the bar counts it plus what is still
   // waiting to go. Only for Bulk Add's warning: a batch past it is not
   // refused, its overflow moves to a continuation listing.
   const roomLeft =
-    MAX_SKUS_PER_PRODUCT -
+    maxSkus -
     (onTikTok === null
       ? drafts.length
       : // Stuck drafts are not counted: they will not take a slot unless retried.
@@ -301,7 +306,7 @@ export default function ListingDetail({
           {listingName}
         </span>
         <span className="text-xs text-muted shrink-0 whitespace-nowrap">
-          {onTikTok === null ? `${drafts.length}` : `${onTikTok}`}/{MAX_SKUS_PER_PRODUCT}
+          {onTikTok === null ? `${drafts.length}` : `${onTikTok}`}/{maxSkus}
         </span>
         <ListingPill status={productStatus} />
       </div>
@@ -347,6 +352,7 @@ export default function ListingDetail({
             onBulkAdd={() => setBulkOpen(true)}
             costSupported={costSupported}
             earlier={earlierNames}
+            nameMax={nameMax}
             // The claim is not awaited. It is one Apps Script round trip (up
             // to 30 s on weak 4G), and holding the form on 'Listing…' for it
             // meant the next item's photo and fields, entered meanwhile, were
@@ -397,6 +403,7 @@ export default function ListingDetail({
             initial={bulkDefaults}
             onDetailsChange={setBulkDefaults}
             roomLeft={roomLeft}
+            nameMax={nameMax}
             heldSeq={claimed && claimed.prefix === next.prefix ? claimed.seq : undefined}
             onStateChange={setBulkState}
             earlier={earlierNames}
@@ -592,10 +599,13 @@ function SkuForm({
   onSaved,
   costSupported,
   earlier,
+  nameMax = VALUE_NAME_MAX,
 }: {
   shop: Shop
   listing: Listing
   identifier: string
+  /** This shop's value-name length (listingState.value_name_max). */
+  nameMax?: number
   /** The backend has not yet confirmed this number for this phone; List waits. */
   reserving?: boolean
   prefix: string
@@ -649,14 +659,15 @@ function SkuForm({
   // What the buyer will actually see in the variant picker. The identifier
   // leads it because that is the shared vocabulary of the broadcast — the host
   // says "A7 is the blue one" and the buyer looks for A7.
-  const valueName = variantValueName(identifier, variant)
-  const variantProblems = variant ? validateVariantName(valueName) : []
+  const valueName = variantValueName(identifier, variant, nameMax)
+  const variantProblems = variant ? validateVariantName(valueName, nameMax) : []
+  // Never a silent clip: when the name will be shortened, say to what, under
+  // the box it is typed in (Studio and Classic). Null when it fits.
+  const shortenedNote = buyerSeesNote(identifier, variant, nameMax)
   // With the word pad off (flag.ts), the Studio plain box keeps the pad
-  // field's own warnings: the full name past TikTok's 50 (valueName is
-  // already clipped, so validateVariantName cannot see it) and a name an
-  // earlier variation of this listing already has.
+  // field's other warning: a name an earlier variation of this listing
+  // already has.
   const plainName = variant.replace(/\s+/g, ' ').trim()
-  const plainTooLong = plainName.length > 0 && `${identifier} ${plainName}`.length > VALUE_NAME_MAX
   const plainDup = plainName
     ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
     : undefined
@@ -763,7 +774,7 @@ function SkuForm({
     const same = (a: string) => a.replace(/\s+/g, ' ').trim()
     setSnapNote(same(name) === same(result.variant_name) ? null : { raw: result.variant_name.trim(), name, from: 'ai' })
     // Checked as the buyer will see it, identifier and all.
-    const problems = validateVariantName(variantValueName(identifier, name))
+    const problems = validateVariantName(variantValueName(identifier, name, nameMax), nameMax)
     if (problems.length > 0) setError(problems[0]!.message)
   }
 
@@ -1068,13 +1079,13 @@ function SkuForm({
             Same name as {plainDup.identifier} — change a word so buyers can tell them apart.
           </p>
         )}
-        {!WORDPAD_ON && plainTooLong && (
-          <p className="text-xs text-warn -mt-1.5">
-            Too long for TikTok: buyers see the first {VALUE_NAME_MAX} characters. Try “w/” for “with”, or drop a word.
+        {!WORDPAD_ON && shortenedNote && (
+          <p className="text-xs text-warn -mt-1.5 break-words" data-testid="buyer-sees-note">
+            {shortenedNote}
           </p>
         )}
-        {/* TikTok's own 50-character ceiling, shown as it is approached rather
-            than discovered on rejection. */}
+        {/* TikTok's own ceiling, shown as it is approached rather than
+            discovered on rejection. */}
         {variantProblems.map((p) => (
           <p key={p.message} className="text-xs text-warn -mt-1.5">
             {p.message}
@@ -1135,7 +1146,7 @@ function SkuForm({
             {variant.trim() && (
               <span className="text-ghost">
                 {' '}
-                · {valueName.length}/{VALUE_NAME_MAX}
+                · {valueName.length}/{nameMax}
               </span>
             )}
             .{costSupported && ' Cost stays with us, never on TikTok.'}
@@ -1259,13 +1270,18 @@ function SkuForm({
         {variant.trim() ? (
           <p className="text-xs font-mono text-muted break-words no-inflate pl-0.5">
             {valueName}
-            <span className="text-ghost"> · {valueName.length}/{VALUE_NAME_MAX}</span>
+            <span className="text-ghost"> · {valueName.length}/{nameMax}</span>
           </p>
         ) : (
           <p className="text-xs font-mono text-ghost pl-0.5">{identifier} · name it above</p>
         )}
-        {/* TikTok's own 50-character ceiling, shown as it is approached rather
-            than discovered on rejection. */}
+        {shortenedNote && (
+          <p className="text-xs text-warn pl-0.5 break-words" data-testid="buyer-sees-note">
+            {shortenedNote}
+          </p>
+        )}
+        {/* TikTok's own ceiling, shown as it is approached rather than
+            discovered on rejection. */}
         {variantProblems.map((p) => (
           <p key={p.message} className="text-xs text-warn pl-0.5">
             {p.message}

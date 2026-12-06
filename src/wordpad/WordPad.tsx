@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import Icon from '../ui/Icon'
-import { VALUE_NAME_MAX } from '../lib/tiktok-rules'
+import { VALUE_NAME_PROVEN } from '../lib/tiktok-rules'
+
+/**
+ * The word pad (off by flag) keeps names inside the 50 characters TikTok has
+ * always taken, though the app now tries 80 (6 Dec): its shortening help and
+ * count are about a name that is certain to go through whole.
+ */
+const NAME_FIT = VALUE_NAME_PROVEN
 import {
   chipInsert,
   completions,
@@ -291,7 +298,7 @@ export default function WordPadField({
   const dup = name && checkDuplicate
     ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === name.toLowerCase())
     : undefined
-  const tooLong = name.length > 0 && `${identifier} ${name}`.length > VALUE_NAME_MAX
+  const tooLong = name.length > 0 && `${identifier} ${name}`.length > NAME_FIT
 
   const say = (s: string, text = value) => setSaid(`${s}. Name: ${text || 'empty'}`)
 
@@ -848,9 +855,9 @@ export default function WordPadField({
           ))}
           {mode === 'pad' && (
             <span
-              className={`ml-auto shrink-0 text-xs ${counted > VALUE_NAME_MAX ? 'text-bad font-semibold' : 'text-ghost'}`}
+              className={`ml-auto shrink-0 text-xs ${counted > NAME_FIT ? 'text-bad font-semibold' : 'text-ghost'}`}
             >
-              {counted}/{VALUE_NAME_MAX}
+              {counted}/{NAME_FIT}
             </span>
           )}
         </div>
@@ -862,7 +869,7 @@ export default function WordPadField({
         )}
         {tooLong && (
           <p className="text-xs text-warn">
-            Too long for TikTok: buyers see the first {VALUE_NAME_MAX} characters. Try “w/” for “with”, or drop a word.
+            Too long for TikTok’s proven {NAME_FIT} characters. Try “w/” for “with”, or drop a word.
           </p>
         )}
         <p className="sr-only" aria-live="polite">
@@ -930,7 +937,7 @@ export default function WordPadField({
                 ? {
                     label: shorten.kind === 'drop' ? `Drop “${shorten.word}”` : 'Shorten',
                     aria: shorten.kind === 'drop' ? `Shorten: drop ${shorten.word}` : 'Shorten the name',
-                    count: `${counted}/${VALUE_NAME_MAX}`,
+                    count: `${counted}/${NAME_FIT}`,
                   }
                 : null
             }

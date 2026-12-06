@@ -16,6 +16,8 @@ const ctl = vi.hoisted(() => ({
   enqueue: vi.fn(async (..._a: unknown[]) => {}),
   reserve: vi.fn(async (..._a: unknown[]): Promise<unknown> => { throw new Error('offline') }),
   onTikTok: 26,
+  /** The shop's cap as listingState states it; undefined is an older backend. */
+  maxSkus: undefined as number | undefined,
 }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
@@ -46,7 +48,7 @@ vi.mock('./DraftQueue', async () => {
   return {
     default: ({ onLive }: { onLive?: (s: unknown) => void }) => {
       useEffect(() => {
-        onLive?.({ product_status: 'ACTIVATE', variations_on_tiktok: ctl.onTikTok, variants: [] })
+        onLive?.({ product_status: 'ACTIVATE', variations_on_tiktok: ctl.onTikTok, max_skus: ctl.maxSkus, variants: [] })
       }, [onLive])
       return null
     },
@@ -189,8 +191,23 @@ describe('Bulk Add in the listing sheet', () => {
   })
 
   it('warns when the batch is more than the listing has room for', async () => {
+    // A shop TikTok capped at 100 (learned): its own figure, not the 150 tried.
     ctl.onTikTok = 98
+    ctl.maxSkus = 100
+    try {
+      const el = await render()
+      await openBulk(el)
+      await pick(3)
+      expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')
+    } finally {
+      ctl.maxSkus = undefined
+    }
+  })
+
+  it('counts room against the 150 tried when the backend states no cap', async () => {
+    ctl.onTikTok = 148
     const el = await render()
+    expect(el.textContent).toContain('148/150')
     await openBulk(el)
     await pick(3)
     expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')

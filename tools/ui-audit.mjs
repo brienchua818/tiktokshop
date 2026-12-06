@@ -67,7 +67,9 @@ const server = http.createServer((req, res) => {
   res.setHeader('content-type', TYPES[path.extname(file)] ?? 'application/octet-stream')
   res.end(fs.readFileSync(file))
 })
-await new Promise((r) => server.listen(4178, r))
+// Several worktrees may audit at once: UI_AUDIT_PORT picks another port.
+const PORT = Number(process.env.UI_AUDIT_PORT) || 4178
+await new Promise((r) => server.listen(PORT, r))
 
 /** A session token the app will accept: base64url payload, 12 hours out. */
 const session = (() => {
@@ -948,7 +950,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         d.dismiss().catch(() => {})
       })
 
-      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
       await screen.setup(page)
 
@@ -1306,7 +1308,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
           localStorage.setItem('tikshop.skin', s)
         }, [id === 'sign-in' ? '' : session, look])
         const page = await context.newPage()
-        await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
         await page.waitForTimeout(250)
         const label = `version ${look}/${device.name}/${id}`
         // Getting to the screen is the sweep's to judge; here a setup that
@@ -1402,7 +1404,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
       }
     }, [id === 'sign-in' ? '' : session, look, kind === 'home' ? device.inset : null, kind === 'update' ? WAITING_BUILD : null])
     const page = await context.newPage()
-    await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+    await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
     await page.waitForTimeout(250)
     const label = `version ${kind === 'home' ? 'installed' : 'update-bar'} ${look}/${device.name}/${id}`
     await Promise.race([screen.setup(page), new Promise((_, no) => setTimeout(() => no(new Error('setup took over 20 s')), 20_000))]).catch((e) =>
@@ -1483,7 +1485,7 @@ if (!ROTATION_ONLY) {
       localStorage.setItem('tikshop.skin', s)
     }, [session, look])
     const page = await context.newPage()
-    await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+    await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
     const row = page.locator('text=I12 Clearance Sale').first()
     if (await row.count()) await row.click()
     await page.waitForTimeout(800)
@@ -1524,6 +1526,74 @@ if (!ROTATION_ONLY) {
 }
 
 /**
+ * A name that will be shortened says so (owner, 6 Dec: names tried at 80).
+ * In both styles, on the narrowest phone and a common one: a long name shows
+ * "Buyers will see: …" under the field, inside the screen and without a
+ * sideways scroll; a short one shows nothing. The listing's counter reads the
+ * cap the backend states (the fixture says 100), not a constant.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'names')) {
+  const LONG = 'Hand thrown reactive glaze stoneware dinner plate with gold rim and matching saucer in a box'
+  for (const look of ['classic', 'studio']) {
+    for (const device of [{ name: 'iPhone SE', width: 320, height: 640 }, { name: 'iPhone 15', width: 393, height: 852 }]) {
+      const label = `names ${look}/${device.name}`
+      const issues = []
+      const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+      await context.route('**script.google.com/**', (route) => {
+        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+        const body = REPLIES[action]
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+      })
+      await context.addInitScript(([tok, s]) => {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.skin', s)
+      }, [session, look])
+      const page = await context.newPage()
+      try {
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+        const row = page.locator('text=I12 Clearance Sale').first()
+        if (await row.count()) await row.click()
+        await page.waitForTimeout(600)
+        const field = page.locator('input[aria-label="Variant name"]').first()
+        if (!(await field.count())) {
+          issues.push('no Variant name field')
+        } else {
+          await field.fill('Blue tray')
+          await page.waitForTimeout(150)
+          if (await page.locator('[data-testid="buyer-sees-note"]').count()) issues.push('a note on a name that fits')
+          await field.fill(LONG)
+          await page.waitForTimeout(150)
+          const seen = await page.evaluate(() => {
+            const note = document.querySelector('[data-testid="buyer-sees-note"]')
+            const r = note ? note.getBoundingClientRect() : null
+            return {
+              text: note ? note.textContent : null,
+              inside: r ? r.left >= 0 && r.right <= window.innerWidth + 0.5 && r.width > 0 : false,
+              sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+              counter: /\b\d+\/100\b/.test(document.body.innerText),
+            }
+          })
+          if (!seen.text || !/^Buyers will see: “[A-Z]+\d+ Hand thrown/.test(seen.text)) issues.push(`no "Buyers will see" note (${seen.text})`)
+          else if (!seen.inside) issues.push('the note runs off the screen')
+          if (seen.sideways) issues.push('the page scrolls sideways')
+          if (!seen.counter) issues.push('the listing counter does not read the stated cap (/100)')
+        }
+      } catch (e) {
+        issues.push(String(e && e.message ? e.message : e))
+      }
+      await context.close()
+      if (issues.length) {
+        failures++
+        console.log(`FAIL ${label}: ${issues.join('; ')}`)
+      } else {
+        console.log(`ok   ${label}: long name says what buyers will see, fits the screen; short name says nothing`)
+      }
+    }
+  }
+}
+
+/**
  * The cost, edited after listing (Brien, 6 Dec), in both styles, on a phone
  * and an iPad. The sweep above clicks the sheet's controls; this proves the
  * editor is there with the cost on record, that a corrected figure leaves as
@@ -1560,7 +1630,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
       }, [session, look])
       const page = await context.newPage()
       try {
-        await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
         const row = page.locator('text=I12 Clearance Sale').first()
         if (await row.count()) await row.click()
         await page.waitForTimeout(500)
@@ -1759,7 +1829,7 @@ const ROTATION_INSPECT = (expected) => {
       const page = await context.newPage()
       const errors = []
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
-      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
       await screen.setup(page)
 
@@ -1792,7 +1862,7 @@ const ROTATION_INSPECT = (expected) => {
       // and tab bar the same width as on a fresh load at that size.
       const fresh = await context.newPage()
       await fresh.setViewportSize(PORTRAIT)
-      await fresh.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await fresh.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await fresh.waitForTimeout(250)
       await screen.setup(fresh)
       const want = await fresh.evaluate(ROTATION_INSPECT, PORTRAIT.width)

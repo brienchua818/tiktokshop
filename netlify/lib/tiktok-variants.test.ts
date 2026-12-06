@@ -209,7 +209,7 @@ describe('buildAppendPayload — refusals', () => {
   })
 
   it('reports the count in the full error, so a rollover can be offered', () => {
-    const existing = Array.from({ length: 100 }, (_, i) =>
+    const existing = Array.from({ length: MAX_SKUS_PER_PRODUCT }, (_, i) =>
       sku({ id: String(i + 1), valueName: `A${i + 1} Variation` }),
     )
     try {
@@ -217,20 +217,20 @@ describe('buildAppendPayload — refusals', () => {
       expect.unreachable('should have thrown')
     } catch (error) {
       expect(error).toBeInstanceOf(ProductFullError)
-      expect((error as ProductFullError).skuCount).toBe(100)
+      expect((error as ProductFullError).skuCount).toBe(MAX_SKUS_PER_PRODUCT)
       expect((error as ProductFullError).productId).toBe('PROD1')
     }
   })
 
   it('refuses a batch that only just overflows, rather than truncating it', () => {
-    // Silently dropping the overflow would list 98 of 100 and report success.
-    const existing = Array.from({ length: 98 }, (_, i) =>
+    // Silently dropping the overflow would list cap-2 of the cap and report success.
+    const existing = Array.from({ length: MAX_SKUS_PER_PRODUCT - 2 }, (_, i) =>
       sku({ id: String(i + 1), valueName: `A${i + 1} Variation` }),
     )
     const three = [
-      addition({ identifier: 'A99' }),
-      addition({ identifier: 'A100' }),
-      addition({ identifier: 'A101' }),
+      addition({ identifier: 'Z1' }),
+      addition({ identifier: 'Z2' }),
+      addition({ identifier: 'Z3' }),
     ]
     expect(() => buildAppendPayload(snapshot(existing), three)).toThrow(ProductFullError)
   })
@@ -342,7 +342,11 @@ describe('variantValueName', () => {
   })
 
   it('truncates at a word boundary rather than mid-word', () => {
-    const result = variantValueName('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate')
+    // At the proven 50; the 80 tried since 6 Dec sends this one whole.
+    expect(variantValueName('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate')).toBe(
+      'A7 Hand Thrown Reactive Glaze Stoneware Dinner Plate',
+    )
+    const result = variantValueName('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate', 50)
     expect(result).toBe('A7 Hand Thrown Reactive Glaze Stoneware Dinner')
     expect(result.endsWith(' ')).toBe(false)
   })
@@ -356,8 +360,9 @@ describe('variantValueName', () => {
   it('does not lose most of the name to a late word boundary', () => {
     // "A7 Supercalifragilistic..." has its only space early; clipping there
     // would leave "A7", so a mid-word cut is the better of two bad options.
-    const result = variantValueName('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware')
-    expect(result.length).toBe(VALUE_NAME_MAX)
+    const result = variantValueName('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware', 50)
+    expect(result.length).toBe(50)
+    expect(variantValueName('A7', 'Supercalifragilisticexpialidocious'.repeat(3)).length).toBe(VALUE_NAME_MAX)
   })
 })
 

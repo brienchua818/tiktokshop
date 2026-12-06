@@ -873,6 +873,9 @@ html.wp-open .wp-sheet-spacer {
    takes a focus point (Chrome on Android). */
 .focus-ring {
   transform: translate(-50%, -50%);
+  /* A dark edge inside and out, so the accent ring still shows on a bright
+     or same-coloured fabric (review, 6 Dec: lime on a yellow print). */
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), inset 0 0 0 1px rgb(0 0 0 / 0.6);
   animation: focus-ring 900ms ease-out forwards;
 }
 @keyframes focus-ring {

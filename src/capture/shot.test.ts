@@ -13,6 +13,11 @@ const h = vi.hoisted(() => ({
   encoded: [] as unknown[],
   opts: [] as unknown[],
   encodeFails: new Set<unknown>(),
+  /** Decoded photos by blob; a blob not here will not decode. */
+  bitmaps: new Map<unknown, { width: number; height: number; close: () => void }>(),
+  /** Thumbnail of a source at a rotation; null = no pixels here. */
+  thumb: (_src: unknown, _rot: number): Float32Array | null => null,
+  turned: [] as { bitmap: unknown; side: number; rotation: number }[],
 }))
 vi.mock('./camera', async (orig) => ({
   ...(await orig<typeof import('./camera')>()),
@@ -33,7 +38,31 @@ vi.mock('./sharpness', async (orig) => ({
   ...(await orig<typeof import('./sharpness')>()),
   sharpnessOf: (c: unknown) => h.scores.get(c) ?? NaN,
 }))
-import { acquire, develop, photoSettings, sharpestFrame, takeStill, STILL_MAX_H, STILL_MAX_W } from './shot'
+vi.mock('./still', async (orig) => ({
+  ...(await orig<typeof import('./still')>()),
+  decodePhoto: async (blob: Blob) => {
+    const b = h.bitmaps.get(blob)
+    if (!b) throw new Error('decode failed')
+    return b
+  },
+  thumbOf: (src: unknown, _w: number, _h: number, _side: number, rot = 0) => h.thumb(src, rot),
+  encodeTurned: async (bitmap: unknown, side: number, rotation: number) => {
+    h.turned.push({ bitmap, side, rotation })
+    return new Blob(['turned'])
+  },
+}))
+vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
+import {
+  acquire,
+  develop,
+  photoSettings,
+  prepareStill,
+  sharpestFrame,
+  shotPaths,
+  takeStill,
+  STILL_MAX_H,
+  STILL_MAX_W,
+} from './shot'
 
 type Cap = { getPhotoCapabilities: ReturnType<typeof vi.fn>; takePhoto: ReturnType<typeof vi.fn> }
 let made: Cap[] = []
@@ -61,6 +90,9 @@ beforeEach(() => {
   h.encoded = []
   h.opts = []
   h.encodeFails.clear()
+  h.bitmaps.clear()
+  h.thumb = () => null
+  h.turned = []
 })
 afterEach(() => {
   delete (globalThis as { ImageCapture?: unknown }).ImageCapture
@@ -76,6 +108,17 @@ describe('photoSettings', () => {
     expect(photoSettings({ imageWidth: { max: 1920 }, imageHeight: { max: 1440 } })).toEqual({
       imageWidth: 1920,
       imageHeight: 1440,
+    })
+  })
+  it("keeps the camera's own shape: one factor for both sides (a 16:9 sensor is not asked for 4032x3024)", () => {
+    expect(photoSettings({ imageWidth: { max: 5376 }, imageHeight: { max: 3024 } })).toEqual({
+      imageWidth: 5376 * (4032 / 5376),
+      imageHeight: 2268,
+    })
+    // Portrait-reporting camera: long side capped at 4032 too.
+    expect(photoSettings({ imageWidth: { max: 3024 }, imageHeight: { max: 4032 } })).toEqual({
+      imageWidth: 3024,
+      imageHeight: 4032,
     })
   })
   it('flash off where it can be said; nothing asked when nothing is known', () => {
@@ -136,6 +179,54 @@ describe('takeStill', () => {
     expect(await takeStill(t)).toBeNull()
     expect(takePhoto).toHaveBeenCalledTimes(2)
   })
+
+  it('photo sizes are asked for when the preview comes up, once, not at the shutter', async () => {
+    const getPhotoCapabilities = vi.fn(async () => ({ imageWidth: { max: 4032 }, imageHeight: { max: 3024 } }))
+    installImageCapture(() => ({ getPhotoCapabilities }))
+    const t = liveTrack()
+    prepareStill(t)
+    expect(getPhotoCapabilities).toHaveBeenCalledTimes(1)
+    await takeStill(t)
+    await takeStill(t)
+    expect(getPhotoCapabilities).toHaveBeenCalledTimes(1)
+  })
+
+  it('sizes not known within a second: no photo this shot (Safari asked no size picks its smallest)', async () => {
+    vi.useFakeTimers()
+    const takePhoto = vi.fn(async () => new Blob(['p']))
+    installImageCapture(() => ({ getPhotoCapabilities: vi.fn(() => new Promise<never>(() => {})), takePhoto }))
+    const p = takeStill(liveTrack())
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(await p).toBeNull()
+    expect(takePhoto).not.toHaveBeenCalled()
+  })
+
+  it('after a timeout the camera stays busy until its own call settles, and a late photo counts against it (review, 6 Dec)', async () => {
+    vi.useFakeTimers()
+    const finishers: ((b: Blob) => void)[] = []
+    const takePhoto = vi.fn(() => new Promise<Blob>((r) => finishers.push(r)))
+    installImageCapture(() => ({ takePhoto }))
+    const t = liveTrack()
+    const first = takeStill(t, 1000)
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(await first).toBeNull()
+    // Still in progress on the camera: no overlapping takePhoto.
+    expect(await takeStill(t, 1000)).toBeNull()
+    expect(takePhoto).toHaveBeenCalledTimes(1)
+    // It lands late: one strike, and the camera is free again.
+    finishers[0]!(new Blob(['late']))
+    await vi.advanceTimersByTimeAsync(0)
+    const second = takeStill(t, 1000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(takePhoto).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(await second).toBeNull()
+    finishers[1]!(new Blob(['late again']))
+    await vi.advanceTimersByTimeAsync(0)
+    // Two slow photos: not asked again.
+    expect(await takeStill(t, 1000)).toBeNull()
+    expect(takePhoto).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('sharpestFrame', () => {
@@ -171,25 +262,116 @@ describe('sharpestFrame', () => {
 })
 
 describe('acquire and develop', () => {
-  it('a photo: encoded from the photo, and the frame from the tap released', async () => {
-    const photo = new Blob(['photo'])
-    installImageCapture(() => ({ takePhoto: vi.fn(async () => photo) }))
+  /** A 32x32 'scene': each rotation of it is a different pattern. */
+  function scene(seed: number): Float32Array {
+    const out = new Float32Array(1024)
+    let x = seed
+    for (let i = 0; i < out.length; i++) {
+      x = (x * 1103515245 + 12345) % 2147483648
+      out[i] = x % 256
+    }
+    return out
+  }
+  /** The photo, as the camera turned it: its thumb at `rot` matches the scene when rot = `fix`. */
+  function photoOf(spare: unknown, view: Float32Array, fix: number, width = 4032, height = 3024) {
+    const blob = new Blob(['photo'])
+    const bitmap = { width, height, close: vi.fn() }
+    h.bitmaps.set(blob, bitmap)
+    h.thumb = (src, rot) => (src === spare ? view : src === bitmap ? (rot === fix ? view : scene(100 + rot)) : null)
+    return { blob, bitmap }
+  }
+  const landscape = video // 1920x1440
+  const portrait = { videoWidth: 1440, videoHeight: 1920 } as HTMLVideoElement
+
+  it('a photo: framed from the full photo, and the frame from the tap released', async () => {
     const first = square(100)
-    const shot = await acquire(video, liveTrack(), first)
+    const { blob, bitmap } = photoOf(first, scene(1), 0)
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => blob) }))
+    const before = shotPaths().still
+    const shot = await acquire(landscape, liveTrack(), first)
     expect(shot.kind).toBe('still')
     await develop(shot)
-    expect(h.encoded).toEqual([photo])
+    expect(h.turned).toEqual([{ bitmap, side: 3024, rotation: 0 }])
+    expect(bitmap.close).toHaveBeenCalled()
     expect(first).toMatchObject({ width: 0, height: 0 })
     expect(h.grabs).toHaveLength(0)
+    expect(shotPaths().still).toBe(before + 1)
+  })
+
+  it('a photo that came back sideways to a portrait preview is turned, not thrown away (review, 6 Dec)', async () => {
+    const first = square(100)
+    const { blob } = photoOf(first, scene(2), 90) // landscape 4032x3024 for a portrait preview
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => blob) }))
+    await develop(await acquire(portrait, liveTrack(), first))
+    expect(h.turned).toEqual([expect.objectContaining({ rotation: 90, side: 3024 })])
+    expect(h.encoded).toEqual([])
+  })
+
+  it('an upside-down photo of the same shape is turned too', async () => {
+    const first = square(100)
+    const { blob } = photoOf(first, scene(3), 180)
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => blob) }))
+    await develop(await acquire(landscape, liveTrack(), first))
+    expect(h.turned).toEqual([expect.objectContaining({ rotation: 180 })])
+  })
+
+  it('a 16:9 preview: the photo is cut to 16:9 first, so its square shows what the preview square did', async () => {
+    const first = square(100)
+    const { blob } = photoOf(first, scene(4), 0)
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => blob) }))
+    const wide = { videoWidth: 1920, videoHeight: 1080 } as HTMLVideoElement
+    await develop(await acquire(wide, liveTrack(), first))
+    // 4032x3024 cut to 16:9 is 4032x2268; its centre square is 2268, not 3024.
+    expect(h.turned).toEqual([expect.objectContaining({ side: 2268 })])
+  })
+
+  it('a photo showing another scene than the tap (the next Bulk item) gives way to the tap frame', async () => {
+    const first = square(100)
+    const blob = new Blob(['next item'])
+    const bitmap = { width: 4032, height: 3024, close: vi.fn() }
+    h.bitmaps.set(blob, bitmap)
+    h.thumb = (src, rot) => (src === first ? scene(5) : scene(200 + rot))
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => blob) }))
+    await develop(await acquire(landscape, liveTrack(), first))
+    expect(h.turned).toEqual([])
+    expect(h.encoded).toEqual([first])
+    expect(bitmap.close).toHaveBeenCalled()
+    expect(first).toMatchObject({ width: 0, height: 0 })
+  })
+
+  it('a sideways photo with no pixels to compare: the tap frame, and two of them stop the camera being asked', async () => {
+    const takePhoto = vi.fn(async () => {
+      const blob = new Blob(['sideways'])
+      h.bitmaps.set(blob, { width: 4032, height: 3024, close: vi.fn() })
+      return blob
+    })
+    installImageCapture(() => ({ takePhoto }))
+    const t = liveTrack()
+    for (let i = 0; i < 3; i++) {
+      const first = square(100)
+      await develop(await acquire(portrait, t, first, { burst: false }))
+      expect(h.encoded.at(-1)).toBe(first)
+    }
+    expect(h.turned).toEqual([])
+    // The 3rd shot did not pay for a photo it could not use.
+    expect(takePhoto).toHaveBeenCalledTimes(2)
+  })
+
+  it('a photo smaller than the frame (Safari asked no size): the frame', async () => {
+    const first = square(100)
+    const { blob } = photoOf(first, scene(6), 0, 640, 480)
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => blob) }))
+    await develop(await acquire(landscape, liveTrack(), first))
+    expect(h.turned).toEqual([])
+    expect(h.encoded).toEqual([first])
   })
 
   it('a photo that will not decode: the frame from the tap instead', async () => {
     const photo = new Blob(['broken'])
-    h.encodeFails.add(photo)
     installImageCapture(() => ({ takePhoto: vi.fn(async () => photo) }))
     const first = square(100)
     await expect(develop(await acquire(video, liveTrack(), first))).resolves.toBeInstanceOf(Blob)
-    expect(h.encoded).toEqual([photo, first])
+    expect(h.encoded).toEqual([first])
     expect(first).toMatchObject({ width: 0, height: 0 })
   })
 
@@ -203,15 +385,11 @@ describe('acquire and develop', () => {
     expect([first, ...h.grabs].every((c) => c.width === 0 && c.height === 0)).toBe(true)
   })
 
-  it('the photo must come back the way up the preview was; a sideways one gives way to the tap frame', async () => {
-    const photo = new Blob(['sideways'])
-    installImageCapture(() => ({ takePhoto: vi.fn(async () => photo) }))
-    const portrait = { videoWidth: 1440, videoHeight: 1920 } as HTMLVideoElement
+  it('no photo and no burst (Bulk Add): the frame at the tap, no later frames', async () => {
     const first = square(100)
-    const shot = await acquire(portrait, liveTrack(), first)
-    h.encodeFails.add(photo)
-    await develop(shot)
-    expect(h.opts[0]).toEqual({ orientation: 'portrait' })
-    expect(h.encoded).toEqual([photo, first])
+    h.nextScores = [500, 600]
+    const shot = await acquire(video, liveTrack(), first, { burst: false })
+    expect(shot).toEqual({ kind: 'frame', canvas: first })
+    expect(h.grabs).toHaveLength(0)
   })
 })

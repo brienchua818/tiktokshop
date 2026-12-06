@@ -18,6 +18,7 @@ const cam = vi.hoisted(() => ({
   live: false,
   ready: false,
   blurry: false,
+  busy: false,
   focusable: false,
   focusAt: vi.fn(),
   start: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('./useCamera', () => ({
     live: cam.live,
     ready: cam.ready,
     blurry: cam.blurry,
+    busy: cam.busy,
     focusable: cam.focusable,
     focusRing: null,
     focusAt: cam.focusAt,
@@ -72,6 +74,7 @@ beforeEach(() => {
   cam.live = false
   cam.ready = false
   cam.blurry = false
+  cam.busy = false
   cam.focusable = false
   cam.start.mockReset()
   cam.focusAt.mockReset()
@@ -172,12 +175,37 @@ describe('sharper photos (6 Dec)', () => {
     expect(button('Retake')).toBeDefined()
   })
 
-  it('Classic: the same hint as a line under the block, nothing else changes', async () => {
+  it('Classic: the same hint on the 112 px photo, so nothing under it moves (review, 6 Dec); tapping the photo retakes', async () => {
+    await render('blob:photo')
+    const before = el.innerHTML
+    await act(async () => root?.unmount())
     cam.blurry = true
     await render('blob:photo')
-    const line = [...el.querySelectorAll('p')].find((p) => p.textContent === 'Looks blurry — retake?')!
-    expect(line.className).toBe('text-xs text-warn')
-    expect(el.querySelector('button.w-28.h-28')).not.toBeNull()
+    const square = el.querySelector('button.w-28.h-28') as HTMLButtonElement
+    const badge = [...square.querySelectorAll('span')].find((s) => s.textContent === 'Looks blurry — retake?')!
+    expect(badge.className).toContain('pointer-events-none')
+    expect(badge.className).toContain('absolute')
+    expect(square.getAttribute('aria-label')).toBe('Retake photo')
+    // Nothing else in the block changed.
+    expect(el.innerHTML.replace(badge.outerHTML, '')).toBe(before)
+  })
+
+  it('Take says "Hold still…" and is disabled while the full photo is taken, in both looks', async () => {
+    for (const skin of ['classic', 'studio'] as const) {
+      setSkin(skin)
+      cam.live = true
+      cam.ready = true
+      cam.busy = false
+      await render(null)
+      expect(button('Take')?.disabled).toBe(false)
+      await act(async () => root?.unmount())
+      cam.busy = true
+      await render(null)
+      expect(button('Take')).toBeUndefined()
+      expect(button('Hold still…')?.disabled).toBe(true)
+      await act(async () => root?.unmount())
+      root = null
+    }
   })
 
   it('tap to focus only where the camera takes it, and above the Studio buttons', async () => {

@@ -93,6 +93,17 @@ export default function PhotoBlock({
                 Uploading…
               </span>
             )}
+            {/* A hint, never a block: the photo is already kept. On the photo,
+                not a line under it, so the form below does not jump while
+                the name is being typed; tapping the photo retakes it. */}
+            {camera.blurry && (
+              <span
+                role="status"
+                className="pointer-events-none absolute inset-x-0 bottom-0 px-1 py-0.5 bg-scrim text-[11px] leading-tight text-warn"
+              >
+                {BLURRY_HINT}
+              </span>
+            )}
           </button>
         ) : (
           <button
@@ -110,8 +121,13 @@ export default function PhotoBlock({
         <div className="grid grid-cols-2 gap-2 flex-1 min-w-0 [&>*]:min-h-13">
           {camera.live ? (
             <>
-              <ActionButton onClick={() => void camera.shoot()} disabled={!camera.ready} tone="primary" icon="camera">
-                Take
+              <ActionButton
+                onClick={() => void camera.shoot()}
+                disabled={!camera.ready || camera.busy}
+                tone="primary"
+                icon="camera"
+              >
+                {camera.busy ? HOLD_STILL : 'Take'}
               </ActionButton>
               <ActionButton onClick={camera.stop} tone="plain" icon="close">
                 Cancel
@@ -139,14 +155,14 @@ export default function PhotoBlock({
       <LibraryInput camera={camera} />
 
       {camera.error && <p className="text-xs text-bad">{camera.error}</p>}
-      {/* A hint, never a block: the photo is already kept. */}
-      {camera.blurry && preview && !camera.live && <p className="text-xs text-warn">{BLURRY_HINT}</p>}
     </div>
   )
 }
 
 /** The blurry-shot hint, one wording everywhere (useCamera's `blurry`). */
 export const BLURRY_HINT = 'Looks blurry — retake?'
+/** Take's label while a full photo is being taken (it can take a second). */
+export const HOLD_STILL = 'Hold still…'
 
 type Camera = ReturnType<typeof useCamera>
 
@@ -269,7 +285,7 @@ function StudioPhotoBlock({
           </span>
         )}
 
-        {/* The shot scored well below the session's others. A hint over the
+        {/* The shot looks blurry (capture/sharpness.ts). A hint over the
             photo, where the eye is; Retake is right below it. Not a control. */}
         {camera.blurry && preview && !camera.live && (
           <span
@@ -298,8 +314,13 @@ function StudioPhotoBlock({
             Photos
           </ActionButton>
           {camera.live ? (
-            <ActionButton onClick={() => void camera.shoot()} disabled={!camera.ready} tone="primary" icon="camera">
-              Take
+            <ActionButton
+              onClick={() => void camera.shoot()}
+              disabled={!camera.ready || camera.busy}
+              tone="primary"
+              icon="camera"
+            >
+              {camera.busy ? HOLD_STILL : 'Take'}
             </ActionButton>
           ) : (
             <ActionButton onClick={camera.start} tone={preview ? 'plain' : 'primary'} icon="camera">

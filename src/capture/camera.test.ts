@@ -151,12 +151,9 @@ describe('toSquareJpeg', () => {
     expect(b.sizes).toEqual([300])
   })
 
-  it('refuses a photo that came back sideways to the preview, and frees it (6 Dec)', async () => {
-    const canvas = fakeCanvas()
-    const bitmap = stub([canvas]) // 2000x1500: landscape
-    await expect(toSquareJpeg(new Blob(), { orientation: 'portrait' })).rejects.toThrow(/landscape/)
-    expect(bitmap.close).toHaveBeenCalled()
-    expect(canvas.sizes).toEqual([])
-    await expect(toSquareJpeg(new Blob(), { orientation: 'landscape' })).resolves.toBeInstanceOf(Blob)
+  it('decodes with the EXIF orientation applied, asked for rather than left to the default (6 Dec)', async () => {
+    stub([fakeCanvas()])
+    await toSquareJpeg(new Blob())
+    expect(vi.mocked(createImageBitmap).mock.calls[0]?.[1]).toEqual({ imageOrientation: 'from-image' })
   })
 })

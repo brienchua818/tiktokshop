@@ -1074,6 +1074,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
             })(),
             count: finder?.querySelector('[role="status"]')?.textContent?.match(/(\d+) in batch/)?.[1] ?? null,
             photos: window.__auditPhotos ?? null,
+            used: window.__tikshopCamera ?? null,
           }
         })
         if (!got.finder) issues.push('bulk camera: the in-app viewfinder did not open')
@@ -1085,6 +1086,10 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           // Chromium's fake camera takes photos, so both shots must be photos.
           if (!got.photos || got.photos.got < 2)
             issues.push(`bulk camera: the shutter took ${got.photos?.got ?? 0} full photos of 2 shots (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
+          // And used them: a photo taken but then refused (sideways, too
+          // small, another scene) is the preview copy again (review, 6 Dec).
+          else if (!got.used || got.used.still + got.used.turned < 2)
+            issues.push(`bulk camera: ${got.used ? got.used.still + got.used.turned : 0} of 2 shots used the full photo (${JSON.stringify(got.used?.problems ?? {})}); the rest were the preview copy`)
           const s = got.shutter
           if (!s) issues.push('bulk camera: no Take button in the viewfinder')
           else if (s.top < s.boxTop - 1 || s.bottom > s.boxBottom + 1)
@@ -1100,11 +1105,14 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           photo: !!document.querySelector('img[alt="Product"]'),
           video: !!document.querySelector('video'),
           photos: window.__auditPhotos ?? null,
+          used: window.__tikshopCamera ?? null,
         }))
         if (!got.photo) issues.push('single camera: no photo in the square after Take')
         if (got.video) issues.push('single camera: the camera is still live after Take')
         if (!got.photos || got.photos.got < 1)
           issues.push(`single camera: the shutter took no full photo (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
+        else if (!got.used || got.used.still + got.used.turned < 1)
+          issues.push(`single camera: the full photo was taken but not used (${JSON.stringify(got.used?.problems ?? {})}); the preview copy was listed`)
       }
 
       // Scroll to the bottom and check nothing readable is stranded under a

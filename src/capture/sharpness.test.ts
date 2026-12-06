@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  BLUR_FLOOR,
+  BLUR_LIMIT,
+  BLUR_MIN_ACTIVITY,
+  blurOfPixels,
   laplacianVariance,
   looksBlurry,
   lumaOf,
@@ -77,23 +79,45 @@ describe('sharpness', () => {
     expect(sharpestIndex([])).toBe(0)
   })
 
-  describe('looksBlurry', () => {
-    it('never flags an unknown score', () => {
-      expect(looksBlurry(NaN, [])).toBe(false)
+  describe('blur of one photo, on its own (review, 6 Dec)', () => {
+    const M = 128
+    // A printed quilt: blocks of colour with hard edges.
+    const print = card(M, (x, y) => ((((x / 9) | 0) * 7 + ((y / 13) | 0) * 3) % 5) * 50)
+    // A plain sheet: one colour, sensor noise (deterministic).
+    let seed = 7
+    const noise = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) % 5) - 2
+    const plain = card(M, () => 150 + noise())
+    // Smooth, noiseless folds: almost nothing to judge.
+    const folds = card(M, (x) => 140 + 20 * Math.sin(x / 20))
+
+    it('rises steadily as the same photo gets blurrier', () => {
+      const b0 = blurOfPixels(print, M, M).blur
+      const b1 = blurOfPixels(boxBlur(print, M, 1), M, M).blur
+      const b3 = blurOfPixels(boxBlur(print, M, 3), M, M).blur
+      expect(b0).toBeLessThan(b1)
+      expect(b1).toBeLessThan(b3)
     })
-    it('flags a smear whatever came before', () => {
-      expect(looksBlurry(BLUR_FLOOR - 1, [])).toBe(true)
+
+    it('a sharp print is not flagged; a smeared one is', () => {
+      expect(looksBlurry(blurOfPixels(print, M, M))).toBe(false)
+      expect(looksBlurry(blurOfPixels(boxBlur(print, M, 4), M, M))).toBe(true)
     })
-    it('a low score alone is not blurry: a plain sheet has few edges', () => {
-      expect(looksBlurry(60, [])).toBe(false)
-      expect(looksBlurry(60, [1500, 1600])).toBe(false)
+
+    it('a sharp plain sheet is never flagged: no other product is the yardstick', () => {
+      const m = blurOfPixels(plain, M, M)
+      expect(m.blur).toBeLessThan(BLUR_LIMIT)
+      expect(looksBlurry(m)).toBe(false)
     })
-    it('flags a shot well below the session once there are three to compare', () => {
-      expect(looksBlurry(400, [1500, 1600, 1700])).toBe(true)
-      expect(looksBlurry(900, [1500, 1600, 1700])).toBe(false)
+
+    it('a scene with almost nothing in it is not judged at all', () => {
+      const m = blurOfPixels(folds, M, M)
+      expect(m.activity).toBeLessThan(BLUR_MIN_ACTIVITY)
+      expect(looksBlurry(m)).toBe(false)
     })
-    it('the median, so one odd shot does not move the bar', () => {
-      expect(looksBlurry(400, [1500, 1600, 1700, 50_000])).toBe(true)
+
+    it('never flags an unknown measure', () => {
+      expect(looksBlurry(null)).toBe(false)
+      expect(looksBlurry({ blur: NaN, activity: 10 })).toBe(false)
     })
   })
 })

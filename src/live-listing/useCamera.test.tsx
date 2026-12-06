@@ -24,11 +24,25 @@ vi.mock('../capture/camera', async (orig) => ({
   toSquareJpeg: enc,
   waitForFrame: wait,
 }))
-const score = vi.hoisted(() => ({ of: vi.fn(async (_b: Blob) => NaN) }))
+const score = vi.hoisted(() => ({
+  of: vi.fn(async (_b: Blob): Promise<{ blur: number; activity: number } | null> => null),
+}))
 vi.mock('../capture/sharpness', async (orig) => ({
   ...(await orig<typeof import('../capture/sharpness')>()),
-  sharpnessOfBlob: score.of,
+  blurOfBlob: score.of,
 }))
+// No image decoding in happy-dom: a full photo decodes to a 12 MP stand-in,
+// and its square is encoded from it as 'from-photo'.
+const still = vi.hoisted(() => ({
+  develop: vi.fn(async (): Promise<Blob> => new Blob(['from-photo'])),
+}))
+vi.mock('../capture/still', async (orig) => ({
+  ...(await orig<typeof import('../capture/still')>()),
+  decodePhoto: async () => ({ width: 4032, height: 3024, close: () => {} }),
+  thumbOf: () => null,
+  encodeTurned: () => still.develop(),
+}))
+vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
 import { useCamera } from './useCamera'
 
 function fakeStream() {
@@ -298,7 +312,8 @@ describe('useCamera', () => {
     afterEach(() => {
       delete (globalThis as { ImageCapture?: unknown }).ImageCapture
       Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined })
-      score.of.mockReset().mockImplementation(async () => NaN)
+      score.of.mockReset().mockImplementation(async () => null)
+      still.develop.mockReset().mockImplementation(async () => new Blob(['from-photo']))
     })
 
     it('continuous: a full photo where the browser takes one; a tap meanwhile uses its frame; tiles keep shutter order', async () => {
@@ -369,28 +384,119 @@ describe('useCamera', () => {
       await act(async () => root.unmount())
     })
 
-    it('flags a shot well below the session, and the next shot clears it', async () => {
+    it('flags a blurry shot on its own (no history needed), says which photo it was, and the next shot clears it', async () => {
       const { stream } = fakeStream()
       open.mockResolvedValue(stream)
       grab.mockReset().mockImplementation(() => ({ width: 1080, height: 1080 }))
       enc.mockReset().mockResolvedValue(new Blob(['x']))
-      const scores = [1500, 1600, 1700, 300, 1650]
-      score.of.mockImplementation(async () => scores.shift()!)
+      const measures = [
+        { blur: 0.7, activity: 5 }, // a smear, first shot of the day
+        { blur: 0.25, activity: 0.4 }, // a sharp plain sheet
+        { blur: 0.3, activity: 9 }, // a sharp print
+      ]
+      score.of.mockImplementation(async () => measures.shift()!)
+      let id = 40
       const out: { h: Hook | null } = { h: null }
       function Probe() {
-        out.h = useCamera(() => {}, { continuous: true })
+        out.h = useCamera(async () => ++id, { continuous: true })
         return <video ref={out.h.videoRef} />
       }
       const root = createRoot(document.createElement('div'))
       await act(async () => root.render(<Probe />))
       await act(async () => { await out.h!.start() })
-      const seen: boolean[] = []
-      for (let i = 0; i < 5; i++) {
+      const seen: [boolean, unknown][] = []
+      for (let i = 0; i < 3; i++) {
         await act(async () => { await out.h!.shoot() })
         await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-        seen.push(out.h!.blurry)
+        seen.push([out.h!.blurry, out.h!.blurryShot])
       }
-      expect(seen).toEqual([false, false, false, true, false])
+      expect(seen).toEqual([[true, 41], [false, undefined], [false, undefined]])
+      await act(async () => root.unmount())
+    })
+
+    it('Bulk: a photo that shows another scene than the tap is not used; the tap frame is (review, 6 Dec)', async () => {
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = async () => new Blob(['photo'])
+      }
+      const { stream } = streamWith({})
+      open.mockResolvedValue(stream)
+      const frame = { width: 1080, height: 1080, n: 1 }
+      grab.mockReset().mockReturnValueOnce(frame)
+      enc.mockReset().mockImplementation(async (src: unknown) => new Blob([`from-frame-${(src as { n: number }).n}`]))
+      const stillMod = await import('../capture/still')
+      const thumbs = vi.spyOn(stillMod, 'thumbOf')
+      thumbs.mockImplementation(((src: unknown, _w: number, _h: number, _s: number, rot = 0) =>
+        Float32Array.from({ length: 64 }, (_, i) => (src === frame ? (i * 37) % 64 : ((i * 11 + rot) % 7) * 20))) as never)
+      const got: string[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async (b) => { got.push(await b.text()) }, { continuous: true })
+        return <video ref={out.h.videoRef} />
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(got).toEqual(['from-frame-1'])
+      expect(still.develop).not.toHaveBeenCalled()
+      thumbs.mockRestore()
+      await act(async () => root.unmount())
+    })
+
+    it('Bulk with no full photo: the frame at the tap, no later frames of the next item coming in (review, 6 Dec)', async () => {
+      const sharp = await import('../capture/sharpness')
+      const spy = vi.spyOn(sharp, 'sharpnessOf').mockReturnValue(100)
+      const { stream } = fakeStream()
+      open.mockResolvedValue(stream)
+      const frame = { width: 1080, height: 1080, n: 1 }
+      grab.mockReset().mockReturnValue(frame)
+      enc.mockReset().mockImplementation(async (src: unknown) => new Blob([`from-frame-${(src as { n: number }).n}`]))
+      const got: string[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async (b) => { got.push(await b.text()) }, { continuous: true })
+        return <video ref={out.h.videoRef} />
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      const video = document.querySelector('video') ?? out.h!.videoRef.current!
+      Object.defineProperty(video, 'videoWidth', { value: 1920, configurable: true })
+      Object.defineProperty(video, 'videoHeight', { value: 1440, configurable: true })
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(got).toEqual(['from-frame-1'])
+      expect(grab).toHaveBeenCalledTimes(1)
+      spy.mockRestore()
+      await act(async () => root.unmount())
+    })
+
+    it('single: Take is busy while the photo is taken, and Cancel while it is being made into the square keeps nothing', async () => {
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = async () => new Blob(['photo'])
+      }
+      const encoding = deferred<Blob>()
+      still.develop.mockReset().mockReturnValue(encoding.promise)
+      const { stream } = streamWith({})
+      open.mockResolvedValue(stream)
+      wait.mockResolvedValue(undefined)
+      grab.mockReset().mockReturnValue({ width: 1080, height: 1080 })
+      const got: Blob[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() { out.h = useCamera((b) => { got.push(b) }); return null }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      out.h!.videoRef.current = document.createElement('video')
+      await act(async () => { await out.h!.start() })
+      let a!: Promise<void>
+      await act(async () => { a = out.h!.shoot() })
+      expect(out.h!.busy).toBe(true)
+      await vi.waitFor(() => expect(still.develop).toHaveBeenCalled())
+      await act(async () => out.h!.stop())
+      await act(async () => { encoding.resolve(new Blob(['square'])); await a })
+      expect(got).toEqual([])
+      expect(out.h!.busy).toBe(false)
       await act(async () => root.unmount())
     })
 
@@ -421,6 +527,14 @@ describe('useCamera', () => {
         advanced: [{ focusMode: 'continuous', pointsOfInterest: [{ x: 0.5, y: 0.5 }] }],
       })
       expect(out.h!.focusRing).toMatchObject({ x: 50, y: 50 })
+      // Studio / Bulk Add: the tap area stops 72 px above the video's bottom.
+      // The point is taken on the video, the ring placed in the tap area.
+      video.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 300 }) as DOMRect
+      await act(async () => out.h!.focusAt(150, 200, { left: 0, top: 0, width: 300, height: 228 } as DOMRect))
+      const last = (applyConstraints.mock.calls.at(-1) as unknown as [{ advanced: { pointsOfInterest: { y: number }[] }[] }])[0]
+      // 4:3 frame shown cover in a 300 square: 400x300, so y = 200/300.
+      expect(last.advanced[0]!.pointsOfInterest[0]!.y).toBeCloseTo(200 / 300)
+      expect(out.h!.focusRing!.y).toBeCloseTo((200 / 228) * 100)
       await act(async () => root.unmount())
     })
 

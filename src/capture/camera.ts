@@ -70,25 +70,11 @@ export function isTooSmall(width: number, height: number): boolean {
  */
 export async function toSquareJpeg(
   source: ImageBitmapSource,
-  opts: {
-    target?: number
-    quality?: number
-    /**
-     * Refuse (throw) an image whose orientation is not this one. A full photo
-     * from the camera is checked against the preview it was taken from: one
-     * that came back sideways would otherwise be cropped and listed sideways.
-     */
-    orientation?: 'portrait' | 'landscape'
-  } = {},
+  opts: { target?: number; quality?: number } = {},
 ): Promise<Blob> {
-  const bitmap = await createImageBitmap(source)
-  if (opts.orientation && bitmap.width !== bitmap.height) {
-    const got = bitmap.height > bitmap.width ? 'portrait' : 'landscape'
-    if (got !== opts.orientation) {
-      bitmap.close()
-      throw new Error(`The photo came back ${got}, the camera showed ${opts.orientation}.`)
-    }
-  }
+  // EXIF orientation applied, said rather than left to the default, so a
+  // gallery photo taken sideways is listed the right way up.
+  const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' })
   // Declared out here so the finally can reach it. One per call rather than
   // one shared: calls overlap (a live capture while a Bulk Add batch is still
   // being read), and a shared canvas would let one draw over the other.

@@ -325,7 +325,8 @@ export default function BulkAdd({
     // one waits, encoded, for the queue.
     let small: Blob | null = null
     try {
-      small = await toSquareJpeg(blob, { target: PREVIEW_PX, quality: 0.7 })
+      // Not enhanced again: the full photo already was.
+      small = await toSquareJpeg(blob, { target: PREVIEW_PX, quality: 0.7, enhance: false })
     } catch {
       /* the full one will do for the tile */
     }

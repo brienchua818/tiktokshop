@@ -139,7 +139,10 @@ describe('Bulk Add', () => {
   it('shows a small copy in the grid and queues the full photo', async () => {
     const { el } = await render()
     await pick(el, ['a.jpg'])
-    expect(toSquareJpeg).toHaveBeenCalledWith(expect.any(Blob), { target: 300, quality: 0.7 })
+    expect(toSquareJpeg).toHaveBeenCalledWith(expect.any(Blob), { target: 300, quality: 0.7, enhance: false })
+    // The full photo from the gallery goes through the upload encode, which
+    // enhances it (capture/autoEnhance.ts): no options that turn that off.
+    expect(vi.mocked(toSquareJpeg).mock.calls[0]).toEqual([expect.any(File)])
     const img = el.querySelector('img')!
     expect(img.getAttribute('decoding')).toBe('async')
     expect(await created.get(img.getAttribute('src')!)!.text()).toBe('small:full:a.jpg')

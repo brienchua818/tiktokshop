@@ -1,5 +1,6 @@
 import { squareCropRect } from './camera'
 import { lumaOf } from './sharpness'
+import { encodeUploadJpeg } from './autoEnhance'
 
 /**
  * A full photo from the camera made into the upload's square, framed as the
@@ -198,7 +199,7 @@ export async function encodeTurned(
   bitmap: ImageBitmap,
   side: number,
   rotation: Rotation,
-  quality = 0.82,
+  quality?: number,
 ): Promise<Blob> {
   const { out } = squareCropRect(side, side)
   const canvas = document.createElement('canvas')
@@ -210,13 +211,8 @@ export async function encodeTurned(
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
     drawTurned(ctx, bitmap, bitmap.width, bitmap.height, side, rotation, out)
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('Failed to encode the photo as JPEG.'))),
-        'image/jpeg',
-        quality,
-      )
-    })
+    // Auto-enhanced in this same canvas, then encoded once (capture/autoEnhance.ts).
+    return await encodeUploadJpeg(canvas, ctx, { quality })
   } finally {
     canvas.width = 0
     canvas.height = 0

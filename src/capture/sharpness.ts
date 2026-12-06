@@ -37,6 +37,17 @@ export const BLUR_PX = 512
 export const BLUR_BOX = 9
 /** At or above this blur a shot is flagged: a smear, not a soft frame. */
 export const BLUR_LIMIT = 0.5
+/**
+ * The limit for an auto-enhanced photo (capture/enhance.ts). Its levels
+ * stretch scales the blurred copy's differences with the photo's own, which
+ * leaves the ratio alone, but its clarity adds a little midtone contrast at a
+ * coarser scale, which reads as slightly sharper. Measured (scratchpad, 6 Dec,
+ * the nine real listing photos at Gaussian blur radius 0/1/2/3/5 px): the
+ * measure fell by 0.001-0.011 after enhancing, most near the limit (0.535 to
+ * 0.524, 0.502 to 0.496). So the limit falls by the most it moved, and a
+ * photo that would have been flagged before enhancing still is.
+ */
+export const BLUR_LIMIT_ENHANCED = 0.49
 /** Mean neighbour difference (grey levels) a scene needs before it is judged at all. */
 export const BLUR_MIN_ACTIVITY = 1
 
@@ -188,12 +199,16 @@ export function blurOfPixels(rgba: ArrayLike<number>, width: number, height: num
 
 /**
  * Does this photo look blurry, on its own? Never for an unknown measure or a
- * scene with too little in it to tell: no hint beats a wrong one.
+ * scene with too little in it to tell: no hint beats a wrong one. `enhanced`:
+ * the photo was auto-enhanced before encoding (BLUR_LIMIT_ENHANCED).
  */
-export function looksBlurry(m: { blur: number; activity: number } | null | undefined): boolean {
+export function looksBlurry(
+  m: { blur: number; activity: number } | null | undefined,
+  enhanced = false,
+): boolean {
   if (!m || !Number.isFinite(m.blur) || !Number.isFinite(m.activity)) return false
   if (m.activity < BLUR_MIN_ACTIVITY) return false
-  return m.blur >= BLUR_LIMIT
+  return m.blur >= (enhanced ? BLUR_LIMIT_ENHANCED : BLUR_LIMIT)
 }
 
 /** Blur of an encoded photo at BLUR_PX, or null if it cannot be decoded and read here. */

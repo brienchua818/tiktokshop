@@ -67,7 +67,9 @@ const server = http.createServer((req, res) => {
   res.setHeader('content-type', TYPES[path.extname(file)] ?? 'application/octet-stream')
   res.end(fs.readFileSync(file))
 })
-await new Promise((r) => server.listen(4178, r))
+// AUDIT_PORT=<n>: another port, so two audits (two worktrees) can run at once.
+const PORT = Number(process.env.AUDIT_PORT) || 4178
+await new Promise((r) => server.listen(PORT, r))
 
 /** A session token the app will accept: base64url payload, 12 hours out. */
 const session = (() => {
@@ -948,7 +950,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         d.dismiss().catch(() => {})
       })
 
-      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
       await screen.setup(page)
 
@@ -1106,8 +1108,13 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           video: !!document.querySelector('video'),
           photos: window.__auditPhotos ?? null,
           used: window.__tikshopCamera ?? null,
+          enhance: window.__tikshopEnhance ? JSON.parse(JSON.stringify(window.__tikshopEnhance)) : null,
         }))
         if (!got.photo) issues.push('single camera: no photo in the square after Take')
+        // The shot went through auto-enhance (on by default), without an error.
+        if (!got.enhance || got.enhance.done < 1)
+          issues.push(`single camera: the shot was not auto-enhanced (${JSON.stringify(got.enhance)})`)
+        else if (got.enhance.errors) issues.push(`single camera: auto-enhance failed (${JSON.stringify(got.enhance.problems)})`)
         if (got.video) issues.push('single camera: the camera is still live after Take')
         if (!got.photos || got.photos.got < 1)
           issues.push(`single camera: the shutter took no full photo (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
@@ -1306,7 +1313,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
           localStorage.setItem('tikshop.skin', s)
         }, [id === 'sign-in' ? '' : session, look])
         const page = await context.newPage()
-        await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
         await page.waitForTimeout(250)
         const label = `version ${look}/${device.name}/${id}`
         // Getting to the screen is the sweep's to judge; here a setup that
@@ -1402,7 +1409,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
       }
     }, [id === 'sign-in' ? '' : session, look, kind === 'home' ? device.inset : null, kind === 'update' ? WAITING_BUILD : null])
     const page = await context.newPage()
-    await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+    await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
     await page.waitForTimeout(250)
     const label = `version ${kind === 'home' ? 'installed' : 'update-bar'} ${look}/${device.name}/${id}`
     await Promise.race([screen.setup(page), new Promise((_, no) => setTimeout(() => no(new Error('setup took over 20 s')), 20_000))]).catch((e) =>
@@ -1483,7 +1490,7 @@ if (!ROTATION_ONLY) {
       localStorage.setItem('tikshop.skin', s)
     }, [session, look])
     const page = await context.newPage()
-    await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+    await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
     const row = page.locator('text=I12 Clearance Sale').first()
     if (await row.count()) await row.click()
     await page.waitForTimeout(800)
@@ -1560,7 +1567,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
       }, [session, look])
       const page = await context.newPage()
       try {
-        await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
         const row = page.locator('text=I12 Clearance Sale').first()
         if (await row.count()) await row.click()
         await page.waitForTimeout(500)
@@ -1759,7 +1766,7 @@ const ROTATION_INSPECT = (expected) => {
       const page = await context.newPage()
       const errors = []
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
-      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
       await screen.setup(page)
 
@@ -1792,7 +1799,7 @@ const ROTATION_INSPECT = (expected) => {
       // and tab bar the same width as on a fresh load at that size.
       const fresh = await context.newPage()
       await fresh.setViewportSize(PORTRAIT)
-      await fresh.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await fresh.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await fresh.waitForTimeout(250)
       await screen.setup(fresh)
       const want = await fresh.evaluate(ROTATION_INSPECT, PORTRAIT.width)
@@ -1810,6 +1817,184 @@ const ROTATION_INSPECT = (expected) => {
         issues.slice(0, 12).forEach((i) => console.log(`       ${i}`))
       } else {
         console.log(`ok   ${label}  (landscape, portrait, landscape, portrait)`)
+      }
+      await context.close()
+    }
+  }
+}
+
+/**
+ * Auto-enhance photos (Brien, 6 Dec), in both styles, on a phone and an iPad.
+ *
+ * The switch: in More, On by default, Off and On again remembered on this
+ * device across a reload. The sweep above clicks it; this proves the click
+ * reached the photo path, not only the button's colour.
+ *
+ * The photo path, timed: a 1600x1200 JPEG picked from the gallery into the
+ * single listing (and, in Studio, two into Bulk Add) goes through the real
+ * encode, so the page's own counters (`window.__tikshopEnhance`) must show it
+ * enhanced at the 1080 upload size, without an error, inside the 300 ms
+ * budget, and Bulk Add's tile copies not enhanced a second time. Switched
+ * off, the next photo is not enhanced. The time is logged here unthrottled
+ * and at 4x CPU slow-down (Lighthouse's slow phone); only the unthrottled
+ * figure is held to the budget, since the app itself stops enhancing for the
+ * session after any run over it.
+ */
+const ENHANCE_JPEG = async (page) =>
+  page.evaluate(async () => {
+    // A quilt on a stone floor under warm light, with noise, drawn here.
+    const c = document.createElement('canvas')
+    c.width = 1600
+    c.height = 1200
+    const x = c.getContext('2d')
+    x.fillStyle = '#a08f78'
+    x.fillRect(0, 0, 1600, 1200)
+    for (let i = 0; i < 40; i++) {
+      x.fillStyle = i % 3 ? '#e9dcc4' : '#b0475a'
+      x.fillRect(400 + (i % 8) * 100, 250 + Math.floor(i / 8) * 140, 90, 120)
+    }
+    const img = x.getImageData(0, 0, 1600, 1200)
+    let seed = 5
+    for (let p = 0; p < img.data.length; p += 4) {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      const n = (seed % 13) - 6
+      img.data[p] += n
+      img.data[p + 1] += n
+      img.data[p + 2] += n
+    }
+    x.putImageData(img, 0, 0)
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9))
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return btoa(bin)
+  })
+const enhanceStatsOf = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__tikshopEnhance ?? null)))
+
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'enhance')) {
+  for (const look of ['classic', 'studio']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+      const label = `enhance ${look}/${device.name}`
+      const issues = []
+      const notes = []
+      const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+      await context.route('**script.google.com/**', (route) => {
+        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+        const body = REPLIES[action]
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+      })
+      // Only once, so the reload below keeps what was chosen on the page.
+      await context.addInitScript(([tok, s]) => {
+        if (sessionStorage.getItem('audit.enhance.seeded')) return
+        sessionStorage.setItem('audit.enhance.seeded', '1')
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+        localStorage.setItem('tikshop.skin', s)
+        localStorage.removeItem('tikshop.autoEnhance')
+      }, [session, look])
+      const page = await context.newPage()
+      const errors = []
+      page.on('pageerror', (e) => errors.push(String(e).split('\n')[0]))
+      try {
+        // ---- The switch ----
+        await page.goto(`http://localhost:${PORT}/more`, { waitUntil: 'networkidle' })
+        await page.waitForTimeout(300)
+        const group = page.getByRole('group', { name: 'Auto-enhance photos' })
+        const pressed = async () => (await group.locator('button[aria-pressed="true"]').allTextContents()).map((t) => t.trim())
+        const stored = () => page.evaluate(() => localStorage.getItem('tikshop.autoEnhance'))
+        if (!(await group.count())) issues.push('no "Auto-enhance photos" switch in More')
+        else {
+          if ((await pressed()).join() !== 'On') issues.push(`the switch starts on ${JSON.stringify(await pressed())}, not On`)
+          await group.getByRole('button', { name: 'Off', exact: true }).click()
+          if ((await pressed()).join() !== 'Off') issues.push('Off did not take')
+          if ((await stored()) !== 'off') issues.push(`Off stored ${JSON.stringify(await stored())}, not "off"`)
+          await page.reload({ waitUntil: 'networkidle' })
+          await page.waitForTimeout(300)
+          if ((await pressed()).join() !== 'Off') issues.push(`after a reload the switch reads ${JSON.stringify(await pressed())}, not Off`)
+          await group.getByRole('button', { name: 'On', exact: true }).click()
+          if ((await pressed()).join() !== 'On' || (await stored()) !== 'on') issues.push('On did not take, or was not stored')
+        }
+
+        // ---- The photo path, timed ----
+        const jpeg = Buffer.from(await ENHANCE_JPEG(page), 'base64')
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+        const row = page.locator('text=I12 Clearance Sale').first()
+        if (await row.count()) await row.click()
+        await page.waitForTimeout(500)
+        const pick = async () => {
+          const before = (await enhanceStatsOf(page)) ?? { done: 0, skipped: 0, errors: 0 }
+          const input = page.locator('input[data-testid="photo-library-input"]').first()
+          if (!(await input.count())) return { missing: true }
+          await input.setInputFiles({ name: 'quilt.jpg', mimeType: 'image/jpeg', buffer: jpeg })
+          await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+          await page.waitForTimeout(300)
+          return { before, after: await enhanceStatsOf(page) }
+        }
+        const timed = []
+        const one = await pick()
+        if (one.missing) issues.push('no gallery picker in the listing form')
+        else if (!one.after || one.after.done !== one.before.done + 1) issues.push(`a gallery photo was not enhanced (${JSON.stringify(one.after)})`)
+        else {
+          const last = one.after.last
+          timed.push(last.ms)
+          if (last.width !== 1080 || last.height !== 1080) issues.push(`enhanced at ${last.width}x${last.height}, not the 1080 upload square`)
+          if (one.after.errors) issues.push(`enhance errors: ${JSON.stringify(one.after.problems)}`)
+          if (one.after.slow || last.ms > 300) issues.push(`enhance took ${last.ms} ms at 1080, over the 300 ms budget`)
+          // Twice more, for a steadier figure, and once at 4x CPU slow-down.
+          for (let k = 0; k < 2; k++) {
+            const again = await pick()
+            if (again.after?.last) timed.push(again.after.last.ms)
+          }
+          const cdp = await context.newCDPSession(page)
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
+          const slow = await pick()
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+          const slowMs = slow.after?.last?.ms
+          notes.push(`1080 enhance ${timed.join('/')} ms, ${slowMs ?? '?'} ms at 4x CPU slow-down`)
+          if (slow.after?.slow) notes.push('the 4x run went over budget: this session stops enhancing, as designed')
+        }
+        // Switched off: the next photo goes as it was.
+        await page.evaluate(() => localStorage.setItem('tikshop.autoEnhance', 'off'))
+        await page.reload({ waitUntil: 'networkidle' })
+        const row2 = page.locator('text=I12 Clearance Sale').first()
+        if (await row2.count()) await row2.click()
+        await page.waitForTimeout(500)
+        const off = await pick()
+        if (!off.missing && off.after && off.after.done !== off.before.done) issues.push('switched off, a photo was still enhanced')
+        await page.evaluate(() => localStorage.setItem('tikshop.autoEnhance', 'on'))
+
+        // ---- Bulk Add (Studio): each full photo once, the tile copy never ----
+        if (look === 'studio') {
+          await page.reload({ waitUntil: 'networkidle' })
+          const row3 = page.locator('text=I12 Clearance Sale').first()
+          if (await row3.count()) await row3.click()
+          await page.waitForTimeout(500)
+          const open = page.getByRole('button', { name: 'Bulk add', exact: true }).first()
+          if (await open.count()) await open.click()
+          await page.waitForTimeout(300)
+          const input = page.locator('input[type=file][multiple]').first()
+          if (!(await input.count())) issues.push('the Bulk add sheet did not open')
+          else {
+            const before = (await enhanceStatsOf(page))?.done ?? 0
+            await input.setInputFiles([1, 2].map((i) => ({ name: `bulk-${i}.jpg`, mimeType: 'image/jpeg', buffer: jpeg })))
+            await page.waitForFunction(() => document.querySelectorAll('input[aria-label^="Design for"], [aria-label^="Design words for"]').length >= 2, null, { timeout: 8000 }).catch(() => {})
+            await page.waitForTimeout(300)
+            const after = await enhanceStatsOf(page)
+            const done = (after?.done ?? 0) - before
+            if (done !== 2) issues.push(`Bulk Add: ${done} enhance runs for 2 photos (want 2: each full photo once, its tile copy not again)`)
+          }
+        }
+      } catch (e) {
+        issues.push(`did not finish: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+      if (errors.length) issues.push(`page errors: ${errors.slice(0, 3).join(' | ')}`)
+      if (issues.length) {
+        failures += issues.length
+        console.log(`FAIL ${label}`)
+        issues.forEach((i) => console.log(`       ${i}`))
+      } else {
+        console.log(`ok   ${label}${notes.length ? `  (${notes.join('; ')})` : ''}`)
       }
       await context.close()
     }

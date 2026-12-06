@@ -1,4 +1,5 @@
 import { IMAGE_TARGET_PX, IMAGE_MIN_PX, IMAGE_MAX_PX } from '../lib/tiktok-rules'
+import { encodeUploadJpeg } from './autoEnhance'
 
 /**
  * In-app photo capture.
@@ -66,11 +67,15 @@ export function isTooSmall(width: number, height: number): boolean {
  *
  * Quality 0.82 is the same figure the previous app settled on, and it holds up:
  * product photos stay clean and files stay small enough to upload over a
- * factory connection.
+ * factory connection. An auto-enhanced photo is encoded at 0.80, which keeps
+ * it about the same size (capture/autoEnhance.ts).
+ *
+ * `enhance`: auto-enhance before encoding. Defaults to this device's switch;
+ * false for a copy of a photo that was already enhanced (Bulk Add's tile).
  */
 export async function toSquareJpeg(
   source: ImageBitmapSource,
-  opts: { target?: number; quality?: number } = {},
+  opts: { target?: number; quality?: number; enhance?: boolean } = {},
 ): Promise<Blob> {
   // EXIF orientation applied, said rather than left to the default, so a
   // gallery photo taken sideways is listed the right way up.
@@ -93,13 +98,9 @@ export async function toSquareJpeg(
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(bitmap, sx, sy, size, size, 0, 0, out, out)
 
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('Failed to encode the photo as JPEG.'))),
-        'image/jpeg',
-        opts.quality ?? 0.82,
-      )
-    })
+    // Auto-enhanced here, in this canvas, before the one encode: no extra
+    // canvas and no extra upload (capture/autoEnhance.ts).
+    return await encodeUploadJpeg(canvas, ctx, { enhance: opts.enhance, quality: opts.quality })
   } finally {
     bitmap.close()
     // Release the backing store now. A 1200 px canvas is ~6 MB of pixels,

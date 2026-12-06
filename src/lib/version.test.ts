@@ -16,7 +16,7 @@ describe('build version', () => {
     const info = { time: '2026-12-06T06:05:00.000Z', commit: 'f705a2a' }
     expect(versionLabel(info)).toBe('v6 Dec 14:05 · f705a2a')
     expect(compactVersionLabel(info)).toBe('6 Dec 14:05')
-    expect(versionLabel({ time: '', commit: '' })).toBe('vunknown time · dev')
+    expect(versionLabel({ time: '', commit: '' })).toBe('unknown build · dev')
   })
 
   it('takes a short commit only from something shaped like one', () => {

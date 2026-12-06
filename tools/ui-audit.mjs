@@ -598,8 +598,16 @@ const INSPECT = () => {
  * and on a tall screen (an iPad, a phone upright) not behind the sheet itself.
  */
 const VERSION_INSPECT = (wanted) => {
-  const label = document.querySelector('[data-testid="app-version"]')
+  // The header's label, or the screen's while the header is off screen
+  // (VersionLabel.tsx): whichever is in view. Two in view is a fault.
+  const all = [...document.querySelectorAll('[data-testid="app-version"]')]
+  const inView = all.filter((l) => {
+    const b = l.getBoundingClientRect()
+    return b.bottom > 0 && b.top < window.innerHeight && b.width > 0
+  })
+  const label = inView[0] ?? all[0]
   if (!label) return { issues: ['version label is missing'] }
+  if (inView.length > 1) return { issues: [`${inView.length} version labels are on screen at once`] }
   const issues = []
   const r = label.getBoundingClientRect()
   const cs = getComputedStyle(label)
@@ -608,7 +616,18 @@ const VERSION_INSPECT = (wanted) => {
   const geo = `at ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} in ${window.innerWidth}x${window.innerHeight}`
   if (text !== wanted) issues.push(`version label reads "${text}", expected "${wanted}"`)
   if (r.width === 0 || r.height === 0 || cs.visibility === 'hidden' || Number(cs.opacity) < 0.5) issues.push(`version label is not visible (${geo})`)
-  if (r.top < 0 || r.bottom > 64 || r.left < 0 || r.right > window.innerWidth) issues.push(`version label is not in the top strip of the screen (${geo})`)
+  // Installed to the home screen, the body is padded by the status bar and
+  // notch (the safe-area pass below stands in for it), and the top strip with it.
+  const inset = Number.parseFloat(getComputedStyle(document.body).paddingTop) || 0
+  if (r.top < inset || r.bottom > 64 + inset || r.left < 0 || r.right > window.innerWidth) issues.push(`version label is not in the top strip of the screen (${geo}, inset ${inset})`)
+  // With the app's header on screen, the label hangs off its bottom line,
+  // inside its width: never in the header's middle row, never above it.
+  const header = label.closest('header')
+  if (header) {
+    const hb = header.getBoundingClientRect()
+    if (!(r.top < hb.bottom && r.bottom > hb.bottom - 1 && r.top >= hb.bottom - 8)) issues.push(`version label is not on the header's bottom line: label ${Math.round(r.top)}-${Math.round(r.bottom)}, header ${Math.round(hb.top)}-${Math.round(hb.bottom)} (${geo})`)
+    if (r.left < hb.left || r.right > hb.right) issues.push(`version label is outside the header's width: header ${Math.round(hb.left)}-${Math.round(hb.right)} (${geo})`)
+  }
   if (label.scrollWidth > label.clientWidth + 1) issues.push(`version label is cut off: needs ${label.scrollWidth}px, has ${label.clientWidth}px`)
   const overlap = (b) => {
     const w = Math.min(r.right, b.right) - Math.max(r.left, b.left)
@@ -623,7 +642,7 @@ const VERSION_INSPECT = (wanted) => {
   const nameOf = (el) => (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40)
   // The label's own layer, and whether an element is painted in a higher one.
   const zOf = (n) => Number.parseInt(getComputedStyle(n).zIndex, 10) || 0
-  const layer = label.closest('.fixed')
+  const layer = label.closest('header') ?? label.closest('.fixed')
   const labelZ = layer ? zOf(layer) : 0
   /**
    * Where an element is when the page is at the top. Content in the page's
@@ -1235,6 +1254,117 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
         await context.close()
       }
     }
+  }
+}
+
+/**
+ * The version label installed to the home screen, and under "A new version
+ * is ready".
+ *
+ * Installed, iOS pads the body by the status bar and notch (index.css), so
+ * the header starts 20-59 px down, and on an iPad turned sideways it is also
+ * pushed in from the sides. Chromium does not emulate env(safe-area-inset-*),
+ * so the insets are stood in for through the body's padding variables. The
+ * label must still hang off the header's bottom line, over nothing (6 Dec
+ * review: pinned to the viewport, it sat on the iPad's "More" tab and in the
+ * iPhone's status bar).
+ *
+ * The update bar needs a service-worker update to appear, so the app's audit
+ * hook (App.tsx, auditUpdateBar) shows it with a waiting build. The bar must
+ * stay at most two lines on any phone, keep its text inside it, and the label
+ * must not be drawn over its text.
+ */
+const SAFE_AREA = [
+  { name: 'iPhone SE home',      width: 375,  height: 667,  inset: { top: 20 } },
+  { name: 'iPhone 15 home',      width: 393,  height: 852,  inset: { top: 59, bottom: 34 } },
+  { name: 'iPhone 15 home land', width: 852,  height: 393,  inset: { left: 59, right: 59, bottom: 21 } },
+  { name: 'iPad mini home',      width: 744,  height: 1133, inset: { top: 24, bottom: 20 } },
+  { name: 'iPad Pro 11 home',    width: 834,  height: 1194, inset: { top: 24, bottom: 20 } },
+  { name: 'iPad Pro 11 home land', width: 1194, height: 834, inset: { top: 24, bottom: 20, left: 0, right: 0 } },
+  { name: 'iPad mini home land notch', width: 1133, height: 744, inset: { top: 24, left: 20, right: 20, bottom: 20 } },
+]
+const UPDATE_BAR_DEVICES = [
+  { name: 'Phone 320',  width: 320,  height: 568 },
+  { name: 'iPhone 15',  width: 393,  height: 852 },
+  { name: 'Pixel 7',    width: 412,  height: 915 },
+  { name: 'iPhone 15 land', width: 852, height: 393 },
+  { name: 'iPad Pro 11', width: 834, height: 1194 },
+]
+const WAITING_BUILD = { time: '2026-12-06T07:10:00.000Z', commit: 'abc1234' }
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
+  const runs = []
+  for (const look of ['classic', 'studio']) {
+    for (const device of SAFE_AREA) for (const id of ['listing-picker', 'listing-bulk', 'orders', 'more', 'sign-in']) runs.push({ look, device, id, kind: 'home' })
+    for (const device of UPDATE_BAR_DEVICES) for (const id of ['listing-picker', 'orders', 'more']) runs.push({ look, device, id, kind: 'update' })
+  }
+  for (const { look, device, id, kind } of runs) {
+    const screen = SCREENS.find((x) => x.id === id) ?? { id, path: '/', setup: async () => {} }
+    const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok, s, inset, waiting]) => {
+      if (tok) {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+      }
+      localStorage.setItem('tikshop.skin', s)
+      if (waiting) localStorage.setItem('tikshop.audit.updateBar', JSON.stringify(waiting))
+      if (inset) {
+        const css = `:root{--sa-top:${inset.top ?? 0}px !important;--sa-right:${inset.right ?? 0}px !important;--sa-bottom:${inset.bottom ?? 0}px !important;--sa-left:${inset.left ?? 0}px !important}`
+        const add = () => {
+          const st = document.createElement('style')
+          st.textContent = css
+          document.head.appendChild(st)
+        }
+        if (document.head) add()
+        else document.addEventListener('DOMContentLoaded', add)
+      }
+    }, [id === 'sign-in' ? '' : session, look, kind === 'home' ? device.inset : null, kind === 'update' ? WAITING_BUILD : null])
+    const page = await context.newPage()
+    await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+    await page.waitForTimeout(250)
+    const label = `version ${kind === 'home' ? 'installed' : 'update-bar'} ${look}/${device.name}/${id}`
+    await Promise.race([screen.setup(page), new Promise((_, no) => setTimeout(() => no(new Error('setup took over 20 s')), 20_000))]).catch((e) =>
+      console.log(`note ${label}: setup did not finish (${String(e).split('\n')[0].slice(0, 120)})`),
+    )
+    const issues = (await page.evaluate(VERSION_INSPECT, versionWanted(device.width))).issues
+    if (kind === 'home') {
+      const pad = await page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).paddingTop) || 0)
+      if (pad !== (device.inset.top ?? 0)) issues.push(`the stand-in safe-area inset did not take: body padding-top ${pad}px`)
+    }
+    if (kind === 'update') {
+      const bar = await page.evaluate(() => {
+        const b = document.querySelector('[data-testid="update-bar"]')
+        if (!b) return null
+        const r = b.getBoundingClientRect()
+        const spill = [...b.querySelectorAll('span')].some((sp) => {
+          if (getComputedStyle(sp).display === 'none') return false
+          return [...sp.getClientRects()].some((q) => q.left < r.left - 1 || q.right > r.right + 1 || q.top < r.top - 1 || q.bottom > r.bottom + 1)
+        })
+        const lines = new Set([...b.querySelectorAll('span')].flatMap((sp) => [...sp.getClientRects()].map((q) => Math.round(q.top)))).size
+        return { height: r.height, lines, spill, text: b.textContent }
+      })
+      if (!bar) issues.push('the update bar did not appear')
+      else {
+        if (bar.lines > 2) issues.push(`the update bar wraps to ${bar.lines} lines (${Math.round(bar.height)}px tall): "${bar.text}"`)
+        if (bar.spill) issues.push(`the update bar's text spills out of it: "${bar.text}"`)
+        if (device.width >= 640 && !bar.text.includes('6 Dec 15:10')) issues.push(`the update bar does not say which build it would update to: "${bar.text}"`)
+      }
+    }
+    if (id === 'listing-bulk' && !(await page.locator('input[type=file][multiple]').count())) console.log(`note ${label}: the Bulk add sheet did not open`)
+    if (SHOTS) await page.screenshot({ path: `${OUT}/version-${kind}-${look}-${device.name.replace(/\s+/g, '-')}-${id}.png` })
+    if (issues.length) {
+      failures += issues.length
+      console.log(`FAIL ${label}`)
+      issues.forEach((i) => console.log(`       ${i}`))
+    } else {
+      console.log(`ok   ${label}`)
+    }
+    await context.close()
   }
 }
 

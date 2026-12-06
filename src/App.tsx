@@ -21,6 +21,7 @@ import Icon, { type IconName } from './ui/Icon'
 import ErrorBoundary from './ui/ErrorBoundary'
 import { apply, readChoice, resolve, store, systemPrefersDark, watchSystem, type ThemeChoice } from './lib/theme'
 import { useAppUpdate } from './lib/pwa'
+import VersionLabel from './ui/VersionLabel'
 import { BUILD, compactVersionLabel, isBuildInfo, type BuildInfo } from './lib/version'
 import { useTopRefresh } from './lib/top-refresh'
 import { CheckedAge } from './ui/CheckedAge'
@@ -507,6 +508,9 @@ export default function App() {
             <TopRefreshControl />
           </div>
         </div>
+        {/* Which build this is (Brien, 6 Dec): part of the header, so it is
+            wherever the header is, notch or no notch. */}
+        <VersionLabel placement="header" />
       </header>
 
       <UpdateBar />
@@ -641,20 +645,46 @@ function TopTab({ to, children }: { to: string; children: React.ReactNode }) {
  * nobody reads.
  */
 function UpdateBar() {
-  const { ready, apply } = useAppUpdate()
-  const next = useNextVersion(ready)
+  const { ready: swReady, apply } = useAppUpdate()
+  const forced = auditUpdateBar()
+  const ready = swReady || !!forced
+  const fetched = useNextVersion(ready && !forced)
+  const next = forced ?? fetched
   if (!ready) return null
 
+  // One run of text that wraps as text, not three boxes that each wrap on
+  // their own. The build it would update to is shown where there is room
+  // (sm and up); on a phone upright it would only push the bar to 3 lines.
+  // mt-2 leaves the gap the version tab hangs into off the header's bottom
+  // line (VersionLabel.tsx), so the tab is drawn over neither the bar nor
+  // its text.
   return (
     <button
       onClick={apply}
-      className="w-full min-h-11 bg-accent text-fg text-sm font-medium px-4 flex items-center justify-center gap-2 active:scale-[0.995] transition-transform"
+      data-testid="update-bar"
+      className="w-full min-h-11 mt-2 bg-accent text-fg text-sm leading-5 px-4 py-2.5 text-center active:scale-[0.995] transition-transform"
     >
-      <span>A new version is ready</span>
-      {next && <span className="opacity-80 font-normal tabular-nums">({compactVersionLabel(next)})</span>}
-      <span className="opacity-80 font-normal">— tap to update</span>
+      <span className="font-medium">A new version is ready</span>
+      {next && <span className="hidden sm:inline opacity-80 tabular-nums"> ({compactVersionLabel(next)})</span>}
+      <span className="opacity-80"> — tap to update</span>
     </button>
   )
+}
+
+/**
+ * The UI audit's way to show the bar (tools/ui-audit.mjs): a real one needs
+ * a service-worker update. localStorage `tikshop.audit.updateBar` holding a
+ * build ({time, commit}) shows the bar as if that build were waiting.
+ */
+function auditUpdateBar(): BuildInfo | null {
+  try {
+    const raw = localStorage.getItem('tikshop.audit.updateBar')
+    if (!raw) return null
+    const v: unknown = JSON.parse(raw)
+    return isBuildInfo(v) ? v : null
+  } catch {
+    return null
+  }
 }
 
 /**

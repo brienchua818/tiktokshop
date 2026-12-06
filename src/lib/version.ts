@@ -41,7 +41,8 @@ export function buildStamp(iso: string): string {
 
 /** "v6 Dec 14:05 · f705a2a": the full form, where there is room. */
 export function versionLabel(info: BuildInfo): string {
-  return `v${buildStamp(info.time)} · ${info.commit || 'dev'}`
+  const stamp = buildStamp(info.time)
+  return `${stamp === 'unknown time' ? 'unknown build' : `v${stamp}`} · ${info.commit || 'dev'}`
 }
 
 /** "6 Dec 14:05": the compact form, for a narrow phone's header. */

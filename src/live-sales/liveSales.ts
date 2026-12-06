@@ -122,6 +122,16 @@ export function money(n: number): string {
 }
 
 /**
+ * "$29,413": the amount to the nearest dollar, for a tile too narrow for
+ * cents at a readable size (Orders, 6 Dec). Never the only place the figure
+ * is shown: the exact one is the title and the accessible name.
+ */
+export function wholeMoney(n: number): string {
+  const v = Math.round(Number.isFinite(n) ? n : 0)
+  return `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-SG', { maximumFractionDigits: 0 })}`
+}
+
+/**
  * "$1.4k": short enough for a 320 px header or a tile a third of a phone
  * wide. Never the only place the figure is shown: the exact one goes in a
  * title and the accessible name beside it.

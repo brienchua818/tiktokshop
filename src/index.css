@@ -506,6 +506,23 @@ button {
   letter-spacing: 0;
 }
 
+/* Studio's stat tiles (Orders, 6 Dec): each figure shrinks to fit its third
+   of the row instead of being cut off. The tile is a size container; the
+   figure is min(design size, tile width / (characters x 0.62 em)). 0.62 is
+   FIT_EM in src/orders/StatTiles.tsx — change both together. */
+.fit-tile {
+  container-type: inline-size;
+}
+.fit-figure {
+  --fit-max: 26px;
+  font-size: min(var(--fit-max), calc(100cqw / (var(--fit-chars, 1) * 0.62)));
+}
+@media (min-width: 400px) {
+  .fit-figure {
+    --fit-max: 32px;
+  }
+}
+
 /* ---------------------------------------------------------------------------
    The word pad (Studio only, Brien approved 5 Dec).
 

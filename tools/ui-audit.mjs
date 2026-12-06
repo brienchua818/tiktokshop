@@ -94,6 +94,34 @@ const variant = (over = {}) => ({
 })
 
 /** The backend, as far as the app can tell. Keyed by `?action=`. */
+/**
+ * A window's totals as the backend sends them (summary.totals, Orders.gs
+ * addLine_), built in whole cents so gross minus every bucket is exactly net:
+ * realistic shares of gross for cancelled (part never paid), refunded, return
+ * pending, on hold and unknown. Used by the sweep's fixture and by the
+ * net-sales check's magnitudes.
+ */
+function totalsFor(net, netUnits) {
+  const n = Math.round(net * 100)
+  const gross = Math.round(n / 0.866)
+  const share = (f) => Math.round(gross * f)
+  const c = { cancelled: share(0.073), unpaid: share(0.009), refunded: share(0.036), at_risk: share(0.015), held: share(0.008) }
+  const unknown = gross - n - c.cancelled - c.refunded - c.at_risk - c.held
+  const u = (f) => Math.round(netUnits * f)
+  const units = { cancelled: u(0.085), unpaid: u(0.011), refunded: u(0.04), at_risk: u(0.017), held: u(0.008), unknown: u(0.004) }
+  const ordered = netUnits + units.cancelled + units.refunded + units.at_risk + units.held + units.unknown
+  return {
+    ordered_units: ordered, ordered_value: gross / 100,
+    sold_units: netUnits, sold_value: n / 100,
+    cancelled_units: units.cancelled, cancelled_value: c.cancelled / 100,
+    unpaid_units: units.unpaid, unpaid_value: c.unpaid / 100,
+    refunded_units: units.refunded, refunded_value: c.refunded / 100,
+    at_risk_units: units.at_risk, at_risk_value: c.at_risk / 100,
+    held_units: units.held, held_value: c.held / 100,
+    unknown_units: units.unknown, unknown_value: unknown / 100,
+  }
+}
+
 const REPLIES = {
   ping: { ok: true, time: '2026-09-07T04:00:00Z' },
   whoami: {
@@ -133,8 +161,10 @@ const REPLIES = {
   },
   orderSummary: {
     from: '2026-09-04 00:00', to: '2026-09-07 23:59', total_orders: 50, total_units: 59, total_revenue: 2394.05,
+    // Gross to net (6 Dec), so the sweep draws and clicks the breakdown too.
+    totals: totalsFor(2394.05, 59),
     listings: [
-      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, latest_order_sgt: '2026-09-04 14:48' },
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48' },
       { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-09-04 15:22' },
     ],
   },
@@ -1520,6 +1550,165 @@ if (!ROTATION_ONLY) {
     console.log(`FAIL fields: Classic shows ${fieldsBy.classic.rows} variation rows, Studio ${fieldsBy.studio.rows}`)
   } else {
     console.log(`ok   fields: all ${REQUIRED.length} fields and actions in both styles, ${fieldsBy.studio.rows} variation rows in each`)
+  }
+}
+
+/**
+ * Net sales on the Orders tiles, and gross to net under them (Brien, 6 Dec).
+ *
+ * His iPhone 15 showed Sales as "$29.…": the compact figure did not fit a
+ * third of the row, and the sweep did not catch it because its fixture was
+ * $2,394 and a truncated figure is not a spilled one. So this loads Studio
+ * Orders at every magnitude from $0 to $9,999,999.99 on the widths people use
+ * and checks, on the real layout: the Net sales figure is whole (nothing
+ * clipped or ellipsed, the box's scrollWidth within its clientWidth), it is
+ * the real amount (whole dollars or exact, never "k"), the three tiles are
+ * one height and stay that height whatever the amount, a tap shows the cents
+ * where they were left off and they fit too, and the breakdown renders with
+ * a Net line equal to the tile, no label cut off.
+ */
+const NET_DEVICES = [
+  { name: 'Phone 320', width: 320, height: 568 },
+  { name: 'iPhone SE', width: 375, height: 667 },
+  { name: 'iPhone 15', width: 393, height: 852 },
+  { name: 'Pixel 7', width: 412, height: 915 },
+  { name: 'iPad mini', width: 744, height: 1133 },
+  { name: 'iPad Pro 11', width: 834, height: 1194 },
+  { name: 'iPad Pro 11 land', width: 1194, height: 834 },
+]
+const NET_AMOUNTS = [[0, 0], [9.79, 1], [2394.05, 59], [29412.55, 356], [999999.99, 8120], [9999999.99, 81200]]
+const moneyOf = (n) => `$${n.toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const wholeOf = (n) => `$${Math.round(n).toLocaleString('en-SG', { maximumFractionDigits: 0 })}`
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
+  for (const device of NET_DEVICES) {
+    const label = `net studio/${device.name}`
+    const issues = []
+    const seen = []
+    let tileH = null
+    const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+    let reply = REPLIES.orderSummary
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = action === 'orderSummary' ? reply : REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok]) => {
+      localStorage.setItem('tikshop.session', tok)
+      localStorage.setItem('tikshop.shop', 'HZ')
+      localStorage.setItem('tikshop.theme', 'dark')
+      localStorage.setItem('tikshop.skin', 'studio')
+    }, [session])
+    const page = await context.newPage()
+    for (const [net, units] of NET_AMOUNTS) {
+      const at = moneyOf(net)
+      reply = {
+        ...REPLIES.orderSummary, total_revenue: net, total_units: units, total_orders: Math.max(0, Math.round(units * 0.9)),
+        totals: totalsFor(net, units),
+      }
+      try {
+        await page.goto('http://localhost:4178/orders', { waitUntil: 'networkidle' })
+        await page.waitForTimeout(400)
+        const read = () => page.evaluate(() => {
+          const grid = document.querySelector('.grid-cols-3')
+          if (!grid) return null
+          const tiles = [...grid.children].map((t) => {
+            const box = t.querySelector('.fit-box')
+            const fig = t.querySelector('.fit-figure')
+            const shown = fig?.querySelector('[aria-hidden="true"]')?.textContent ?? fig?.textContent ?? ''
+            const tr = t.getBoundingClientRect()
+            const fr = fig?.getBoundingClientRect()
+            const cs = getComputedStyle(t)
+            return {
+              tag: t.tagName, sales: t.hasAttribute('data-sales-tile'), title: t.getAttribute('title'), shown, innerW: t.firstElementChild?.clientWidth ?? 0,
+              h: Math.round(tr.height * 10) / 10, boxH: box ? Math.round(box.getBoundingClientRect().height * 10) / 10 : 0,
+              boxScroll: box?.scrollWidth ?? 0, boxClient: box?.clientWidth ?? 0,
+              figRight: fr ? fr.right : 0, contentRight: tr.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth),
+              font: fig ? parseFloat(getComputedStyle(fig).fontSize) : 0,
+            }
+          })
+          const card = document.querySelector('section[aria-label="Gross to net sales"]')
+          const rows = card ? [...card.querySelectorAll('[data-row]')].map((r) => ({
+            key: r.getAttribute('data-row'),
+            cells: [...r.querySelectorAll('dt, dd')].map((c) => ({ text: c.textContent, cut: c.scrollWidth > c.clientWidth + 1, lines: Math.round(c.getBoundingClientRect().height / parseFloat(getComputedStyle(c).lineHeight || '18')) })),
+          })) : null
+          const cardBox = card?.getBoundingClientRect()
+          return { tiles, rows, cardRight: cardBox?.right ?? 0, vw: document.documentElement.clientWidth, docScroll: document.documentElement.scrollWidth }
+        })
+        const got = await read()
+        if (!got) { issues.push(`${at}: no tiles`); continue }
+        const sales = got.tiles.find((t) => t.sales)
+        if (!sales) { issues.push(`${at}: no Net sales tile`); continue }
+        const check = (s, when) => {
+          for (const t of got.tiles) if (t === s || !s) {
+            // Nothing clipped: the figure inside its box and the tile's content.
+            if (t.boxScroll > t.boxClient) issues.push(`${at}${when}: "${t.shown}" needs ${t.boxScroll}px, has ${t.boxClient}px (font ${t.font}px)`)
+            if (t.figRight > t.contentRight + 0.5) issues.push(`${at}${when}: "${t.shown}" ends at ${t.figRight.toFixed(1)}px, past the tile's content edge ${t.contentRight.toFixed(1)}px`)
+            if (/…|k$|M$/.test(t.shown)) issues.push(`${at}${when}: "${t.shown}" is not the real amount`)
+            // Readable at arm's length up to a big night ($99,999.99): 12 px at
+            // least as it opens, 10 px for the cents asked for with a tap (a
+            // 320 px phone gives "$29,412.55" 10.9 px). Beyond that the whole
+            // amount still shows, smaller (8 px at 320 px for $9,999,999.99).
+            const floor = net >= 100000 ? 8 : when ? 10 : 12
+            if (t.font < floor) issues.push(`${at}${when}: "${t.shown}" shrank to ${t.font}px (floor ${floor}px)`)
+          }
+        }
+        check(null, '')
+        if (sales.title !== moneyOf(net)) issues.push(`${at}: the tile's title is "${sales.title}", not ${moneyOf(net)}`)
+        if (sales.shown !== moneyOf(net) && sales.shown !== wholeOf(net)) issues.push(`${at}: the tile shows "${sales.shown}", neither ${moneyOf(net)} nor ${wholeOf(net)}`)
+        const hs = new Set(got.tiles.map((t) => t.h))
+        if (hs.size !== 1) issues.push(`${at}: the three tiles are not one height: ${got.tiles.map((t) => t.h).join(', ')}px`)
+        const bs = new Set(got.tiles.map((t) => t.boxH))
+        if (bs.size !== 1) issues.push(`${at}: the figures' boxes are not one height: ${got.tiles.map((t) => t.boxH).join(', ')}px`)
+        if (tileH === null) tileH = sales.h
+        else if (Math.abs(sales.h - tileH) > 0.5) issues.push(`${at}: the tiles are ${sales.h}px tall, ${tileH}px at $0: the row jumps as the amount grows`)
+        if (got.docScroll > got.vw) issues.push(`${at}: the page scrolls sideways (${got.docScroll}px in ${got.vw}px)`)
+        // Gross to net: there whenever anything was ordered, ending at the tile's figure.
+        if (net > 0) {
+          if (!got.rows) issues.push(`${at}: no gross-to-net breakdown`)
+          else {
+            const netRow = got.rows.find((r) => r.key === 'net')
+            if (!netRow || netRow.cells[2]?.text !== moneyOf(net)) issues.push(`${at}: the breakdown's Net is "${netRow?.cells[2]?.text}", not ${moneyOf(net)}`)
+            if (!got.rows.some((r) => r.key === 'gross')) issues.push(`${at}: the breakdown has no Gross line`)
+            for (const r of got.rows) for (const c of r.cells) if (c.cut) issues.push(`${at}: breakdown ${r.key} "${c.text}" is cut off`)
+            if (got.cardRight > got.vw) issues.push(`${at}: the breakdown runs past the screen edge`)
+          }
+        }
+        // Whole dollars: the tile is a button, and a tap shows cents that fit too.
+        if (sales.tag === 'BUTTON') {
+          await page.locator('[data-sales-tile]').click()
+          await page.waitForTimeout(150)
+          const after = await read()
+          const s2 = after.tiles.find((t) => t.sales)
+          if (s2.shown !== moneyOf(net)) issues.push(`${at}: a tap on Net sales shows "${s2.shown}", not ${moneyOf(net)}`)
+          got.tiles = after.tiles
+          check(s2, ' after the tap')
+          if (Math.abs(s2.h - tileH) > 0.5) issues.push(`${at}: the tap changed the tile's height (${tileH}px to ${s2.h}px)`)
+          seen.push(`${wholeOf(net)}→${s2.shown}@${s2.font.toFixed(1)}px/${sales.innerW}w`)
+        } else {
+          seen.push(`${sales.shown}@${sales.font.toFixed(1)}px`)
+        }
+        if (SHOTS && net === 29412.55) {
+          const shot = `${OUT}/net-${device.name.replace(/\s+/g, '-')}`
+          // The tap above left the cents showing: that picture, then the one as it opens.
+          if (sales.tag === 'BUTTON') {
+            await page.screenshot({ path: `${shot}-cents.png` })
+            await page.locator('[data-sales-tile]').click()
+            await page.waitForTimeout(150)
+          }
+          await page.screenshot({ path: `${shot}.png` })
+        }
+      } catch (e) {
+        issues.push(`${at}: could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+    }
+    if (issues.length) {
+      failures += issues.length
+      console.log(`FAIL ${label}`)
+      issues.slice(0, 16).forEach((i) => console.log(`       ${i}`))
+    } else {
+      console.log(`ok   ${label}: whole, one height, breakdown nets to the tile  (${seen.join(', ')})`)
+    }
+    await context.close()
   }
 }
 

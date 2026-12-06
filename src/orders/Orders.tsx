@@ -15,7 +15,9 @@ import BarSpacer from '../ui/BarSpacer'
 import { useDismiss } from '../ui/useDismiss'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { useSkin } from '../lib/skin'
-import { compactMoney, money } from '../live-sales/liveSales'
+import { money } from '../live-sales/liveSales'
+import { salesBreakdown, type Breakdown } from './breakdown'
+import { SalesTile, StatTile } from './StatTiles'
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -484,21 +486,7 @@ export default function Orders({ shop }: { shop: Shop }) {
       win.from_date === win.to_date
         ? `${win.from_time}–${end}`
         : `${shortDate(win.from_date)} ${win.from_time} – ${shortDate(win.to_date)} ${end}`
-    const tile = (label: string, shown: string, exact?: string) => (
-      <div className="bg-raised border border-line2 rounded-[20px] p-3 min-[400px]:p-3.5 min-w-0" title={exact}>
-        <p className="text-xs text-muted truncate">{label}</p>
-        <p className="studio-pixel mt-1.5 text-[26px] min-[400px]:text-[32px] font-bold tracking-tight tabular-nums leading-none text-fg truncate">
-          {exact ? (
-            <>
-              <span aria-hidden="true">{shown}</span>
-              <span className="sr-only">{exact}</span>
-            </>
-          ) : (
-            shown
-          )}
-        </p>
-      </div>
-    )
+    const breakdown = salesBreakdown(summary)
 
     return (
       <div className="space-y-3">
@@ -536,10 +524,12 @@ export default function Orders({ shop }: { shop: Shop }) {
         {summary && (
           <>
             <div className="grid grid-cols-3 gap-2">
-              {tile('Orders', String(summary.total_orders))}
-              {tile('Units', String(summary.total_units))}
-              {tile('Sales', compactMoney(summary.total_revenue), money(summary.total_revenue))}
+              <StatTile label="Orders" value={String(summary.total_orders)} />
+              <StatTile label="Units" value={String(summary.total_units)} />
+              {/* Net: kept sales, after cancellations and refunds (total_revenue = sold_value). */}
+              <SalesTile label="Net sales" amount={summary.total_revenue} />
             </div>
+            {breakdown && <SalesBreakdownCard breakdown={breakdown} />}
             <p className="text-xs text-muted px-1">
               {error || readError ? (
                 // As in Classic: the figures above are from an earlier read.
@@ -608,6 +598,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                 const name = l.product_name || l.listing_id
                 const extra = [
                   `${l.order_count} order${l.order_count === 1 ? '' : 's'}`,
+                  grossHint(l),
                   l.unsold_units > 0 ? unsoldText(l.unsold_units, l) : '',
                   bucketText(tallyOf(l)) || '',
                   l.latest_order_sgt ? `last ${l.latest_order_sgt}` : '',
@@ -1168,6 +1159,52 @@ function Tick({ on }: { on: boolean }) {
       {on && <Icon name="check" size={14} />}
     </span>
   )
+}
+
+/**
+ * Studio's gross-to-net card under the tiles (6 Dec): Gross, what came off it
+ * and why, and Net — the same figure as the Net sales tile. Built by
+ * `salesBreakdown`; this only draws it. One row per line, label left and
+ * amount right, so it reads down like a receipt on a 320 px phone.
+ */
+function SalesBreakdownCard({ breakdown }: { breakdown: Breakdown }) {
+  return (
+    <section aria-label="Gross to net sales" className="bg-raised border border-line2 rounded-[20px] px-3.5 py-3">
+      <dl className="md:max-w-md grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1.5 items-baseline text-[13px]">
+        {breakdown.rows.map((r) => {
+          const total = r.key === 'gross' || r.key === 'net'
+          const tone = total ? 'font-semibold text-fg' : 'text-fg2'
+          return (
+            <div key={r.key} data-row={r.key} className="contents">
+              {r.key === 'net' && <span aria-hidden="true" className="col-span-3 border-t border-line2" />}
+              {/* Wraps rather than truncates: at 320 px with a seven-figure amount
+                  "Return pending 1.5%" takes two lines, and that is the honest fit. */}
+              <dt className={`min-w-0 break-words ${tone}`}>
+                {r.label}
+                {r.pct && <span className="ml-1.5 text-xs font-normal text-muted tabular-nums">{r.pct}</span>}
+              </dt>
+              <dd className="text-xs text-muted tabular-nums text-right whitespace-nowrap">
+                {r.units.toLocaleString('en-SG')} {r.units === 1 ? 'unit' : 'units'}
+              </dd>
+              <dd className={`tabular-nums text-right whitespace-nowrap ${tone}`}>{r.amount}</dd>
+            </div>
+          )
+        })}
+      </dl>
+      <p className="mt-2 text-[11px] leading-snug text-faint">{breakdown.note}</p>
+    </section>
+  )
+}
+
+/**
+ * "gross $2,010.00" on a listing card when some of what was ordered did not
+ * stay sold; '' otherwise, and from a backend that sends no ordered_value.
+ * The units that went where are already on the same line (cancelled,
+ * refunded…), so this is only the money they took with them.
+ */
+export function grossHint(l: ListingTotals): string {
+  if (typeof l.ordered_value !== 'number' || !Number.isFinite(l.ordered_value)) return ''
+  return Math.round(l.ordered_value * 100) > Math.round(l.revenue * 100) ? `gross ${money(l.ordered_value)}` : ''
 }
 
 /** Studio's big title for a preset: "Tonight" for a stream still going. */

@@ -106,7 +106,10 @@ describe('Orders in Studio', () => {
     // Net sales: the real amount, never "$2.4k". Too narrow to measure here
     // (no layout), so whole dollars, the exact figure in the title and for a
     // screen reader.
-    expect(tiles.textContent).toContain('Net sales$2,395')
+    // Whole dollars are cut, never rounded up past the exact figure; the faint
+    // "¢" says a tap shows the rest.
+    expect(tiles.textContent).toContain('Net sales¢$2,394')
+    expect(tiles.querySelector('[data-cents-cue]')!.getAttribute('aria-hidden')).toBe('true')
     expect(tiles.textContent).not.toContain('k')
     expect(tiles.querySelector('[title="$2,394.55"]')).not.toBeNull()
     expect(tiles.textContent).toContain('$2,394.55')
@@ -137,14 +140,19 @@ describe('Orders in Studio', () => {
     expect(sales.tagName).toBe('BUTTON')
     expect(sales.getAttribute('aria-pressed')).toBe('false')
     const shown = () => sales.querySelector('.fit-figure [aria-hidden="true"]')!.textContent
-    expect(shown()).toBe('$2,395')
+    expect(shown()).toBe('$2,394')
     await act(async () => sales.click())
     expect(sales.getAttribute('aria-pressed')).toBe('true')
     expect(shown()).toBe('$2,394.55')
+    // The cents in Geist Mono, whose full stop does not read as a comma.
+    expect(sales.querySelector('.fit-cents')!.textContent).toBe('.55')
+    // The cue is gone once the cents show.
+    expect(sales.querySelector('[data-cents-cue]')).toBeNull()
     const fig = sales.querySelector('.fit-figure') as HTMLElement
     expect(fig.style.getPropertyValue('--fit-chars')).toBe('9')
     await act(async () => sales.click())
-    expect(shown()).toBe('$2,395')
+    expect(shown()).toBe('$2,394')
+    expect(sales.querySelector('[data-cents-cue]')).not.toBeNull()
   })
 
   it('gross to net under the tiles, ending at the Net sales figure', async () => {
@@ -155,14 +163,18 @@ describe('Orders in Studio', () => {
       [...card.querySelectorAll(`[data-row="${k}"] dt, [data-row="${k}"] dd`)].map((n) => n.textContent).join(' | ')
     expect(row('gross')).toBe('Gross sales | 69 units | $2,800.00')
     expect(row('cancelled')).toBe('Cancelled7.5% | 5 units | \u2212$210.00')
-    expect(row('unpaid')).toBe('Not paid yet1.4% | 1 unit | \u2212$40.00')
+    expect(row('unpaid')).toBe('Awaiting payment1.4% | 1 unit | \u2212$40.00')
     expect(row('refunded')).toBe('Refunded3.6% | 2 units | \u2212$100.00')
-    expect(row('at_risk')).toBe('Return pending2% | 2 units | \u2212$55.45')
+    expect(row('at_risk')).toBe('Returning2% | 2 units | \u2212$55.45')
     expect(row('net')).toBe('Net sales85.5% | 59 units | $2,394.55')
     // Lines with nothing in them stay out.
     expect(card.querySelector('[data-row="held"]')).toBeNull()
     expect(card.querySelector('[data-row="residual"]')).toBeNull()
-    expect(card.textContent).toContain('Not paid yet and return pending are not in net until settled.')
+    expect(card.textContent).toContain('Awaiting payment and returning are not in net until settled.')
+    // One name per bucket on the screen: the listing cards' words.
+    expect(el.textContent).not.toMatch(/Not paid yet|Return pending|Status unknown/)
+    // A percentage never breaks across lines.
+    for (const p of card.querySelectorAll('dt > span')) expect(p.className).toContain('whitespace-nowrap')
     // The tile says the same net.
     expect(el.querySelector('[data-sales-tile]')!.getAttribute('title')).toBe('$2,394.55')
   })
@@ -171,7 +183,7 @@ describe('Orders in Studio', () => {
     ctl.totals = null
     const el = await render()
     expect(el.querySelector('section[aria-label="Gross to net sales"]')).toBeNull()
-    expect(el.querySelector('.grid-cols-3')!.textContent).toContain('Net sales$2,395')
+    expect(el.querySelector('.grid-cols-3')!.textContent).toContain('Net sales¢$2,394')
   })
 
   it('a listing card names its gross only when some of it did not stay sold', async () => {

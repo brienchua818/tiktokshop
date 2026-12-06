@@ -522,6 +522,12 @@ button {
     --fit-max: 32px;
   }
 }
+/* The cents of a fitted figure: Doto's full stop reads as its comma at phone
+   sizes ("$29,412,55"), Geist Mono's does not, and it is no wider. */
+:root[data-skin='studio'] .fit-cents {
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-weight: 600;
+}
 
 /* ---------------------------------------------------------------------------
    The word pad (Studio only, Brien approved 5 Dec).

@@ -33,41 +33,65 @@ export function centsFit(width: number, exact: string): boolean {
   return width > 0 && fittedPx(width, exact.length) >= MIN_CENTS_PX
 }
 
-/** The inline style that tells `.fit-figure` how many characters it holds. */
-export function fitStyle(text: string): CSSProperties {
-  return { '--fit-chars': Math.max(1, text.length) } as CSSProperties
+/**
+ * The inline style that tells `.fit-figure` how many characters to size for:
+ * the text's own length, or more when a neighbour's figure is longer (Orders
+ * and Units size together, so the two counts stay one size).
+ */
+export function fitStyle(text: string, chars = 0): CSSProperties {
+  return { '--fit-chars': Math.max(1, text.length, chars) } as CSSProperties
 }
 
 const TILE = 'fit-tile bg-raised border border-line2 rounded-[20px] p-3 min-[400px]:p-3.5 min-w-0'
 
-function Figure({ text, sr }: { text: string; sr?: string }) {
+/**
+ * The figure's text, with the cents (".55") in Geist Mono: at the sizes a
+ * phone tile gives them, Doto's dotted full stop reads as its comma, and
+ * "$29,412.55" looked like "$29,412,55". Geist Mono is no wider per character
+ * than Doto, so the fit still holds.
+ */
+function figureText(text: string): ReactNode {
+  const m = /^(.*)(\.\d{2})$/.exec(text)
+  if (!m) return text
+  return (
+    <>
+      {m[1]}
+      <span className="fit-cents">{m[2]}</span>
+    </>
+  )
+}
+
+function Figure({ text, sr, chars }: { text: string; sr?: string; chars?: number }) {
   return (
     // The box is the design size whatever the digits come to, so a figure that
     // shrinks does not make its tile shorter than the other two.
     <span className="fit-box mt-1.5 flex items-end h-[26px] min-[400px]:h-[32px] overflow-hidden">
       <span
         className="fit-figure studio-pixel font-bold tabular-nums leading-none text-fg whitespace-nowrap"
-        style={fitStyle(text)}
+        style={fitStyle(text, chars)}
       >
         {sr ? (
           <>
-            <span aria-hidden="true">{text}</span>
+            <span aria-hidden="true">{figureText(text)}</span>
             <span className="sr-only">{sr}</span>
           </>
         ) : (
-          text
+          figureText(text)
         )}
       </span>
     </span>
   )
 }
 
-/** A plain tile: a label and a figure that fits. */
-export function StatTile({ label, value }: { label: string; value: string }) {
+/**
+ * A plain tile: a label and a figure that fits. `chars` sizes it as if it held
+ * that many characters, so neighbouring counts shrink together.
+ */
+export function StatTile({ label, value, chars }: { label: string; value: string; chars?: number }) {
   return (
     <div className={TILE}>
       <p className="text-xs text-muted truncate">{label}</p>
-      <Figure text={value} />
+      <Figure text={value} chars={chars} />
     </div>
   )
 }
@@ -99,7 +123,8 @@ function useWidth(): [(el: HTMLElement | null) => void, number] {
 
 /**
  * Net sales: the exact amount when cents fit at a readable size, otherwise
- * whole dollars ("$29,413") and a tap shows the cents (Brien: "or at least
+ * whole dollars ("$29,412", cents dropped, never rounded up) with a faint "¢"
+ * by the label to say there is more, and a tap shows the cents (Brien: "or at least
  * when I click it, show me the full amount"). The exact figure is always the
  * title and the accessible name, so nothing depends on the tap.
  *
@@ -113,9 +138,17 @@ export function SalesTile({ label, amount }: { label: string; amount: number }) 
   const [showCents, setShowCents] = useState(false)
   const roomy = centsFit(width, exact)
 
-  const inner = (body: ReactNode) => (
+  const inner = (body: ReactNode, cue = false) => (
     <div ref={ref} className="min-w-0">
-      <p className="text-xs text-muted truncate">{label}</p>
+      <p className="flex items-baseline gap-1 text-xs text-muted">
+        <span className="truncate">{label}</span>
+        {/* Says the tile has more to show; gone once the cents are showing. */}
+        {cue && (
+          <span aria-hidden="true" data-cents-cue className="shrink-0 text-faint">
+            ¢
+          </span>
+        )}
+      </p>
       {body}
     </div>
   )
@@ -136,7 +169,7 @@ export function SalesTile({ label, amount }: { label: string; amount: number }) 
       data-sales-tile={showCents ? 'exact' : 'whole'}
       className={`${TILE} block w-full text-left`}
     >
-      {inner(<Figure text={showCents ? exact : whole} sr={exact} />)}
+      {inner(<Figure text={showCents ? exact : whole} sr={exact} />, !showCents)}
     </button>
   )
 }

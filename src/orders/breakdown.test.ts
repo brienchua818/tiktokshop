@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import type { Tally } from '../lib/api'
 import { pctOf, salesBreakdown, type BreakdownRow } from './breakdown'
 import { centsFit, fittedPx, fitStyle, FIT_EM, MIN_CENTS_PX } from './StatTiles'
-import { wholeMoney } from '../live-sales/liveSales'
+import { money, wholeMoney } from '../live-sales/liveSales'
+import { countText } from './Orders'
 
 const zero: Tally = {
   ordered_units: 0, ordered_value: 0, sold_units: 0, sold_value: 0,
@@ -55,12 +56,12 @@ describe('salesBreakdown', () => {
     const b = salesBreakdown(summary(t))!
     const row = (k: string) => b.rows.find((r) => r.key === k)!
     expect(row('cancelled')).toMatchObject({ label: 'Cancelled', units: 27, amount: '−$2,152.40', pct: '6.3%' })
-    expect(row('unpaid')).toMatchObject({ label: 'Not paid yet', units: 4, amount: '−$318.90' })
+    expect(row('unpaid')).toMatchObject({ label: 'Awaiting payment', units: 4, amount: '−$318.90' })
     expect(row('refunded')).toMatchObject({ label: 'Refunded', units: 14, pct: '3.6%' })
-    expect(row('at_risk').label).toBe('Return pending')
+    expect(row('at_risk').label).toBe('Returning')
     expect(row('held').label).toBe('On hold')
-    expect(row('unknown').label).toBe('Status unknown')
-    expect(b.note).toContain('Not paid yet, return pending and on hold are not in net until settled.')
+    expect(row('unknown').label).toBe('Unconfirmed')
+    expect(b.note).toContain('Awaiting payment, returning and on hold are not in net until settled.')
   })
 
   it('an older backend without the unpaid split says "Cancelled or unpaid"', () => {
@@ -80,7 +81,10 @@ describe('salesBreakdown', () => {
       ['refunded', '$0.00', '0%'],
       ['net', '$30.00', '100%'],
     ])
-    expect(b.note).toBe('% of gross. Gross is every order placed in this window; net is what was kept.')
+    expect(b.note).toBe(
+      '% of gross. Gross is every order line in this window (plus any without a date); net is what was kept. ' +
+        'Refunds count whenever they happen, each refunded line at its full sale price, so a partial refund counts in full.',
+    )
   })
 
   it('hidden for an older backend with no totals, and for an empty window', () => {
@@ -111,17 +115,35 @@ describe('salesBreakdown', () => {
 })
 
 describe('fitting the tile figures', () => {
-  it('wholeMoney is the nearest dollar, grouped', () => {
-    expect(wholeMoney(29412.55)).toBe('$29,413')
+  it('wholeMoney drops the cents, never rounds up past the exact amount', () => {
+    expect(wholeMoney(29412.55)).toBe('$29,412')
     expect(wholeMoney(29412.45)).toBe('$29,412')
     expect(wholeMoney(0)).toBe('$0')
-    expect(wholeMoney(9_999_999.99)).toBe('$10,000,000')
+    expect(wholeMoney(0.5)).toBe('$0')
+    expect(wholeMoney(999.99)).toBe('$999')
+    expect(wholeMoney(999_999.5)).toBe('$999,999')
+    expect(wholeMoney(9_999_999.99)).toBe('$9,999,999')
+    // Float noise just under a whole dollar is that dollar, as money() shows it.
+    expect(wholeMoney(29412.9999999)).toBe('$29,413')
+    expect(money(29412.9999999)).toBe('$29,413.00')
+    // The tile's digits are always a prefix of the exact figure.
+    for (const n of [0, 0.01, 9.79, 2394.05, 29412.55, 999999.99, 9999999.99, 1234567.89])
+      expect(money(n).startsWith(wholeMoney(n))).toBe(true)
     expect(wholeMoney(NaN)).toBe('$0')
   })
 
   it('font size is width over characters times FIT_EM', () => {
     expect(fittedPx(FIT_EM * 10 * 20, 10)).toBeCloseTo(20)
     expect(fitStyle('$29,413')).toEqual({ '--fit-chars': 7 })
+    // A neighbour's longer count sizes this one too, so Orders and Units match.
+    expect(fitStyle('9,180', 6)).toEqual({ '--fit-chars': 6 })
+    expect(fitStyle('10,200', 5)).toEqual({ '--fit-chars': 6 })
+  })
+
+  it('tile counts are grouped as the breakdown groups them', () => {
+    expect(countText(10200)).toBe('10,200')
+    expect(countText(59)).toBe('59')
+    expect(countText(NaN)).toBe('0')
   })
 
   it('cents only when they fit at a readable size', () => {

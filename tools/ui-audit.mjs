@@ -1578,7 +1578,7 @@ const NET_DEVICES = [
 ]
 const NET_AMOUNTS = [[0, 0], [9.79, 1], [2394.05, 59], [29412.55, 356], [999999.99, 8120], [9999999.99, 81200]]
 const moneyOf = (n) => `$${n.toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const wholeOf = (n) => `$${Math.round(n).toLocaleString('en-SG', { maximumFractionDigits: 0 })}`
+const wholeOf = (n) => `$${Math.trunc(n).toLocaleString('en-SG', { maximumFractionDigits: 0 })}`
 if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
   for (const device of NET_DEVICES) {
     const label = `net studio/${device.name}`
@@ -1630,6 +1630,8 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
           const rows = card ? [...card.querySelectorAll('[data-row]')].map((r) => ({
             key: r.getAttribute('data-row'),
             cells: [...r.querySelectorAll('dt, dd')].map((c) => ({ text: c.textContent, cut: c.scrollWidth > c.clientWidth + 1, lines: Math.round(c.getBoundingClientRect().height / parseFloat(getComputedStyle(c).lineHeight || '18')) })),
+            // A percentage is one piece: one line box, never "6.4" / "%".
+            pctLines: [...r.querySelectorAll('dt > span')].map((p) => p.getClientRects().length),
           })) : null
           const cardBox = card?.getBoundingClientRect()
           return { tiles, rows, cardRight: cardBox?.right ?? 0, vw: document.documentElement.clientWidth, docScroll: document.documentElement.scrollWidth }
@@ -1655,6 +1657,8 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
         check(null, '')
         if (sales.title !== moneyOf(net)) issues.push(`${at}: the tile's title is "${sales.title}", not ${moneyOf(net)}`)
         if (sales.shown !== moneyOf(net) && sales.shown !== wholeOf(net)) issues.push(`${at}: the tile shows "${sales.shown}", neither ${moneyOf(net)} nor ${wholeOf(net)}`)
+        // Whole dollars are the exact figure with its cents cut, never rounded up past it.
+        if (!moneyOf(net).startsWith(sales.shown)) issues.push(`${at}: the tile's "${sales.shown}" is not the start of the exact ${moneyOf(net)}`)
         const hs = new Set(got.tiles.map((t) => t.h))
         if (hs.size !== 1) issues.push(`${at}: the three tiles are not one height: ${got.tiles.map((t) => t.h).join(', ')}px`)
         const bs = new Set(got.tiles.map((t) => t.boxH))
@@ -1670,6 +1674,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
             if (!netRow || netRow.cells[2]?.text !== moneyOf(net)) issues.push(`${at}: the breakdown's Net is "${netRow?.cells[2]?.text}", not ${moneyOf(net)}`)
             if (!got.rows.some((r) => r.key === 'gross')) issues.push(`${at}: the breakdown has no Gross line`)
             for (const r of got.rows) for (const c of r.cells) if (c.cut) issues.push(`${at}: breakdown ${r.key} "${c.text}" is cut off`)
+            for (const r of got.rows) if (r.pctLines.some((n) => n > 1)) issues.push(`${at}: breakdown ${r.key}'s percentage breaks across lines`)
             if (got.cardRight > got.vw) issues.push(`${at}: the breakdown runs past the screen edge`)
           }
         }

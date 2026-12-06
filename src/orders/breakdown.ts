@@ -10,26 +10,36 @@ import { tallyOf } from './tally'
  * every bucket (`summary.totals`, filled by `addLine_` in Orders.gs), so this
  * is arithmetic on figures it sent, never a second opinion on them.
  *
- * What each line means, from the backend rather than from the label:
+ * What each line means, from the backend rather than from the label. The
+ * labels are the words the listing cards on the same screen already use for
+ * the same buckets (unsoldText / otherBuckets in tally.ts), so one thing has
+ * one name:
  *
  *   Gross sales     ordered_*: every line a buyer put in an order in the window,
- *                   whatever became of it.
+ *                   whatever became of it — plus lines with no created date,
+ *                   which orderSummary_ keeps in every window.
  *   Cancelled       cancelled_* minus unpaid_*: CANCELLED/CANCEL lines. TikTok
  *                   returns the units to stock.
- *   Not paid yet    unpaid_*: UNPAID lines. Inside cancelled_* on the backend
+ *   Awaiting pay.   unpaid_*: UNPAID lines. Inside cancelled_* on the backend
  *                   (a breakdown, not a bucket), so taken out of it here and
  *                   shown apart: nobody cancelled them. An older backend does
  *                   not split it, and then the one line says "Cancelled or
  *                   unpaid" because that is what the figure is.
- *   Refunded        refunded_*: the line's return is COMPLETE or approved
- *                   (RETURN_STATUS_MEANING 'refunded') — the buyer has the
- *                   money back or certainly will. Overrides any order status,
- *                   because a refunded line still reads DELIVERED.
- *   Return pending  at_risk_*: a paid line with a return/refund request open
- *                   and undecided. Not in net until it is decided.
+ *   Refunded        refunded_*: the line's return/refund is COMPLETE or approved
+ *                   (RETURN_STATUS_MEANING 'refunded'), refund-only included.
+ *                   Counted at the line's full sale price × qty (addLine_),
+ *                   not TikTok's refund_total, so a partial refund counts in
+ *                   full: this is the export's pay basis, not TikTok's
+ *                   settlement. Matched against the whole Returns tab, so a
+ *                   past window's net still falls as later refunds arrive.
+ *                   Overrides any order status, because a refunded line still
+ *                   reads DELIVERED.
+ *   Returning       at_risk_*: a paid line with a return, refund-only or
+ *                   replacement request open and undecided. Not in net until
+ *                   it is decided.
  *   On hold         held_*: paid, inside the window where the buyer alone can
  *                   still cancel. Not in net yet.
- *   Status unknown  unknown_*: a line status the backend does not recognise.
+ *   Unconfirmed     unknown_*: a line status the backend does not recognise.
  *                   Never counted as sold.
  *   Net sales       sold_*: kept. The Sales tile, total_revenue, and what the
  *                   export pays a factory on.
@@ -99,11 +109,11 @@ export function salesBreakdown(
   const specs: Spec[] = [
     // Cancelled and Refunded always show, even at $0: a 0% rate is an answer.
     ['cancelled', split ? 'Cancelled' : 'Cancelled or unpaid', t.cancelled_units - unpaidU, cancelledAll - unpaidC, true],
-    ['unpaid', 'Not paid yet', unpaidU, unpaidC, false],
+    ['unpaid', 'Awaiting payment', unpaidU, unpaidC, false],
     ['refunded', 'Refunded', t.refunded_units, cents(t.refunded_value), true],
-    ['at_risk', 'Return pending', t.at_risk_units, cents(t.at_risk_value), false],
+    ['at_risk', 'Returning', t.at_risk_units, cents(t.at_risk_value), false],
     ['held', 'On hold', t.held_units, cents(t.held_value), false],
-    ['unknown', 'Status unknown', t.unknown_units, cents(t.unknown_value), false],
+    ['unknown', 'Unconfirmed', t.unknown_units, cents(t.unknown_value), false],
   ]
   const deductions = specs.filter(([, , u, c, always]) => always || u !== 0 || c !== 0)
 
@@ -125,13 +135,14 @@ export function salesBreakdown(
   rows.push({ key: 'net', label: 'Net sales', units: netUnits, cents: net, amount: money(net / 100), pct: pctOf(net, gross) })
 
   const pending = [
-    unpaidC || unpaidU ? 'not paid yet' : '',
-    t.at_risk_units || cents(t.at_risk_value) ? 'return pending' : '',
+    unpaidC || unpaidU ? 'awaiting payment' : '',
+    t.at_risk_units || cents(t.at_risk_value) ? 'returning' : '',
     t.held_units || cents(t.held_value) ? 'on hold' : '',
   ].filter(Boolean)
   const list = pending.length > 1 ? `${pending.slice(0, -1).join(', ')} and ${pending[pending.length - 1]}` : (pending[0] ?? '')
   const note =
-    '% of gross. Gross is every order placed in this window; net is what was kept.' +
+    '% of gross. Gross is every order line in this window (plus any without a date); net is what was kept. ' +
+    'Refunds count whenever they happen, each refunded line at its full sale price, so a partial refund counts in full.' +
     (list ? ` ${list.charAt(0).toUpperCase()}${list.slice(1)} ${pending.length > 1 ? 'are' : 'is'} not in net until settled.` : '')
 
   return { rows, note }

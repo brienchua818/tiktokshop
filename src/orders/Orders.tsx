@@ -487,6 +487,9 @@ export default function Orders({ shop }: { shop: Shop }) {
         ? `${win.from_time}–${end}`
         : `${shortDate(win.from_date)} ${win.from_time} – ${shortDate(win.to_date)} ${end}`
     const breakdown = salesBreakdown(summary)
+    const countChars = summary
+      ? Math.max(countText(summary.total_orders).length, countText(summary.total_units).length)
+      : 0
 
     return (
       <div className="space-y-3">
@@ -524,8 +527,10 @@ export default function Orders({ shop }: { shop: Shop }) {
         {summary && (
           <>
             <div className="grid grid-cols-3 gap-2">
-              <StatTile label="Orders" value={String(summary.total_orders)} />
-              <StatTile label="Units" value={String(summary.total_units)} />
+              {/* Grouped as the breakdown groups them, and sized together so the
+                  two counts stay one size when one of them has to shrink. */}
+              <StatTile label="Orders" value={countText(summary.total_orders)} chars={countChars} />
+              <StatTile label="Units" value={countText(summary.total_units)} chars={countChars} />
               {/* Net: kept sales, after cancellations and refunds (total_revenue = sold_value). */}
               <SalesTile label="Net sales" amount={summary.total_revenue} />
             </div>
@@ -1181,7 +1186,12 @@ function SalesBreakdownCard({ breakdown }: { breakdown: Breakdown }) {
                   "Return pending 1.5%" takes two lines, and that is the honest fit. */}
               <dt className={`min-w-0 break-words ${tone}`}>
                 {r.label}
-                {r.pct && <span className="ml-1.5 text-xs font-normal text-muted tabular-nums">{r.pct}</span>}
+                {/* One piece: at 320 px with seven-figure amounts "6.4%" broke as "6.4" / "%". */}
+                {r.pct && (
+                  <span className="ml-1.5 inline-block whitespace-nowrap text-xs font-normal text-muted tabular-nums">
+                    {r.pct}
+                  </span>
+                )}
               </dt>
               <dd className="text-xs text-muted tabular-nums text-right whitespace-nowrap">
                 {r.units.toLocaleString('en-SG')} {r.units === 1 ? 'unit' : 'units'}
@@ -1191,9 +1201,15 @@ function SalesBreakdownCard({ breakdown }: { breakdown: Breakdown }) {
           )
         })}
       </dl>
-      <p className="mt-2 text-[11px] leading-snug text-faint">{breakdown.note}</p>
+      {/* The same width as the rows on an iPad, so the card reads as one column. */}
+      <p className="mt-2 md:max-w-md text-[11px] leading-snug text-faint">{breakdown.note}</p>
     </section>
   )
+}
+
+/** A count for a stat tile, grouped as the breakdown groups it: "10,200". */
+export function countText(n: number): string {
+  return (Number.isFinite(n) ? n : 0).toLocaleString('en-SG')
 }
 
 /**

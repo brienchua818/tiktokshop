@@ -36,6 +36,7 @@ import BarSpacer from '../ui/BarSpacer'
 import BulkAdd, { type BulkDetails } from './BulkAdd'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
+import { offerRepeat, previousName, REPEAT_PAD, RepeatNameButton, type SavedName } from './RepeatName'
 
 /**
  * Build SKUs against one factory stream.
@@ -619,6 +620,31 @@ function SkuForm({
   /** The field as it is now, for an answer that comes back after a wait. */
   const variantNow = useRef(variant)
   variantNow.current = variant
+  /** The Variant name box, for the in-box "Same" button to refocus. */
+  const nameInput = useRef<HTMLInputElement | null>(null)
+  /**
+   * The last variation saved from this form, for "Same" (Brien, 6 Dec). Kept
+   * with its listing so another listing never offers this one's name.
+   */
+  const [lastSaved, setLastSaved] = useState<(SavedName & { listingId: string }) | null>(null)
+  const repeatName = previousName(lastSaved?.listingId === listing.listing_id ? lastSaved : null, earlier)
+  const showRepeat = offerRepeat(repeatName, variant)
+  /**
+   * The name "Same" last put in the box, until the operator types. While the
+   * box still holds exactly that, Studio's "Same name as ..." warning stays
+   * quiet: the button would otherwise draw a warning about the very thing it
+   * just did, and the new row would push List down under their thumb.
+   * Typing anything clears it, so a name they type themselves still warns.
+   */
+  const [sameFill, setSameFill] = useState('')
+  const fillSame = (name: string) => {
+    setVariant(name)
+    setSameFill(name)
+  }
+  const typeVariant = (value: string) => {
+    setVariant(value)
+    setSameFill('')
+  }
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const unitCost = useCost()
@@ -657,9 +683,10 @@ function SkuForm({
   // earlier variation of this listing already has.
   const plainName = variant.replace(/\s+/g, ' ').trim()
   const plainTooLong = plainName.length > 0 && `${identifier} ${plainName}`.length > VALUE_NAME_MAX
-  const plainDup = plainName
-    ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
-    : undefined
+  const plainDup =
+    plainName && plainName.toLowerCase() !== sameFill.toLowerCase()
+      ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
+      : undefined
 
   // The product title comes from the listing, unchanged per SKU.
   const productTitle = listing.product_name ?? shop.brand
@@ -914,6 +941,7 @@ function SkuForm({
         created_at: new Date().toISOString(),
       }
       await enqueue(draft, photo)
+      setLastSaved({ listingId: listing.listing_id, identifier, name: draft.variant_name ?? '' })
 
       // Clear everything that varies per product. Weight and dimensions are
       // constants now, so there is nothing to preserve between SKUs.
@@ -925,6 +953,7 @@ function SkuForm({
       setPhotoUrl(null)
       setPhotoBase64(null)
       setVariant('')
+      setSameFill('')
       setPrice('')
       setStock('')
       unitCost.setCost('')
@@ -1030,20 +1059,27 @@ function SkuForm({
             Switched off for now (wordpad/flag.ts): the plain box alone. Either
             way the value is the same variant state typing sets. */}
         {(() => {
+          // "Same" sits inside the box's right end (Brien, 6 Dec): no new
+          // row, and the box takes right padding only while it shows.
           const plain = (
             <label className={label}>
               Variant name
-              <input
-                value={variant}
-                onChange={(e) => setVariant(e.target.value)}
-                inputMode="text"
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="Say it, or type it"
-                aria-label="Variant name"
-                className={field}
-              />
+              <div className="relative">
+                <input
+                  ref={nameInput}
+                  value={variant}
+                  onChange={(e) => typeVariant(e.target.value)}
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="Say it, or type it"
+                  aria-label="Variant name"
+                  className={field}
+                  style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
+                />
+                {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={fillSame} tone="studio" />}
+              </div>
             </label>
           )
           return WORDPAD_ON ? (
@@ -1249,13 +1285,19 @@ function SkuForm({
           padding and a background between them made it read as a separate
           fact. */}
       <div className="space-y-1">
-        <input
-          value={variant}
-          onChange={(e) => setVariant(e.target.value)}
-          placeholder="Variant name — say it, or type it"
-          aria-label="Variant name"
-          className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
-        />
+        {/* "Same" repeats the last name, inside the box (Brien, 6 Dec). */}
+        <div className="relative">
+          <input
+            ref={nameInput}
+            value={variant}
+            onChange={(e) => typeVariant(e.target.value)}
+            placeholder="Variant name — say it, or type it"
+            aria-label="Variant name"
+            className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
+            style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
+          />
+          {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={fillSame} tone="classic" />}
+        </div>
         {variant.trim() ? (
           <p className="text-xs font-mono text-muted break-words no-inflate pl-0.5">
             {valueName}

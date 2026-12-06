@@ -28,6 +28,8 @@
  *   node tools/ui-audit.mjs           every device
  *   node tools/ui-audit.mjs --shots   and write screenshots to dist/ui-audit
  *   node tools/ui-audit.mjs --rotation-only   only the iPad rotation check
+ *   AUDIT_PORT=4179 node tools/ui-audit.mjs   serve on another port (default 4178)
+ *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -67,7 +69,9 @@ const server = http.createServer((req, res) => {
   res.setHeader('content-type', TYPES[path.extname(file)] ?? 'application/octet-stream')
   res.end(fs.readFileSync(file))
 })
-await new Promise((r) => server.listen(4178, r))
+// AUDIT_PORT: another port, so two worktrees can audit at once.
+const PORT = Number(process.env.AUDIT_PORT) || 4178
+await new Promise((r) => server.listen(PORT, r))
 
 /** A session token the app will accept: base64url payload, 12 hours out. */
 const session = (() => {
@@ -978,7 +982,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         d.dismiss().catch(() => {})
       })
 
-      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
       await screen.setup(page)
 
@@ -1336,7 +1340,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
           localStorage.setItem('tikshop.skin', s)
         }, [id === 'sign-in' ? '' : session, look])
         const page = await context.newPage()
-        await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
         await page.waitForTimeout(250)
         const label = `version ${look}/${device.name}/${id}`
         // Getting to the screen is the sweep's to judge; here a setup that
@@ -1432,7 +1436,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
       }
     }, [id === 'sign-in' ? '' : session, look, kind === 'home' ? device.inset : null, kind === 'update' ? WAITING_BUILD : null])
     const page = await context.newPage()
-    await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+    await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
     await page.waitForTimeout(250)
     const label = `version ${kind === 'home' ? 'installed' : 'update-bar'} ${look}/${device.name}/${id}`
     await Promise.race([screen.setup(page), new Promise((_, no) => setTimeout(() => no(new Error('setup took over 20 s')), 20_000))]).catch((e) =>
@@ -1513,7 +1517,7 @@ if (!ROTATION_ONLY) {
       localStorage.setItem('tikshop.skin', s)
     }, [session, look])
     const page = await context.newPage()
-    await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+    await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
     const row = page.locator('text=I12 Clearance Sale').first()
     if (await row.count()) await row.click()
     await page.waitForTimeout(800)
@@ -1754,7 +1758,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
       }, [session, look])
       const page = await context.newPage()
       try {
-        await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
         const row = page.locator('text=I12 Clearance Sale').first()
         if (await row.count()) await row.click()
         await page.waitForTimeout(500)
@@ -1819,6 +1823,192 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         issues.forEach((i) => console.log(`       ${i}`))
       } else {
         console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
+      }
+      await context.close()
+    }
+  }
+}
+
+/**
+ * "Same", the Variant name box's repeat button (Brien, 6 Dec), in both looks
+ * on a phone and an iPad. Before anything is saved it offers the newest
+ * variation on the listing (B15's "Showroom Floor Lamp" in the fixtures);
+ * after one save, the name just saved. A tap fills the box and nothing else:
+ * no draft, no price or stock, the cursor at the end, and the box exactly as
+ * tall as it was ("without using even more screen space").
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
+  const SAVED = '220x270cm - Quilt'
+  for (const look of ['studio', 'classic']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+      const label = `repeat ${look}/${device.name}`
+      const issues = []
+      const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+      await context.route('**script.google.com/**', (route) => {
+        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+        const body = REPLIES[action]
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+      })
+      await context.addInitScript(([tok, s]) => {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+        localStorage.setItem('tikshop.skin', s)
+      }, [session, look])
+      const page = await context.newPage()
+      // The box, the button, and the block the box sits in (its label in
+      // Studio, its wrapper in Classic): what "no more space" is measured on.
+      const measure = () =>
+        page.evaluate(() => {
+          const input = document.querySelector('input[aria-label="Variant name"]')
+          if (!input) return null
+          const block = input.closest('label') ?? input.parentElement.parentElement
+          const b = document.querySelector('button[aria-label^="Repeat previous name"]')
+          const r = (el) => {
+            const x = el.getBoundingClientRect()
+            return { left: x.left, right: x.right, top: x.top, bottom: x.bottom, w: x.width, h: x.height }
+          }
+          const chip = b?.firstElementChild
+          return {
+            input: r(input),
+            block: r(block),
+            value: input.value,
+            padRight: parseFloat(getComputedStyle(input).paddingRight),
+            button: b ? { ...r(b), name: b.getAttribute('aria-label'), chip: r(chip) } : null,
+            focused: document.activeElement === input,
+            caret: input.selectionStart,
+            price: document.querySelector('input[aria-label="Price in Singapore dollars"]')?.value ?? null,
+            stock: document.querySelector('input[aria-label="Stock"]')?.value ?? null,
+            // Studio's "Same name as ..." row: must not appear for the name
+            // "Same" itself filled (it would push List under the thumb).
+            dupWarning: [...document.querySelectorAll('p')].some((p) => /^Same name as /.test(p.textContent?.trim() ?? '')),
+            listTop: (() => {
+              const l = [...document.querySelectorAll('button')].find((x) => /^List [A-Z]+\d+$/.test(x.textContent?.trim() ?? ''))
+              return l ? l.getBoundingClientRect().top : null
+            })(),
+          }
+        })
+      const drafts = () =>
+        page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              const req = indexedDB.open('tikshop')
+              req.onerror = () => resolve(-1)
+              req.onsuccess = () => {
+                const db = req.result
+                if (!db.objectStoreNames.contains('drafts')) return resolve(0)
+                const c = db.transaction('drafts').objectStore('drafts').count()
+                c.onsuccess = () => resolve(c.result)
+                c.onerror = () => resolve(-1)
+              }
+            }),
+        )
+      const inside = (m) =>
+        m.button &&
+        m.button.left >= m.input.left - 0.5 && m.button.right <= m.input.right + 0.5 &&
+        m.button.top >= m.input.top - 0.5 && m.button.bottom <= m.input.bottom + 0.5
+      try {
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+        const row = page.locator('text=I12 Clearance Sale').first()
+        if (await row.count()) await row.click()
+        await page.waitForTimeout(800)
+
+        const first = await measure()
+        if (!first) throw new Error('no Variant name box')
+        if (first.button?.name !== 'Repeat previous name: Showroom Floor Lamp') {
+          issues.push(`before any save it offers ${JSON.stringify(first.button?.name ?? 'nothing')}, not the newest variation (B15 Showroom Floor Lamp)`)
+        }
+
+        // One save, as an operator makes it.
+        const png = await page.evaluate(() => {
+          const c = document.createElement('canvas')
+          c.width = 320
+          c.height = 320
+          const x = c.getContext('2d')
+          x.fillStyle = '#5a7d9a'
+          x.fillRect(0, 0, 320, 320)
+          return c.toDataURL('image/png').split(',')[1]
+        })
+        await page.locator('[data-testid="photo-library-input"]').first().setInputFiles({ name: 'quilt.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+        await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+        await page.locator('input[aria-label="Variant name"]').fill(SAVED)
+        await page.locator('input[aria-label="Price in Singapore dollars"]').fill('89')
+        await page.locator('input[aria-label="Stock"]').fill('3')
+        const list = page.getByRole('button', { name: /^List [A-Z]+\d+$/ }).first()
+        await list.waitFor({ timeout: 5000 })
+        await page.waitForFunction(() => {
+          const b = [...document.querySelectorAll('button')].find((x) => /^List [A-Z]+\d+$/.test(x.textContent?.trim() ?? ''))
+          return b && !b.disabled
+        }, null, { timeout: 8000 })
+        await list.click()
+        await page.waitForFunction(() => document.querySelector('input[aria-label="Variant name"]')?.value === '', null, { timeout: 8000 })
+        await page.waitForTimeout(500)
+        const savedDrafts = await drafts()
+        if (savedDrafts !== 1) issues.push(`the save left ${savedDrafts} drafts, expected 1`)
+
+        const shown = await measure()
+        if (!shown.button) issues.push('no "Same" button after a save')
+        else {
+          if (shown.button.name !== `Repeat previous name: ${SAVED}`) issues.push(`after a save it offers ${JSON.stringify(shown.button.name)}, not the name just saved`)
+          if (!inside(shown)) issues.push(`the button is not inside the box: button ${JSON.stringify(shown.button)}, box ${JSON.stringify(shown.input)}`)
+          if (shown.button.w < 43.5 || shown.button.h < 43.5) issues.push(`tap target ${Math.round(shown.button.w)}x${Math.round(shown.button.h)}, under 44x44`)
+          // Typed text ends at the padding; the visible chip must start after it.
+          const textEnd = shown.input.right - shown.padRight
+          if (shown.button.chip.left < textEnd - 0.5) issues.push(`the chip starts at ${Math.round(shown.button.chip.left)}px, over typed text ending at ${Math.round(textEnd)}px`)
+          if (shown.button.chip.left < 0 || shown.button.chip.right > device.width) issues.push('the chip is off screen')
+        }
+        if (SHOTS || process.env.REPEAT_SHOTS) {
+          const dir = process.env.REPEAT_SHOTS || OUT
+          fs.mkdirSync(dir, { recursive: true })
+          await page.locator('input[aria-label="Variant name"]').scrollIntoViewIfNeeded()
+          await page.screenshot({ path: `${dir}/repeat-${look}-${device.name.replace(/\s+/g, '-')}.png` })
+        }
+
+        // The tap, through the touch path a phone uses.
+        await page.locator('button[aria-label^="Repeat previous name"]').tap()
+        await page.waitForTimeout(400)
+        const after = await measure()
+        if (after.value !== SAVED) issues.push(`a tap left the box holding ${JSON.stringify(after.value)}, not ${JSON.stringify(SAVED)}`)
+        if (!after.focused) issues.push('after a tap the box does not have the focus')
+        if (after.caret !== SAVED.length) issues.push(`after a tap the cursor is at ${after.caret}, not at the end (${SAVED.length})`)
+        if (after.price !== '' || after.stock !== '') issues.push(`a tap changed price/stock to ${JSON.stringify([after.price, after.stock])}`)
+        if (after.button) issues.push('the button still shows when the box already holds its name')
+        if (after.padRight > 40) issues.push(`the box keeps ${after.padRight}px of right padding with no button`)
+        const afterDrafts = await drafts()
+        if (afterDrafts !== savedDrafts) issues.push(`a tap changed the drafts from ${savedDrafts} to ${afterDrafts}: it saved`)
+        // No more space: the box and its block are the same height with the
+        // button (just after the save) as without it (after the tap).
+        for (const [what, a, b] of [['box', shown.input.h, after.input.h], ['name block', shown.block.h, after.block.h], ['box', first.input.h, after.input.h]]) {
+          if (Math.abs(a - b) > 0.5) issues.push(`the ${what} is ${Math.round(a)}px tall with the button and ${Math.round(b)}px without`)
+        }
+        // Nothing below moves on a tap: no duplicate-name warning row for the
+        // name the button itself filled.
+        if (after.dupWarning) issues.push('a tap brought up the "Same name as" warning row')
+        if (shown.listTop !== null && after.listTop !== null && Math.abs(shown.listTop - after.listTop) > 0.5) {
+          issues.push(`a tap moved List from ${Math.round(shown.listTop)}px to ${Math.round(after.listTop)}px`)
+        }
+
+        // Adding a colour keeps it hidden, so a second tap cannot wipe the
+        // colour; and it is never offered over words of the operator's own.
+        await page.keyboard.type(' Blue')
+        await page.waitForTimeout(200)
+        const extended = await measure()
+        if (extended.value !== `${SAVED} Blue`) issues.push(`typing after a tap gave ${JSON.stringify(extended.value)}, not appended`)
+        if (extended.button) issues.push('the button came back after a colour was added: a second tap would wipe it')
+        if (extended.padRight > 40) issues.push(`the box took ${extended.padRight}px of right padding back while the colour was typed`)
+        await page.locator('input[aria-label="Variant name"]').fill('Red')
+        await page.waitForTimeout(200)
+        const own = await measure()
+        if (own.button) issues.push('the button is offered over words the operator typed ("Red"): a tap would replace them')
+      } catch (e) {
+        issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+      if (issues.length) {
+        failures += issues.length
+        console.log(`FAIL ${label}`)
+        issues.forEach((i) => console.log(`       ${i}`))
+      } else {
+        console.log(`ok   ${label}: offers the listing's newest, then the name just saved; a tap fills it, caret at the end, no save, no extra height, no warning row; hidden once a colour is added or over own words`)
       }
       await context.close()
     }
@@ -1953,7 +2143,7 @@ const ROTATION_INSPECT = (expected) => {
       const page = await context.newPage()
       const errors = []
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
-      await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await page.waitForTimeout(250)
       await screen.setup(page)
 
@@ -1986,7 +2176,7 @@ const ROTATION_INSPECT = (expected) => {
       // and tab bar the same width as on a fresh load at that size.
       const fresh = await context.newPage()
       await fresh.setViewportSize(PORTRAIT)
-      await fresh.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+      await fresh.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })
       await fresh.waitForTimeout(250)
       await screen.setup(fresh)
       const want = await fresh.evaluate(ROTATION_INSPECT, PORTRAIT.width)

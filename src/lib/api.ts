@@ -215,6 +215,14 @@ export interface PushResult {
   deduplicated?: boolean
   /** Where the photo was filed in Drive, under the creator's name. */
   photo_url?: string
+  /**
+   * True when `variant_name` (what buyers see) is shorter than what was typed:
+   * past the shop's limit, or TikTok refused the longer name and the backend
+   * retried at 50 (6 Dec). Absent from an older backend.
+   */
+  name_truncated?: boolean
+  /** The name length the backend sent at for this push. */
+  name_max?: number
 }
 
 /** One product on TikTok, as the stream picker shows it. */

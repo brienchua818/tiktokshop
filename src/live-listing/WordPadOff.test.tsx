@@ -223,15 +223,18 @@ describe('Studio single listing, word pad off', () => {
     await act(async () => type(field, 'Seat cushion velvet blue'))
     expect(field.value).toBe('Seat cushion velvet blue')
     expect(document.body.textContent).toContain('Buyers see “A1 Seat cushion velvet blue”')
-    // Still counted against TikTok's ceiling (80 tried since 6 Dec).
+    // Still counted against TikTok's ceiling. No backend has stated a figure
+    // on this phone yet, so the proven 50 (shopLimits.ts), never a guess at 80.
     await act(async () => type(field, 'x'.repeat(60)))
-    expect(document.body.textContent).toMatch(/63\/80/)
+    expect(document.body.textContent).toMatch(/\b50\/50\b/)
     expectNoPad()
     expect(wordPadEdit).not.toHaveBeenCalled()
   })
 
   it('says what buyers will see only when the name will be shortened (past 80)', async () => {
     setSkin('studio')
+    // The backend told this phone 80 for HZ on an earlier read (shopLimits.ts).
+    localStorage.setItem('tikshop.nameMax.HZ', '80')
     await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
     const field = document.querySelector<HTMLInputElement>('input[aria-label="Variant name"]')!
     // 63 characters with the identifier: sent whole now, so no note.

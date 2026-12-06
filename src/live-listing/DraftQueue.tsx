@@ -37,7 +37,7 @@ import {
   soldOut,
   splitRows,
 } from './reconcile'
-import { MAX_SKUS_PER_PRODUCT, validateCost, validatePrice, type CostCurrency } from '../lib/tiktok-rules'
+import { MAX_SKUS_PROVEN, validateCost, validatePrice, type CostCurrency } from '../lib/tiktok-rules'
 import CostField, { rememberedCostCurrency } from './CostField'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
@@ -577,7 +577,9 @@ export default function DraftQueue({
       const m = /full at (\d+) variations/.exec(d.error ?? '')
       if (m) return Number(m[1])
     }
-    return MAX_SKUS_PER_PRODUCT
+    // Older wording carries no "full at N": the documented figure, never the
+    // 150 this app only tries.
+    return MAX_SKUS_PROVEN
   })()
 
   /**
@@ -673,6 +675,13 @@ export default function DraftQueue({
         {/* TikTok's own rejection text, verbatim. A generic "failed" is what
             makes an app impossible to recover from mid-broadcast. */}
         {error && <p className="text-[11px] text-bad">{error}</p>}
+        {/* The backend shortened the name after it was typed (TikTok refused
+            the longer one and it went at 50): said here, never silently. */}
+        {draft.name_shortened_to && (
+          <p className="text-[11px] text-warn break-words" data-testid="name-shortened">
+            Buyers see: “{draft.name_shortened_to}” (shortened to {draft.name_shortened_to.length} characters)
+          </p>
+        )}
         {/* Only on a SKU that has stopped trying by itself. Offering it on one
             still counting down invites a second copy of something in flight. */}
         {stuckHere && (

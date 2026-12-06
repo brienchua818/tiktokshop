@@ -229,6 +229,9 @@ async function pushWatched(draft: QueuedDraft, watch: WriteWatch): Promise<boole
         ok: true,
         tiktokProductId: result.product_id,
         listingId: result.listing_id,
+        // The backend shortened the name (a refusal retried at 50, or past
+        // the shop's limit): kept on the draft so its row says so.
+        nameShortenedTo: result.name_truncated && result.variant_name ? result.variant_name : null,
       }),
     )
 

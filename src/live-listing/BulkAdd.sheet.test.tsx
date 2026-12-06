@@ -204,10 +204,24 @@ describe('Bulk Add in the listing sheet', () => {
     }
   })
 
-  it('counts room against the 150 tried when the backend states no cap', async () => {
+  it('counts room against the 150 the backend states', async () => {
     ctl.onTikTok = 148
+    ctl.maxSkus = 150
+    try {
+      const el = await render()
+      expect(el.textContent).toContain('148/150')
+      await openBulk(el)
+      await pick(3)
+      expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')
+    } finally {
+      ctl.maxSkus = undefined
+    }
+  })
+
+  it('an older backend that states no cap is counted at the proven 100, never a guessed 150', async () => {
+    ctl.onTikTok = 98
     const el = await render()
-    expect(el.textContent).toContain('148/150')
+    expect(el.textContent).toContain('98/100')
     await openBulk(el)
     await pick(3)
     expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')

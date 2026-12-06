@@ -10,7 +10,7 @@ import {
   buyerSeesNote,
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
-  VALUE_NAME_MAX,
+  VALUE_NAME_PROVEN,
   STOCK_MIN,
   STOCK_MAX,
   type CostCurrency,
@@ -142,7 +142,7 @@ export default function BulkAdd({
   heldSeq,
   onStateChange,
   earlier,
-  nameMax = VALUE_NAME_MAX,
+  nameMax = VALUE_NAME_PROVEN,
 }: {
   shop: Shop
   listing: Listing
@@ -738,6 +738,7 @@ export default function BulkAdd({
             earlier={earlier ?? NO_EARLIER}
             label="Variant name — shared by every photo"
             checkDuplicate={false}
+            nameMax={nameMax}
             labelClassName="flex flex-col gap-1 text-xs text-muted"
             inputClassName="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
           />
@@ -943,6 +944,7 @@ export default function BulkAdd({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Reactive Glaze Bowl"
+            aria-label="Variant name — used for every photo"
             className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </div>

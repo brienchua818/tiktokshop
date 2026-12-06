@@ -55,6 +55,14 @@ export interface QueuedDraft extends Draft {
    * after the push, which needs a time on both sides.
    */
   pushed_at?: string
+  /**
+   * What buyers see when it is shorter than what was typed: the backend
+   * shortened the name (TikTok refused the longer one and it retried at 50,
+   * or the name was past the shop's limit). Set from the push reply's
+   * `name_truncated`, so a clip is never silent even for a draft sent from
+   * the queue long after it was typed (review, 6 Dec).
+   */
+  name_shortened_to?: string | null
 }
 
 /**
@@ -855,7 +863,7 @@ export function contendedDelayMs(random: () => number = Math.random): number {
 export function afterAttempt(
   draft: QueuedDraft,
   outcome:
-    | { ok: true; tiktokProductId: string; listingId?: string }
+    | { ok: true; tiktokProductId: string; listingId?: string; nameShortenedTo?: string | null }
     | { ok: false; error: string; retryable: boolean; contended?: boolean },
   now: number = Date.now(),
   random: () => number = Math.random,
@@ -873,6 +881,7 @@ export function afterAttempt(
       listing_id: outcome.listingId ?? draft.listing_id,
       attempts: draft.attempts + 1,
       retryAfter: 0,
+      ...(outcome.nameShortenedTo ? { name_shortened_to: outcome.nameShortenedTo } : {}),
     }
   }
 

@@ -1527,68 +1527,156 @@ if (!ROTATION_ONLY) {
 
 /**
  * A name that will be shortened says so (owner, 6 Dec: names tried at 80).
- * In both styles, on the narrowest phone and a common one: a long name shows
- * "Buyers will see: …" under the field, inside the screen and without a
- * sideways scroll; a short one shows nothing. The listing's counter reads the
- * cap the backend states (the fixture says 100), not a constant.
+ *
+ * Three backends, as listingState states them: an OLDER one (no max_skus or
+ * value_name_max, clips at 50: the state while the app is deployed and the
+ * backend not yet pasted), a shop TikTok held to 50 / 100, and the new one at
+ * 150 / 80. In both styles, on the narrowest phone, a common one and the iPad
+ * both ways round: a short name shows no note; a 61-character one shows
+ * "Buyers will see: …" exactly when the stated length is 50; a 95-character
+ * one always does, inside the screen and without a sideways scroll; and the
+ * listing's counter reads `/<stated cap>` (100 when none is stated). One Bulk
+ * Add pass per backend checks its shared-name note too. --shots saves each.
  */
 if (!ROTATION_ONLY && (!ONLY || ONLY === 'names')) {
+  const MID = 'Hand thrown reactive glaze stoneware dinner plate gold'       // "L13 " + this = 58
   const LONG = 'Hand thrown reactive glaze stoneware dinner plate with gold rim and matching saucer in a box'
-  for (const look of ['classic', 'studio']) {
-    for (const device of [{ name: 'iPhone SE', width: 320, height: 640 }, { name: 'iPhone 15', width: 393, height: 852 }]) {
-      const label = `names ${look}/${device.name}`
+  const BACKENDS = [
+    { id: 'older', state: { max_skus: undefined, value_name_max: undefined }, cap: 100, name: 50 },
+    { id: 'held50', state: { max_skus: 100, value_name_max: 50 }, cap: 100, name: 50 },
+    { id: 'new', state: { max_skus: 150, value_name_max: 80 }, cap: 150, name: 80 },
+  ]
+  const DEVICES = [
+    { name: 'iPhone SE', width: 320, height: 640, phone: true },
+    { name: 'iPhone 15', width: 393, height: 852, phone: true },
+    { name: 'iPad Air portrait', width: 820, height: 1180, phone: false },
+    { name: 'iPad Air landscape', width: 1180, height: 820, phone: false },
+  ]
+  const noteOf = (page) => page.evaluate(() => {
+    const notes = [...document.querySelectorAll('[data-testid="buyer-sees-note"]')]
+      .filter((n) => n.getBoundingClientRect().width > 0)
+    const note = notes[0] || null
+    const r = note ? note.getBoundingClientRect() : null
+    return {
+      text: note ? note.textContent : null,
+      inside: r ? r.left >= 0 && r.right <= window.innerWidth + 0.5 : false,
+      sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+      body: document.body.innerText,
+    }
+  })
+  const open = async (look, device, backend) => {
+    const context = await browser.newContext({
+      viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: device.phone,
+    })
+    const state = { ...REPLIES.listingState, ...backend.state }
+    for (const k of Object.keys(backend.state)) if (backend.state[k] === undefined) delete state[k]
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = action === 'listingState' ? state : REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok, s]) => {
+      localStorage.setItem('tikshop.session', tok)
+      localStorage.setItem('tikshop.shop', 'HZ')
+      localStorage.setItem('tikshop.skin', s)
+    }, [session, look])
+    const page = await context.newPage()
+    await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+    const row = page.locator('text=I12 Clearance Sale').first()
+    if (await row.count()) await row.click()
+    // The counter changes once the listing read answers.
+    await page.waitForFunction(() => /\b3\/\d+\b/.test(document.body.innerText), null, { timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(300)
+    return { context, page }
+  }
+  const report = (label, issues, okText) => {
+    if (issues.length) {
+      failures++
+      console.log(`FAIL ${label}: ${issues.join('; ')}`)
+    } else {
+      console.log(`ok   ${label}: ${okText}`)
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    for (const look of ['classic', 'studio']) {
+      for (const device of DEVICES) {
+        const label = `names ${backend.id} ${look}/${device.name}`
+        const issues = []
+        const { context, page } = await open(look, device, backend)
+        try {
+          const field = page.locator('input[aria-label="Variant name"]').first()
+          if (!(await field.count())) {
+            issues.push('no Variant name field')
+          } else {
+            await field.fill('Blue tray')
+            await page.waitForTimeout(150)
+            if ((await noteOf(page)).text) issues.push('a note on a name that fits')
+            await field.fill(MID)
+            await page.waitForTimeout(150)
+            const mid = await noteOf(page)
+            if (backend.name === 50 && !mid.text) issues.push(`no note on a 58-character name at /50`)
+            if (backend.name === 80 && mid.text) issues.push(`a note on a 58-character name at /80 (${mid.text})`)
+            await field.fill(LONG)
+            await page.waitForTimeout(150)
+            const seen = await noteOf(page)
+            if (SHOTS) await page.screenshot({ path: `${OUT}/names-${backend.id}-${look}-${device.name.replace(/\s+/g, '-')}.png` })
+            if (!seen.text || !/^Buyers will see: “[A-Z]+\d+ Hand thrown/.test(seen.text)) issues.push(`no "Buyers will see" note (${seen.text})`)
+            else if (!seen.inside) issues.push('the note runs off the screen')
+            if (seen.sideways) issues.push('the page scrolls sideways')
+            if (!new RegExp(`\\b3/${backend.cap}\\b`).test(seen.body)) issues.push(`the listing counter does not read 3/${backend.cap}`)
+            if (!new RegExp(`/${backend.name}\\b`).test(seen.body)) issues.push(`the name counter does not read /${backend.name}`)
+          }
+        } catch (e) {
+          issues.push(String(e && e.message ? e.message : e))
+        }
+        await context.close()
+        report(label, issues, `counter /${backend.cap}, names /${backend.name}; the note shows exactly when the name is shortened, and fits`)
+      }
+
+      // Bulk Add's shared name, on a common phone.
+      const device = DEVICES[1]
+      const label = `names ${backend.id} ${look}/${device.name} Bulk Add`
       const issues = []
-      const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
-      await context.route('**script.google.com/**', (route) => {
-        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
-        const body = REPLIES[action]
-        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
-      })
-      await context.addInitScript(([tok, s]) => {
-        localStorage.setItem('tikshop.session', tok)
-        localStorage.setItem('tikshop.shop', 'HZ')
-        localStorage.setItem('tikshop.skin', s)
-      }, [session, look])
-      const page = await context.newPage()
+      const { context, page } = await open(look, device, backend)
       try {
-        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
-        const row = page.locator('text=I12 Clearance Sale').first()
-        if (await row.count()) await row.click()
-        await page.waitForTimeout(600)
-        const field = page.locator('input[aria-label="Variant name"]').first()
-        if (!(await field.count())) {
-          issues.push('no Variant name field')
+        const bulk = page.getByRole('button', { name: 'Bulk add', exact: true }).first()
+        if (await bulk.count()) await bulk.click()
+        await page.waitForTimeout(300)
+        const png = await page.evaluate(() => {
+          const c = document.createElement('canvas')
+          c.width = 64
+          c.height = 64
+          const x = c.getContext('2d')
+          x.fillStyle = '#b5651d'
+          x.fillRect(0, 0, 64, 64)
+          return c.toDataURL('image/png').split(',')[1]
+        })
+        const input = page.locator('input[type=file][multiple]').first()
+        if (await input.count()) await input.setInputFiles([{ name: 'n.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') }])
+        await page.waitForTimeout(400)
+        // Studio's label, or Classic's.
+        const name = page.locator('input[aria-label="Variant name — shared by every photo"], input[aria-label="Variant name — used for every photo"]').first()
+        if (!(await name.count())) {
+          issues.push('no shared name field')
         } else {
-          await field.fill('Blue tray')
+          await name.fill('Blue tray')
           await page.waitForTimeout(150)
-          if (await page.locator('[data-testid="buyer-sees-note"]').count()) issues.push('a note on a name that fits')
-          await field.fill(LONG)
-          await page.waitForTimeout(150)
-          const seen = await page.evaluate(() => {
-            const note = document.querySelector('[data-testid="buyer-sees-note"]')
-            const r = note ? note.getBoundingClientRect() : null
-            return {
-              text: note ? note.textContent : null,
-              inside: r ? r.left >= 0 && r.right <= window.innerWidth + 0.5 && r.width > 0 : false,
-              sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
-              counter: /\b\d+\/100\b/.test(document.body.innerText),
-            }
-          })
-          if (!seen.text || !/^Buyers will see: “[A-Z]+\d+ Hand thrown/.test(seen.text)) issues.push(`no "Buyers will see" note (${seen.text})`)
+          if ((await noteOf(page)).text) issues.push('a note on a name that fits')
+          await name.fill(LONG)
+          await page.waitForTimeout(200)
+          const seen = await noteOf(page)
+          if (SHOTS) await page.screenshot({ path: `${OUT}/names-${backend.id}-${look}-bulk.png` })
+          if (!seen.text || !/^Buyers will see: “/.test(seen.text)) issues.push(`no "Buyers will see" note (${seen.text})`)
           else if (!seen.inside) issues.push('the note runs off the screen')
           if (seen.sideways) issues.push('the page scrolls sideways')
-          if (!seen.counter) issues.push('the listing counter does not read the stated cap (/100)')
+          if (!new RegExp(`/${backend.name} max`).test(seen.body)) issues.push(`Bulk Add does not count to /${backend.name}`)
         }
       } catch (e) {
         issues.push(String(e && e.message ? e.message : e))
       }
       await context.close()
-      if (issues.length) {
-        failures++
-        console.log(`FAIL ${label}: ${issues.join('; ')}`)
-      } else {
-        console.log(`ok   ${label}: long name says what buyers will see, fits the screen; short name says nothing`)
-      }
+      report(label, issues, `the shared name says what buyers will see, counted to /${backend.name}`)
     }
   }
 }

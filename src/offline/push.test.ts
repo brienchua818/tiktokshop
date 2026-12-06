@@ -100,6 +100,25 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('a push the backend took with a shortened name (review, 6 Dec)', () => {
+  it('records what buyers see on the draft, so the row can say so', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1',
+      variant_name: 'A1 Hand thrown reactive glaze stoneware dinner', name_truncated: true, name_max: 50 })
+    await pushOne(await row(q.draft_id))
+    const r = await row(q.draft_id)
+    expect([r.status, r.name_shortened_to]).toEqual(['pushed', 'A1 Hand thrown reactive glaze stoneware dinner'])
+  })
+
+  it('records nothing when the name went whole', async () => {
+    const q = await enqueue(draft(), photo())
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1',
+      variant_name: 'A1 Teal', name_truncated: false })
+    await pushOne(await row(q.draft_id))
+    expect((await row(q.draft_id)).name_shortened_to ?? null).toBeNull()
+  })
+})
+
 describe('a failed push', () => {
   it('that reached nobody costs none of the five attempts, however long the outage', async () => {
     const q = await enqueue(draft(), photo())

@@ -184,7 +184,7 @@ describe('Prefix seeding on a slow open (audit, 29 Nov)', () => {
 describe('the raised limits (owner, 6 Dec: 150 variations, 80-character names)', () => {
   const liveWith = (over: Record<string, unknown>) => ({
     listing_id: 'L1', title: 'Trays', product_status: 'ACTIVATE', audit_reasons: [],
-    variations_on_tiktok: 40, max_skus: 150, checked_at: '',
+    variations_on_tiktok: 40, max_skus: 150, value_name_max: 80, checked_at: '',
     variants: Array.from({ length: 40 }, (_, i) => ({
       identifier: `BRI${i + 1}`, variant: 'x', price: '1', status: 'ACTIVATE', external: false,
     })),
@@ -225,8 +225,19 @@ describe('the raised limits (owner, 6 Dec: 150 variations, 80-character names)',
     h.live = liveWith({ value_name_max: 50 })
     await render()
     await act(async () => type(input('Variant name'), LONG))
-    expect(note()).toBe('Buyers will see: “BRI41 Hand thrown reactive glaze stoneware dinner”')
-    expect(el.textContent).toContain('/50')
+    // Classic: the preview line itself becomes the note, not a second copy.
+    expect(note()).toBe('Buyers will see: “BRI41 Hand thrown reactive glaze stoneware dinner” · 49/50')
+    expect(el.textContent.match(/stoneware dinner/g)?.length).toBe(1)
+  })
+
+  it('an older backend (no value_name_max, clips at 50): the note shows at /50, never a silent clip', async () => {
+    const { setSkin } = await import('../lib/skin')
+    setSkin('classic')
+    h.live = liveWith({ value_name_max: undefined, max_skus: undefined })
+    await render()
+    expect(el.textContent).toContain('40/100')
+    await act(async () => type(input('Variant name'), LONG))
+    expect(note()).toMatch(/^Buyers will see: “BRI41 Hand thrown reactive glaze stoneware dinner” · 49\/50$/)
   })
 
   it('Studio: the note appears only once the name passes the limit', async () => {

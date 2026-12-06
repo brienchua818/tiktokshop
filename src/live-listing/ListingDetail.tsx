@@ -12,9 +12,8 @@ import {
   cleanPrefix,
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
-  VALUE_NAME_MAX,
+  VALUE_NAME_PROVEN,
   PREFIX_MAX,
-  MAX_SKUS_PER_PRODUCT,
   COST_CURRENCIES,
 } from '../lib/tiktok-rules'
 import { toBase64 } from '../lib/bytes'
@@ -27,6 +26,7 @@ import CostField, { useCost, useCostSupported } from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { rememberLiveListing } from '../live-sales/liveListing'
+import { lastLimits, rememberLimits, statedLimits } from '../lib/shopLimits'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import { stripIdentifier } from '../wordpad/identifier'
@@ -251,10 +251,17 @@ export default function ListingDetail({
 
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
-  // This shop's caps, as the backend states them (150 / 80 tried, or what
-  // TikTok taught it). Before the first read: the figures we try.
-  const maxSkus = live?.max_skus ?? MAX_SKUS_PER_PRODUCT
-  const nameMax = live?.value_name_max ?? VALUE_NAME_MAX
+  // This listing's caps, as the backend states them (150 / 80 tried, or what
+  // TikTok taught it). Never assumed: an older backend states no name length
+  // and clips at 50, and before the first read (or offline) nothing is stated,
+  // so the last figures this phone was told stand in, else the PROVEN 100 / 50
+  // (shopLimits.ts). The note can then only over-warn, never miss a clip.
+  const { maxSkus, nameMax } = live
+    ? statedLimits(live)
+    : lastLimits(shop.shop_id, listing.listing_id)
+  useEffect(() => {
+    if (live) rememberLimits(shop.shop_id, listing.listing_id, statedLimits(live))
+  }, [live, shop.shop_id, listing.listing_id])
   // Room on this listing, counted as the bar counts it plus what is still
   // waiting to go. Only for Bulk Add's warning: a batch past it is not
   // refused, its overflow moves to a continuation listing.
@@ -599,7 +606,7 @@ function SkuForm({
   onSaved,
   costSupported,
   earlier,
-  nameMax = VALUE_NAME_MAX,
+  nameMax = VALUE_NAME_PROVEN,
 }: {
   shop: Shop
   listing: Listing
@@ -1064,6 +1071,7 @@ function SkuForm({
                 value={variant}
                 onChange={setVariant}
                 earlier={earlier}
+                nameMax={nameMax}
                 inputClassName={field}
                 labelClassName={label}
               />
@@ -1267,18 +1275,21 @@ function SkuForm({
           aria-label="Variant name"
           className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
         />
-        {variant.trim() ? (
+        {/* The preview IS what buyers see, so when the name will be shortened
+            it becomes the note itself (warn colour, "Buyers will see:")
+            rather than a second copy of the same words underneath. */}
+        {variant.trim() && shortenedNote ? (
+          <p className="text-xs text-warn break-words no-inflate pl-0.5" data-testid="buyer-sees-note">
+            {shortenedNote}
+            <span className="text-ghost font-mono"> · {valueName.length}/{nameMax}</span>
+          </p>
+        ) : variant.trim() ? (
           <p className="text-xs font-mono text-muted break-words no-inflate pl-0.5">
             {valueName}
             <span className="text-ghost"> · {valueName.length}/{nameMax}</span>
           </p>
         ) : (
           <p className="text-xs font-mono text-ghost pl-0.5">{identifier} · name it above</p>
-        )}
-        {shortenedNote && (
-          <p className="text-xs text-warn pl-0.5 break-words" data-testid="buyer-sees-note">
-            {shortenedNote}
-          </p>
         )}
         {/* TikTok's own ceiling, shown as it is approached rather than
             discovered on rejection. */}

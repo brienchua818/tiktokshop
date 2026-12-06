@@ -4,11 +4,12 @@ import Icon from '../ui/Icon'
 import { VALUE_NAME_PROVEN } from '../lib/tiktok-rules'
 
 /**
- * The word pad (off by flag) keeps names inside the 50 characters TikTok has
- * always taken, though the app now tries 80 (6 Dec): its shortening help and
- * count are about a name that is certain to go through whole.
+ * The word pad (off by flag) warns and counts against the shop's stated name
+ * length (`nameMax`, from listingState: 80 tried, 50 once refused, 50 when
+ * unknown), the same figure as the form's preview and the backend's clip
+ * (review, 6 Dec). Its shortening help (snap.ts) still aims at the 50 TikTok
+ * has always taken.
  */
-const NAME_FIT = VALUE_NAME_PROVEN
 import {
   chipInsert,
   completions,
@@ -207,6 +208,7 @@ export default function WordPadField({
   labelClassName,
   label = 'Variant name',
   checkDuplicate = true,
+  nameMax = VALUE_NAME_PROVEN,
 }: {
   identifier: string
   value: string
@@ -222,6 +224,8 @@ export default function WordPadField({
    * which every photo's design and identifier already make unique.
    */
   checkDuplicate?: boolean
+  /** The shop's value-name length, as the form counts it. */
+  nameMax?: number
 }) {
   const { config, model } = useWordPad()
   const [mode, setMode] = useState<OpenWith>(readOpenWith)
@@ -298,7 +302,7 @@ export default function WordPadField({
   const dup = name && checkDuplicate
     ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === name.toLowerCase())
     : undefined
-  const tooLong = name.length > 0 && `${identifier} ${name}`.length > NAME_FIT
+  const tooLong = name.length > 0 && `${identifier} ${name}`.length > nameMax
 
   const say = (s: string, text = value) => setSaid(`${s}. Name: ${text || 'empty'}`)
 
@@ -855,9 +859,9 @@ export default function WordPadField({
           ))}
           {mode === 'pad' && (
             <span
-              className={`ml-auto shrink-0 text-xs ${counted > NAME_FIT ? 'text-bad font-semibold' : 'text-ghost'}`}
+              className={`ml-auto shrink-0 text-xs ${counted > nameMax ? 'text-bad font-semibold' : 'text-ghost'}`}
             >
-              {counted}/{NAME_FIT}
+              {counted}/{nameMax}
             </span>
           )}
         </div>
@@ -869,7 +873,7 @@ export default function WordPadField({
         )}
         {tooLong && (
           <p className="text-xs text-warn">
-            Too long for TikTok’s proven {NAME_FIT} characters. Try “w/” for “with”, or drop a word.
+            Too long for TikTok: buyers see the first {nameMax} characters. Try “w/” for “with”, or drop a word.
           </p>
         )}
         <p className="sr-only" aria-live="polite">
@@ -937,7 +941,7 @@ export default function WordPadField({
                 ? {
                     label: shorten.kind === 'drop' ? `Drop “${shorten.word}”` : 'Shorten',
                     aria: shorten.kind === 'drop' ? `Shorten: drop ${shorten.word}` : 'Shorten the name',
-                    count: `${counted}/${NAME_FIT}`,
+                    count: `${counted}/${nameMax}`,
                   }
                 : null
             }

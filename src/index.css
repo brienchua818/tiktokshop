@@ -506,6 +506,29 @@ button {
   letter-spacing: 0;
 }
 
+/* Studio's stat tiles (Orders, 6 Dec): each figure shrinks to fit its third
+   of the row instead of being cut off. The tile is a size container; the
+   figure is min(design size, tile width / (characters x 0.62 em)). 0.62 is
+   FIT_EM in src/orders/StatTiles.tsx — change both together. */
+.fit-tile {
+  container-type: inline-size;
+}
+.fit-figure {
+  --fit-max: 26px;
+  font-size: min(var(--fit-max), calc(100cqw / (var(--fit-chars, 1) * 0.62)));
+}
+@media (min-width: 400px) {
+  .fit-figure {
+    --fit-max: 32px;
+  }
+}
+/* The cents of a fitted figure: Doto's full stop reads as its comma at phone
+   sizes ("$29,412,55"), Geist Mono's does not, and it is no wider. */
+:root[data-skin='studio'] .fit-cents {
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-weight: 600;
+}
+
 /* ---------------------------------------------------------------------------
    The word pad (Studio only, Brien approved 5 Dec).
 

@@ -6,6 +6,7 @@ import ErrorBoundary, { RootFallback } from './ui/ErrorBoundary'
 import './index.css'
 import { applySkin, readSkin } from './lib/skin'
 import { installRotationReset } from './lib/rotation'
+import VersionLabel from './ui/VersionLabel'
 
 // Before the first paint, so a Studio phone never flashes the Classic look.
 applySkin(readSkin())
@@ -34,6 +35,9 @@ createRoot(root).render(
       <ErrorBoundary fallback={(error) => <RootFallback error={error} />}>
         <App />
       </ErrorBoundary>
+      {/* Which build this is, on every screen (Brien, 6 Dec). Outside the
+          boundary, so a screen that failed to draw still says it. */}
+      <VersionLabel />
     </BrowserRouter>
   </StrictMode>,
 )

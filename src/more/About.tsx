@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError, type DriveLinks } from '../lib/api'
 import Icon from '../ui/Icon'
+import { BUILD, versionLabel } from '../lib/version'
 
 /**
  * What to do when the app says something went wrong.
@@ -57,6 +58,13 @@ export default function About() {
         <p className="text-sm text-fg">TikShop</p>
         <p className="text-xs text-faint">
           Live listing and orders for HOUZE, Table Matters and Painting Matters. Built in-house.
+        </p>
+        <p className="text-xs text-faint">
+          Version:{' '}
+          <span className="text-fg2 tabular-nums" data-testid="about-version">
+            {versionLabel(BUILD)}
+          </span>{' '}
+          <span className="text-ghost">(built, Singapore time · commit)</span>
         </p>
         <p className="text-xs text-faint">
           Backend:{' '}

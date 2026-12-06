@@ -21,6 +21,7 @@ import Icon, { type IconName } from './ui/Icon'
 import ErrorBoundary from './ui/ErrorBoundary'
 import { apply, readChoice, resolve, store, systemPrefersDark, watchSystem, type ThemeChoice } from './lib/theme'
 import { useAppUpdate } from './lib/pwa'
+import { BUILD, compactVersionLabel, isBuildInfo, type BuildInfo } from './lib/version'
 import { useTopRefresh } from './lib/top-refresh'
 import { CheckedAge } from './ui/CheckedAge'
 
@@ -641,6 +642,7 @@ function TopTab({ to, children }: { to: string; children: React.ReactNode }) {
  */
 function UpdateBar() {
   const { ready, apply } = useAppUpdate()
+  const next = useNextVersion(ready)
   if (!ready) return null
 
   return (
@@ -649,9 +651,43 @@ function UpdateBar() {
       className="w-full min-h-11 bg-accent text-fg text-sm font-medium px-4 flex items-center justify-center gap-2 active:scale-[0.995] transition-transform"
     >
       <span>A new version is ready</span>
+      {next && <span className="opacity-80 font-normal tabular-nums">({compactVersionLabel(next)})</span>}
       <span className="opacity-80 font-normal">— tap to update</span>
     </button>
   )
+}
+
+/**
+ * The build "A new version is ready" would update to, read from the
+ * `version.json` the build writes beside the app (vite.config.ts). Optional:
+ * offline, or an answer that is not a newer build, and the bar simply says
+ * what it said before.
+ */
+export function useNextVersion(ready: boolean, current: BuildInfo = BUILD): BuildInfo | null {
+  const [next, setNext] = useState<BuildInfo | null>(null)
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false
+    const timeout = new AbortController()
+    const timer = setTimeout(() => timeout.abort(), 8_000)
+    fetch('/version.json', { cache: 'no-store', signal: timeout.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: unknown) => {
+        if (cancelled || !isBuildInfo(body)) return
+        if (body.commit === current.commit && body.time === current.time) return
+        setNext({ time: body.time, commit: body.commit })
+      })
+      .catch(() => {
+        /* Decorative: the bar works without it. */
+      })
+      .finally(() => clearTimeout(timer))
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      timeout.abort()
+    }
+  }, [ready, current])
+  return next
 }
 
 /**

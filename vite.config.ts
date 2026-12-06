@@ -2,11 +2,46 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { execSync } from 'node:child_process'
 import { WORDPAD_ON } from './src/wordpad/flag.ts'
+import { shortCommit, versionLabel, type BuildInfo } from './src/lib/version.ts'
+
+/**
+ * This build's version, fixed once here so every screen shows the same value
+ * (src/lib/version.ts). Netlify hands the commit in COMMIT_REF; elsewhere git
+ * is asked; with neither it reads "dev".
+ */
+function commitOf(): string {
+  const fromNetlify = shortCommit(process.env.COMMIT_REF)
+  if (fromNetlify) return fromNetlify
+  try {
+    return shortCommit(execSync('git rev-parse --short=7 HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString()) || 'dev'
+  } catch {
+    return 'dev'
+  }
+}
+const BUILD: BuildInfo = { time: new Date().toISOString(), commit: commitOf() }
 
 export default defineConfig({
+  define: {
+    __BUILD_TIME__: JSON.stringify(BUILD.time),
+    __BUILD_COMMIT__: JSON.stringify(BUILD.commit),
+  },
   plugins: [
     react(),
+    {
+      // The same stamp as a file beside the app, so a running (older) build
+      // can say what "A new version is ready" would update it to. Not
+      // precached (the worker caches js/css/html/png/svg only).
+      name: 'tikshop-version-json',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'version.json',
+          source: JSON.stringify({ ...BUILD, label: versionLabel(BUILD) }) + '\n',
+        })
+      },
+    },
     tailwindcss(),
     VitePWA({
       // 'prompt', not 'autoUpdate'. autoUpdate reloads the page the moment a

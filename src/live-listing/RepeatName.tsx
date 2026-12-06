@@ -41,7 +41,8 @@ export function bareName(name: string, identifier: string): string {
  * The last variation saved from this form in this session wins: it is what
  * the operator just did. Before the first save, the newest variation on the
  * listing — `earlier` is oldest first (ListingDetail's earlierNames), so the
- * last one with a name.
+ * last one with a name. earlierNames leaves out variations with no
+ * identifier (made in Seller Center), so those are never offered.
  */
 export function previousName(session: SavedName | null, earlier: readonly EarlierName[]): string {
   const mine = session ? bareName(session.name, session.identifier) : ''
@@ -54,9 +55,17 @@ export function previousName(session: SavedName | null, earlier: readonly Earlie
   return ''
 }
 
-/** Shown only when there is a name to offer and the box does not already hold it. */
+/**
+ * Shown only when there is a name to offer and the box is empty or holds the
+ * start of that name. Once the box holds the whole name, or anything else
+ * (" Blue" added after a tap, or words of their own), it stays hidden, so a
+ * second tap can never wipe what the operator typed.
+ */
 export function offerRepeat(previous: string, typed: string): boolean {
-  return previous !== '' && tidy(typed).toLowerCase() !== previous.toLowerCase()
+  if (!previous) return false
+  const now = tidy(typed).toLowerCase()
+  const want = previous.toLowerCase()
+  return now !== want && want.startsWith(now)
 }
 
 /** Right padding the box takes while the button shows, so typing never runs under it. */

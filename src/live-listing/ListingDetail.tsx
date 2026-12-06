@@ -629,6 +629,22 @@ function SkuForm({
   const [lastSaved, setLastSaved] = useState<(SavedName & { listingId: string }) | null>(null)
   const repeatName = previousName(lastSaved?.listingId === listing.listing_id ? lastSaved : null, earlier)
   const showRepeat = offerRepeat(repeatName, variant)
+  /**
+   * The name "Same" last put in the box, until the operator types. While the
+   * box still holds exactly that, Studio's "Same name as ..." warning stays
+   * quiet: the button would otherwise draw a warning about the very thing it
+   * just did, and the new row would push List down under their thumb.
+   * Typing anything clears it, so a name they type themselves still warns.
+   */
+  const [sameFill, setSameFill] = useState('')
+  const fillSame = (name: string) => {
+    setVariant(name)
+    setSameFill(name)
+  }
+  const typeVariant = (value: string) => {
+    setVariant(value)
+    setSameFill('')
+  }
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const unitCost = useCost()
@@ -667,9 +683,10 @@ function SkuForm({
   // earlier variation of this listing already has.
   const plainName = variant.replace(/\s+/g, ' ').trim()
   const plainTooLong = plainName.length > 0 && `${identifier} ${plainName}`.length > VALUE_NAME_MAX
-  const plainDup = plainName
-    ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
-    : undefined
+  const plainDup =
+    plainName && plainName.toLowerCase() !== sameFill.toLowerCase()
+      ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
+      : undefined
 
   // The product title comes from the listing, unchanged per SKU.
   const productTitle = listing.product_name ?? shop.brand
@@ -936,6 +953,7 @@ function SkuForm({
       setPhotoUrl(null)
       setPhotoBase64(null)
       setVariant('')
+      setSameFill('')
       setPrice('')
       setStock('')
       unitCost.setCost('')
@@ -1050,7 +1068,7 @@ function SkuForm({
                 <input
                   ref={nameInput}
                   value={variant}
-                  onChange={(e) => setVariant(e.target.value)}
+                  onChange={(e) => typeVariant(e.target.value)}
                   inputMode="text"
                   autoComplete="off"
                   autoCorrect="off"
@@ -1060,7 +1078,7 @@ function SkuForm({
                   className={field}
                   style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
                 />
-                {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={setVariant} tone="studio" />}
+                {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={fillSame} tone="studio" />}
               </div>
             </label>
           )
@@ -1272,13 +1290,13 @@ function SkuForm({
           <input
             ref={nameInput}
             value={variant}
-            onChange={(e) => setVariant(e.target.value)}
+            onChange={(e) => typeVariant(e.target.value)}
             placeholder="Variant name — say it, or type it"
             aria-label="Variant name"
             className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
             style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
           />
-          {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={setVariant} tone="classic" />}
+          {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={fillSame} tone="classic" />}
         </div>
         {variant.trim() ? (
           <p className="text-xs font-mono text-muted break-words no-inflate pl-0.5">

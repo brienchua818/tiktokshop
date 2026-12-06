@@ -1685,6 +1685,13 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
             caret: input.selectionStart,
             price: document.querySelector('input[aria-label="Price in Singapore dollars"]')?.value ?? null,
             stock: document.querySelector('input[aria-label="Stock"]')?.value ?? null,
+            // Studio's "Same name as ..." row: must not appear for the name
+            // "Same" itself filled (it would push List under the thumb).
+            dupWarning: [...document.querySelectorAll('p')].some((p) => /^Same name as /.test(p.textContent?.trim() ?? '')),
+            listTop: (() => {
+              const l = [...document.querySelectorAll('button')].find((x) => /^List [A-Z]+\d+$/.test(x.textContent?.trim() ?? ''))
+              return l ? l.getBoundingClientRect().top : null
+            })(),
           }
         })
       const drafts = () =>
@@ -1780,6 +1787,25 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
         for (const [what, a, b] of [['box', shown.input.h, after.input.h], ['name block', shown.block.h, after.block.h], ['box', first.input.h, after.input.h]]) {
           if (Math.abs(a - b) > 0.5) issues.push(`the ${what} is ${Math.round(a)}px tall with the button and ${Math.round(b)}px without`)
         }
+        // Nothing below moves on a tap: no duplicate-name warning row for the
+        // name the button itself filled.
+        if (after.dupWarning) issues.push('a tap brought up the "Same name as" warning row')
+        if (shown.listTop !== null && after.listTop !== null && Math.abs(shown.listTop - after.listTop) > 0.5) {
+          issues.push(`a tap moved List from ${Math.round(shown.listTop)}px to ${Math.round(after.listTop)}px`)
+        }
+
+        // Adding a colour keeps it hidden, so a second tap cannot wipe the
+        // colour; and it is never offered over words of the operator's own.
+        await page.keyboard.type(' Blue')
+        await page.waitForTimeout(200)
+        const extended = await measure()
+        if (extended.value !== `${SAVED} Blue`) issues.push(`typing after a tap gave ${JSON.stringify(extended.value)}, not appended`)
+        if (extended.button) issues.push('the button came back after a colour was added: a second tap would wipe it')
+        if (extended.padRight > 40) issues.push(`the box took ${extended.padRight}px of right padding back while the colour was typed`)
+        await page.locator('input[aria-label="Variant name"]').fill('Red')
+        await page.waitForTimeout(200)
+        const own = await measure()
+        if (own.button) issues.push('the button is offered over words the operator typed ("Red"): a tap would replace them')
       } catch (e) {
         issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
       }
@@ -1788,7 +1814,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
         console.log(`FAIL ${label}`)
         issues.forEach((i) => console.log(`       ${i}`))
       } else {
-        console.log(`ok   ${label}: offers the listing's newest, then the name just saved; a tap fills it, caret at the end, no save, no extra height`)
+        console.log(`ok   ${label}: offers the listing's newest, then the name just saved; a tap fills it, caret at the end, no save, no extra height, no warning row; hidden once a colour is added or over own words`)
       }
       await context.close()
     }

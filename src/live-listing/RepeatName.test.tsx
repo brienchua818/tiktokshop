@@ -61,10 +61,21 @@ describe('offerRepeat', () => {
   it('hides with nothing to offer, and when the box already holds the name', () => {
     expect(offerRepeat('', '')).toBe(false)
     expect(offerRepeat('Teal tray', '')).toBe(true)
+    expect(offerRepeat('Teal tray', '   ')).toBe(true)
     expect(offerRepeat('Teal tray', 'Teal')).toBe(true)
+    expect(offerRepeat('Teal tray', ' teal  T')).toBe(true)
     expect(offerRepeat('Teal tray', 'Teal tray')).toBe(false)
     expect(offerRepeat('Teal tray', '  teal   TRAY ')).toBe(false)
-    expect(offerRepeat('Teal tray', 'Teal tray blue')).toBe(true)
+  })
+
+  it('stays hidden once a colour is added, so a second tap cannot wipe it', () => {
+    expect(offerRepeat('Teal tray', 'Teal tray blue')).toBe(false)
+    expect(offerRepeat('Showroom Floor Lamp', 'Showroom Floor Lamp Blue')).toBe(false)
+  })
+
+  it('is not offered over words of their own, so a tap cannot replace them', () => {
+    expect(offerRepeat('Showroom Floor Lamp', 'Red')).toBe(false)
+    expect(offerRepeat('220x270cm - Quilt', '220x200')).toBe(false)
   })
 })
 
@@ -239,9 +250,22 @@ describe.each(['studio', 'classic'] as const)('"Same" in the Variant name box (%
     expect(repeat()).toBeNull()
     expect(name().style.paddingRight).toBe('')
 
-    // Appending a colour brings it back, so it can be undone the same way.
+    // Adding a colour keeps it hidden and the padding off: a second tap
+    // cannot wipe the colour.
     await act(async () => type(name(), '220x270cm - Quilt blue'))
+    expect(repeat()).toBeNull()
+    expect(name().style.paddingRight).toBe('')
+    // Back to the start of the name: offered again.
+    await act(async () => type(name(), '220x'))
     expect(repeat()).not.toBeNull()
+  })
+
+  it('is not offered over words of their own', async () => {
+    await render()
+    await save('Teal tray')
+    await act(async () => type(name(), 'Red'))
+    expect(repeat()).toBeNull()
+    expect(name().value).toBe('Red')
   })
 
   it('adds no row: the button sits inside the box wrapper', async () => {
@@ -252,5 +276,29 @@ describe.each(['studio', 'classic'] as const)('"Same" in the Variant name box (%
     expect(b.className).toContain('absolute')
     expect(b.className).toContain('inset-y-0')
     expect(b.className).toContain('min-w-11')
+  })
+})
+
+describe('"Same" and the duplicate-name warning (studio)', () => {
+  beforeEach(() => setSkin('studio'))
+  const warning = () => [...el.querySelectorAll('p')].find((p) => /^Same name as /.test(p.textContent ?? '')) ?? null
+
+  it('does not warn about the name it just filled, but does once the operator types it', async () => {
+    h.live = {
+      listing_id: 'L1', title: 'Quilts', product_status: 'ACTIVATE', audit_reasons: [], variations_on_tiktok: 1,
+      max_skus: 100, checked_at: new Date().toISOString(),
+      variants: [liveVariant('B15', 'B15 Showroom Floor Lamp', '2026-12-05T02:00:00Z')],
+    }
+    await render()
+    await act(async () => repeat()!.click())
+    await flush()
+    expect(name().value).toBe('Showroom Floor Lamp')
+    expect(warning()).toBeNull()
+    // A colour added: still no warning (it is a new name now).
+    await act(async () => type(name(), 'Showroom Floor Lamp Blue'))
+    expect(warning()).toBeNull()
+    // The same name typed by hand still warns, as before.
+    await act(async () => type(name(), 'Showroom Floor Lamp'))
+    expect(warning()?.textContent).toContain('B15')
   })
 })

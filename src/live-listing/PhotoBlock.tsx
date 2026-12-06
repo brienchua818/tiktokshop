@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import Icon from '../ui/Icon'
 import { useCamera } from './useCamera'
+import FocusTap from './FocusTap'
 import { useSkin } from '../lib/skin'
 
 /**
@@ -76,6 +77,8 @@ export default function PhotoBlock({
                   Starting…
                 </span>
               )}
+              {/* Tap to focus: Chrome on Android only, nothing on iOS. */}
+              <FocusTap camera={camera} ring={32} />
             </div>
           </div>
         ) : preview ? (
@@ -136,9 +139,14 @@ export default function PhotoBlock({
       <LibraryInput camera={camera} />
 
       {camera.error && <p className="text-xs text-bad">{camera.error}</p>}
+      {/* A hint, never a block: the photo is already kept. */}
+      {camera.blurry && preview && !camera.live && <p className="text-xs text-warn">{BLURRY_HINT}</p>}
     </div>
   )
 }
+
+/** The blurry-shot hint, one wording everywhere (useCamera's `blurry`). */
+export const BLURRY_HINT = 'Looks blurry — retake?'
 
 type Camera = ReturnType<typeof useCamera>
 
@@ -225,6 +233,8 @@ function StudioPhotoBlock({
                 Starting…
               </span>
             )}
+            {/* Tap to focus, above the button strip (Chrome on Android). */}
+            <FocusTap camera={camera} className={tapArea} />
           </>
         ) : preview ? (
           <>
@@ -256,6 +266,17 @@ function StudioPhotoBlock({
           <span className="pointer-events-none absolute top-3 left-3 h-[30px] px-3 rounded-full bg-ink/80 border border-line3 font-mono text-xs flex items-center gap-1.5">
             <span className="text-muted">Next</span>
             <span className="text-identifier font-semibold">{identifier}</span>
+          </span>
+        )}
+
+        {/* The shot scored well below the session's others. A hint over the
+            photo, where the eye is; Retake is right below it. Not a control. */}
+        {camera.blurry && preview && !camera.live && (
+          <span
+            role="status"
+            className="pointer-events-none absolute top-3 right-3 h-[30px] px-3 rounded-full bg-ink/80 border border-warn-line text-xs text-warn whitespace-nowrap flex items-center"
+          >
+            {BLURRY_HINT}
           </span>
         )}
 

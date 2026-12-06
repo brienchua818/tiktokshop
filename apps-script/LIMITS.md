@@ -82,6 +82,15 @@ the hard way, it goes here the same day, with the code that hit it.
 | --- | --- | --- | --- |
 | Default request deadline | **None.** A stalled `fetch` waits for ever | WHATWG Fetch | Every backend call carries an `AbortController` deadline: reads 25 s, `listingState` 40 s, push 120 s, sync 180 s, export 240 s (`src/lib/script-api.ts`). A timeout is status 0 + code `TIMEOUT`: outcome unknown, retryable. "Checking…" sat for two minutes on 7 Sep before this. |
 
+## In-app camera (browser)
+
+| Limit | Value | Source | Where handled |
+| --- | --- | --- | --- |
+| Full photo (`ImageCapture.takePhoto`) | Safari / iOS **18.4+** (earlier: none); Chrome on Android 59+. Safari, asked no size, picks the camera's **smallest** photo size | MDN browser-compat-data; WebKit `AVVideoCaptureSource.mm` (setMaxPhotoDimensions); WebKit blog, Safari 18.4 | `src/capture/shot.ts`: asks for the largest size offered, capped at 4032x3024; no ImageCapture, a failure, or no photo within **4 s** falls back to the sharpest of three video frames. Two failures on one camera and it stops asking that camera. |
+| Photos in flight | Safari before mid-2026 rejects a second `takePhoto` while one is pending ("Internal error"); queuing landed in WebKit 312508 (Apr 2026) | WebKit bugs 312508 | One photo at a time per camera track (`takeStill` returns null while busy); a tap meanwhile uses its own frames. |
+| Focus control | **None on iOS / iPadOS** (focusMode, pointsOfInterest, exposure unimplemented in WebKit). Chrome on Android: `pointsOfInterest` + `focusMode: 'continuous'`; `'single-shot'` is listed but never triggers the lens | WebKit `MediaTrackConstraints.idl`; Chromium `VideoCaptureCamera2.java` | Tap to focus is shown only where `pointsOfInterest` and continuous focus are both offered (`canFocusAtPoint`); nothing is drawn on an iPhone or iPad. |
+| Canvas memory (iOS Safari) | ~16.7 MP per canvas, and a total cap across canvases; freed lazily | WebKit; observed 29 Nov and 5 Dec (Bulk Add) | Never a full-photo canvas: the photo is decoded to a bitmap, cropped and scaled into the 1080 px square in one draw, and the bitmap closed. Every grabbed square is set to 0x0 once it is not the one kept; sharpness is scored on one shared 256 px canvas. |
+
 ## Netlify
 
 | Limit | Value | Source | Where handled |

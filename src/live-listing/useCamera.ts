@@ -1,13 +1,33 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  captureFrame,
+  canFocusAtPoint,
   describeMediaError,
+  focusAtPoint,
   grabSquare,
+  keepFocusing,
   openCamera,
   stopStream,
+  tapToFramePoint,
   toSquareJpeg,
+  videoTrackOf,
   waitForFrame,
 } from '../capture/camera'
+import { acquire, develop, discard } from '../capture/shot'
+import { looksBlurry, sharpnessOfBlob } from '../capture/sharpness'
+
+/**
+ * Sharpness of this page's recent camera shots, for the blurry hint: a shot
+ * is judged against the others of the day's session, not a fixed bar (a plain
+ * sheet has few edges and would always look "blurry" to one). Module-level so
+ * it outlives one SKU's photo block.
+ */
+const recentScores: number[] = []
+const RECENT_MAX = 20
+
+/** After a tap to focus, the shutter waits this long for the lens to get there. */
+export const FOCUS_SETTLE_MS = 400
+/** How long the focus ring stays on screen. */
+const RING_MS = 900
 
 /**
  * Photo capture, in-app — the logic, with no opinion about layout.
@@ -22,6 +42,13 @@ import {
  *     a real state rather than a guess;
  *   - the stream is always released, or the phone's camera indicator stays lit
  *     and the battery drains through a three-hour stream.
+ *
+ * And the shutter takes a real photo, not a copy of the preview (Brien, 6 Dec:
+ * "the photos all come out hazy"): ImageCapture.takePhoto() where the browser
+ * has it (Safari 18.4+, Chrome on Android), else the sharpest of three
+ * frames (capture/shot.ts). Tap to focus where the camera takes a point
+ * (Chrome on Android; iOS gives a web page no focus control), and a hint,
+ * never a block, when a shot scores well below the session's others.
  *
  * Two routes on purpose. The live camera is the fast path with the product in
  * hand; the file input is the fallback, because some in-app browsers block
@@ -66,6 +93,30 @@ export function useCamera(
    * with each tap instead of lagging behind the encodes.
    */
   const [pending, setPending] = useState(0)
+  /**
+   * The last camera shot scored well below this session's others, or is a
+   * smear outright. A hint only ("Looks blurry — retake?"): the photo is
+   * kept either way, and the next shot or a library photo clears it.
+   */
+  const [blurry, setBlurry] = useState(false)
+  /** This camera takes a tap to focus (Chrome on Android; never iOS). */
+  const [focusable, setFocusable] = useState(false)
+  /** Where the last tap to focus landed, in % of the preview, for its ring. */
+  const [focusRing, setFocusRing] = useState<{ x: number; y: number; key: number } | null>(null)
+  const focusedAt = useRef(-Infinity)
+  /** Scores in flight belong to the shot that started them; a newer shot wins. */
+  const shotSeq = useRef(0)
+  /**
+   * Single mode: a shot is being taken. A full photo can take a second, and a
+   * second tap on Take meanwhile must not add a second photo.
+   */
+  const shooting = useRef(false)
+
+  useEffect(() => {
+    if (!focusRing) return
+    const t = setTimeout(() => setFocusRing(null), RING_MS)
+    return () => clearTimeout(t)
+  }, [focusRing])
 
   useEffect(() => {
     alive.current = true
@@ -87,6 +138,7 @@ export function useCamera(
         streamRef.current = null
         setLive(false)
         setReady(false)
+        setFocusable(false)
       }
     }
     document.addEventListener('visibilitychange', onVisibility)
@@ -106,7 +158,13 @@ export function useCamera(
     })
 
     waitForFrame(video)
-      .then(() => !cancelled && setReady(true))
+      .then(() => {
+        if (cancelled) return
+        setReady(true)
+        const track = videoTrackOf(stream)
+        setFocusable(canFocusAtPoint(track))
+        void keepFocusing(track)
+      })
       .catch((e: unknown) => {
         if (cancelled) return
         setError(e instanceof Error ? e.message : String(e))
@@ -135,7 +193,9 @@ export function useCamera(
     }
     starting.current = true
     setError('')
+    setBlurry(false)
     setReady(false)
+    setFocusable(false)
     if (continuous) setOpening(true)
     try {
       const stream = await openCamera()
@@ -174,52 +234,112 @@ export function useCamera(
     streamRef.current = null
     setLive(false)
     setReady(false)
+    setFocusable(false)
+    setFocusRing(null)
+  }
+
+  /**
+   * Judge the shot just handed over, without holding anything up. Only the
+   * newest shot's verdict is shown.
+   */
+  function judge(blob: Blob, seq: number) {
+    void sharpnessOfBlob(blob).then((score) => {
+      if (!Number.isFinite(score)) return
+      const verdict = looksBlurry(score, recentScores)
+      recentScores.push(score)
+      if (recentScores.length > RECENT_MAX) recentScores.shift()
+      if (alive.current && seq === shotSeq.current) setBlurry(verdict)
+    })
+  }
+
+  /**
+   * A tap on the live preview: focus there, where the camera can be told
+   * (Chrome on Android). `box` is the tapped element's rectangle; the video
+   * fills it object-fit: cover.
+   */
+  function focusAt(clientX: number, clientY: number, box: DOMRect) {
+    const video = videoRef.current
+    const track = videoTrackOf(streamRef.current)
+    if (!focusable || !video || !track) return
+    const tapX = clientX - box.left
+    const tapY = clientY - box.top
+    const point = tapToFramePoint(tapX, tapY, box, { width: video.videoWidth, height: video.videoHeight })
+    focusedAt.current = Date.now()
+    setFocusRing({ x: (tapX / box.width) * 100, y: (tapY / box.height) * 100, key: focusedAt.current })
+    void focusAtPoint(track, point.x, point.y)
   }
 
   async function shoot() {
-    if (!videoRef.current) return
+    const video = videoRef.current
+    if (!video) return
+    const seq = ++shotSeq.current
+    setBlurry(false)
+    const stream = streamRef.current
+    const track = videoTrackOf(stream)
+    // The burst stops when this stream does (Done, Cancel, backgrounded).
+    const live = () => streamRef.current === stream && stream !== null
     if (continuous) {
       // The frame is taken now, at the tap, not when the shots before it have
       // finished encoding: by then the next item may be in front of the lens,
-      // or Done may have stopped the stream (review, 5 Dec). Only the encode
-      // and the hand-over wait their turn, so tiles keep shutter order.
+      // or Done may have stopped the stream (review, 5 Dec). The full photo
+      // (or the sharper frames) is started at once too; only the encode and
+      // the hand-over wait their turn, so tiles keep shutter order.
       let square: HTMLCanvasElement
       try {
-        square = grabSquare(videoRef.current)
+        square = grabSquare(video)
       } catch (e: unknown) {
         setError(e instanceof Error ? e.message : String(e))
         return
       }
       setPending((n) => n + 1)
+      const shot = acquire(video, track, square, { live })
       const next = chain.current.then(async () => {
         try {
-          const blob = await toSquareJpeg(square)
+          const blob = await develop(await shot)
           if (!alive.current) return
           await onCapture(blob)
+          judge(blob, seq)
         } catch (e: unknown) {
           if (alive.current) setError(e instanceof Error ? e.message : String(e))
         } finally {
-          // Release the backing store now (iOS frees canvases lazily).
-          square.width = 0
-          square.height = 0
           if (alive.current) setPending((n) => n - 1)
         }
       })
       chain.current = next
       return next
     }
+    if (shooting.current) return
+    shooting.current = true
     try {
-      const blob = await captureFrame(videoRef.current)
+      // Waits rather than refusing. Being half a second early is not a
+      // mistake worth making someone repeat mid-broadcast.
+      await waitForFrame(video)
+      // Just tapped to focus: give the lens its moment first.
+      const settle = focusedAt.current + FOCUS_SETTLE_MS - Date.now()
+      if (settle > 0) await new Promise((r) => setTimeout(r, settle))
+      const shot = await acquire(video, track, grabSquare(video), { live })
+      // Cancel (or Back) while the photo was being taken: it is not wanted.
+      if (!live()) {
+        discard(shot)
+        return
+      }
+      const blob = await develop(shot)
       stop()
       await onCapture(blob)
+      judge(blob, seq)
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      shooting.current = false
     }
   }
 
   async function fromFile(file: File | undefined) {
     if (!file) return
     setError('')
+    // A library photo is the operator's own choice: no verdict on it.
+    shotSeq.current++
+    setBlurry(false)
     try {
       // Re-encoded through the same square-crop path, so a gallery photo and a
       // live capture reach TikTok identically.
@@ -229,5 +349,21 @@ export function useCamera(
     }
   }
 
-  return { live, ready, opening, pending, error, videoRef, fileRef, start, stop, shoot, fromFile }
+  return {
+    live,
+    ready,
+    opening,
+    pending,
+    error,
+    blurry,
+    focusable,
+    focusRing,
+    videoRef,
+    fileRef,
+    start,
+    stop,
+    shoot,
+    focusAt,
+    fromFile,
+  }
 }

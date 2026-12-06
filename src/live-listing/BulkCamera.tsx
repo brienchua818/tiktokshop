@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCamera } from './useCamera'
 import { ActionButton } from './PhotoBlock'
+import FocusTap from './FocusTap'
 
 /**
  * Studio Bulk Add's camera: the single listing's viewfinder, shooting a batch.
@@ -159,6 +160,8 @@ export default function BulkCamera({
                 className="absolute inset-0 w-full h-full object-cover bg-black"
               />
             )}
+            {/* Tap to focus, above the buttons (Chrome on Android only). */}
+            <FocusTap camera={camera} className="absolute inset-x-0 top-0 bottom-[4.5rem]" />
             {(camera.opening || (camera.live && !camera.ready)) && (
               <span className="absolute inset-x-0 top-0 bottom-[4.5rem] flex items-center justify-center text-xs text-white/80">
                 Starting…
@@ -238,6 +241,11 @@ export default function BulkCamera({
             </div>
           )}
           {camera.live && camera.error && <p className="text-xs text-bad">{camera.error}</p>}
+          {/* The last shot scored well below the batch's others. A hint: it is
+              in the batch either way, and the next shot clears it. */}
+          {camera.blurry && (
+            <p className="bulk-camera-square mx-auto text-xs text-warn">Last photo looks blurry — retake?</p>
+          )}
         </div>
       )}
     </div>

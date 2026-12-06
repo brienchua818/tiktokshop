@@ -11,27 +11,40 @@
  * Pure: in place on canvas RGBA pixels, integer maths per pixel, the same
  * answer every time, no libraries. Tuned in the scratchpad (6 Dec) on nine
  * real listing photos (quilts, sheet sets, pouches and patchwork on stone
- * floors under mixed indoor light) and six made-worse copies: none came out
- * worse. ~21 ms at 1080 x 1080 in desktop Chromium, ~106 ms at 4x CPU
- * throttle. Caveat carried from that run: the real photos were already the
- * phone's processed, once-compressed 1080 JPEGs; fresh stills were not tried.
+ * floors under mixed indoor light), made-worse copies of them, and, after
+ * the review, fabrics of one colour filling the frame (pastel, cream, navy,
+ * maroon, grey, mustard, red print), a backlit and a noisy dim photo. ~20-90
+ * ms at 1080 x 1080 in desktop Chromium. Caveat: the real photos were
+ * already the phone's processed, once-compressed 1080 JPEGs; fresh stills
+ * were not tried.
+ *
+ * Its rule: when it cannot tell, it leaves the photo as shot. A listing
+ * photo that misstates the product's colour is a returns risk; one a little
+ * less bright than it could be is not.
  *
  * Steps, in order:
- *   1. White balance from near-neutral pixels (stone floor, white cotton),
- *      found against the current estimate of the light three times with
- *      tightening limits, so a strong tungsten cast is still found. The cast
- *      is split into temperature (limited ~±22%) and tint (~±4%), so a pink
- *      or green fabric is never "corrected" to grey, and it is only applied
- *      when enough of the picture is neutral (none below 12%, full from 35%).
- *   2. Levels: black point from each pixel's darkest channel (a maroon or
- *      navy is not pushed more saturated), white point from luma, never
- *      stretched from below 190 (at most x1.34), with a highlight shoulder
- *      that keeps white quilting from clipping.
- *   3. Midtone lift only when the photo is under-exposed (its brightest parts
- *      are dim too). A dark fabric in a well-exposed photo stays dark.
+ *   1. White balance only from pixels near-grey AS SHOT (stone floor, white
+ *      cotton), refined twice against the light as estimated. A stronger
+ *      cast looks exactly like a cream or pastel fabric, so it is left (the
+ *      phone's own white balance has removed most of it). The cast is split
+ *      into temperature (limited ~±8%) and tint (~±4%), half of it removed,
+ *      and only when enough of the picture is neutral (none below 3%, full
+ *      from 15%); less when "neutral" is most of a flat frame (a pale fabric).
+ *   2. Levels: black point from each pixel's darkest channel, only from real
+ *      shadows (none for a photo without them); white point from luma and
+ *      the brightest channel together (a mustard or red is not pushed past
+ *      white in one channel), never stretched from below 190, with a
+ *      highlight shoulder that keeps white quilting from clipping. Blown
+ *      pixels (a window) are left out of the measure. A frame with a narrow
+ *      range of light (one fabric filling it) is not stretched at all.
+ *   3. Midtone lift only when the photo is under-exposed (its brightest
+ *      unblown parts are dim too), and not for one fabric filling the frame.
  *   4. Vibrance: weak colours boosted more than strong ones, fading out in
- *      near-whites and near-blacks.
- *   5. Clarity: gentle midtone local contrast against a ~14 px soft blur.
+ *      near-whites and near-blacks; less when no neutral vouches for the
+ *      colours.
+ *   5. Clarity: gentle midtone local contrast against a ~16 px soft blur,
+ *      its difference capped so strong edges get no halo, and less when the
+ *      photo was lifted (it would lift the noise too).
  *   6. Sharpening: off by default (the full photos are already sharp).
  *
  * Assumes a little-endian platform (every phone and tablet this runs on): the
@@ -44,32 +57,53 @@ export interface EnhanceOptions {
   wbStrength: number
   /** Per-channel white-balance gain limit (and 1/x below). */
   wbMaxGain: number
-  /** Largest amber/blue cast believed, log units (~±22%). */
+  /** Largest amber/blue cast believed, log units (~±8%). */
   wbMaxTemp: number
   /** Largest green/magenta cast believed, log units (~±4%). */
   wbMaxTint: number
+  /**
+   * How grey a pixel must be, as shot, to count as neutral: (max - min) / max
+   * at most this. Strict, so a pastel or cream FABRIC is not taken for a grey
+   * lit by coloured light (review, 6 Dec: pink went lilac, beige went white).
+   */
+  wbNeutralThresh: number
   /** Neutral share of the picture below which white balance is left alone ... */
   wbNeutralLo: number
   /** ... and from which it runs at full strength. */
   wbNeutralHi: number
+  /**
+   * When neutrals cover more than this share of a flat picture (one fabric
+   * filling the frame, see flatRange), they may be a pale fabric rather than
+   * greys, and are trusted less, down to none when they cover all of it.
+   */
+  wbDominant: number
   blackPct: number
   whitePct: number
-  /** Never lift the black point above this (0-255). */
+  /** Most the black point is lifted; it fades back to 0 as the darkest parts get lighter (0-255). */
   maxBlack: number
   /** Never stretch the whites from below this (0-255). */
   minWhite: number
+  /**
+   * Luma range (99.5th - 0.5th percentile) under which a photo is taken to be
+   * one fabric filling the frame and is not stretched or lifted at all, ...
+   */
+  flatRange: number
+  /** ... and from which the full stretch and lift apply. */
+  fullRange: number
   /** Median luma aimed at when the photo is dark (0-1). */
   targetMid: number
   /** How far towards targetMid. */
   midPull: number
   /** Strongest midtone lift. */
   minGamma: number
-  /** 99.5th percentile luma at or above this: exposed fine, no midtone lift. */
+  /** 99.5th percentile luma (blown pixels left out) at or above this: exposed fine, no midtone lift. */
   exposedHi: number
   /** Where the highlight shoulder starts (0-1). */
   knee: number
   vibrance: number
   clarity: number
+  /** Largest local difference (grey levels) clarity works on, so strong edges get no halo. */
+  clarityClamp: number
   /** Luma sharpening amount; 0 is off. */
   sharpen: number
   /** Differences under this many grey levels are not sharpened (noise). */
@@ -77,16 +111,20 @@ export interface EnhanceOptions {
 }
 
 export const ENHANCE_DEFAULTS: Readonly<EnhanceOptions> = Object.freeze({
-  wbStrength: 0.7,
+  wbStrength: 0.5,
   wbMaxGain: 1.15,
-  wbMaxTemp: 0.2,
+  wbMaxTemp: 0.08,
   wbMaxTint: 0.04,
-  wbNeutralLo: 0.12,
-  wbNeutralHi: 0.35,
+  wbNeutralThresh: 0.12,
+  wbNeutralLo: 0.03,
+  wbNeutralHi: 0.15,
+  wbDominant: 0.6,
   blackPct: 0.004,
   whitePct: 0.995,
-  maxBlack: 32,
+  maxBlack: 18,
   minWhite: 190,
+  flatRange: 50,
+  fullRange: 100,
   targetMid: 0.5,
   midPull: 0.5,
   minGamma: 0.8,
@@ -94,6 +132,7 @@ export const ENHANCE_DEFAULTS: Readonly<EnhanceOptions> = Object.freeze({
   knee: 0.93,
   vibrance: 0.22,
   clarity: 0.14,
+  clarityClamp: 24,
   sharpen: 0,
   sharpThresh: 3,
 })
@@ -106,14 +145,29 @@ export interface EnhanceReport {
   light?: [number, number, number]
   /** Share of sampled pixels taken as neutral (0-1). */
   neutralShare?: number
+  /** How far the white balance was trusted (0-1). */
+  wbTrust?: number
   /** White-balance gains applied, R G B. */
   gains?: [number, number, number]
-  levels?: { lo: number; hi: number; med: number; black: number; white: number; gamma: number }
+  levels?: {
+    lo: number
+    hi: number
+    med: number
+    black: number
+    white: number
+    gamma: number
+    /** 0 (one flat fabric: levels left alone) to 1 (full stretch). */
+    stretch: number
+  }
+  /** Clarity and vibrance as used, after the photo's own limits. */
+  clarity?: number
+  vibrance?: number
 }
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
 
 /**
  * Enhance RGBA pixels in place (canvas ImageData order). Alpha is kept.
@@ -126,34 +180,84 @@ export function enhance(
   height: number,
   options: Partial<EnhanceOptions> = {},
 ): EnhanceReport {
+  const plan = planEnhance(data, width, height, options)
+  plan.run?.(0, Math.floor(height))
+  return plan.report
+}
+
+/** What planEnhance measured, and the full-size pass to run over rows [y0, y1). */
+export interface EnhancePlan {
+  report: EnhanceReport
+  /** Absent when nothing is to be done (report.applied false). Rows may be run in any bands, each once. */
+  run?: (y0: number, y1: number) => void
+}
+
+/**
+ * The measuring half of enhance(): everything but the full-size pass, which
+ * is handed back to run in row bands, so a caller on the main thread can let
+ * a tap in between bands (review, 6 Dec: Bulk Add's shutter waited for it).
+ * The pixels must not change between this and the last band. With
+ * sharpening on, the tone curve is applied here already.
+ */
+export function planEnhance(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options: Partial<EnhanceOptions> = {},
+): EnhancePlan {
   const o: EnhanceOptions = { ...ENHANCE_DEFAULTS, ...options }
   const w = Math.floor(width)
   const h = Math.floor(height)
   const n = w * h
-  if (!(w > 0 && h > 0)) return { applied: false, skipped: 'empty' }
-  if (data.length < n * 4) return { applied: false, skipped: 'short buffer' }
-  if (!LITTLE_ENDIAN) return { applied: false, skipped: 'big-endian' }
-  if (data.byteOffset % 4 !== 0) return { applied: false, skipped: 'unaligned' }
+  if (!(w > 0 && h > 0)) return { report: { applied: false, skipped: 'empty' } }
+  if (data.length < n * 4) return { report: { applied: false, skipped: 'short buffer' } }
+  if (!LITTLE_ENDIAN) return { report: { applied: false, skipped: 'big-endian' } }
+  if (data.byteOffset % 4 !== 0) return { report: { applied: false, skipped: 'unaligned' } }
 
-  // ---- 1. White balance, from near-neutral pixels sampled 1 in 9 ----
+  // ---- 1. White balance, from near-grey pixels sampled 1 in 9 ----
   const step = 3
   const ns = Math.ceil(h / step) * Math.ceil(w / step)
   const SR = new Uint8Array(ns)
   const SG = new Uint8Array(ns)
   const SB = new Uint8Array(ns)
+  const rawHist = new Uint32Array(256)
   let cnt = 0
   for (let y = 0; y < h; y += step) {
     for (let x = 0, i = y * w * 4; x < w; x += step, i += 4 * step) {
-      SR[cnt] = data[i] as number
-      SG[cnt] = data[i + 1] as number
-      SB[cnt] = data[i + 2] as number
+      const r = data[i] as number
+      const g = data[i + 1] as number
+      const b = data[i + 2] as number
+      SR[cnt] = r
+      SG[cnt] = g
+      SB[cnt] = b
+      ;(rawHist[(77 * r + 150 * g + 29 * b) >> 8] as number)++
       cnt++
     }
   }
+  const pct = (hg: Uint32Array, p: number, total: number) => {
+    const target = p * total
+    let a = 0
+    for (let v = 0; v < 256; v++) {
+      a += hg[v] as number
+      if (a >= target) return v
+    }
+    return 255
+  }
+  // One fabric filling the frame (navy, maroon, a grey or pastel sheet) has a
+  // narrow range of light however well it is exposed; a scene has light and
+  // dark in it. 0 (flat) to 1 (a full scene).
+  const sceneOf = (range: number) =>
+    o.fullRange > o.flatRange ? clamp01((range - o.flatRange) / (o.fullRange - o.flatRange)) : range >= o.flatRange ? 1 : 0
+  const rawScene = sceneOf(pct(rawHist, o.whitePct, cnt) - pct(rawHist, 1 - o.whitePct, cnt))
+  // Only pixels grey AS SHOT count. A stronger cast and a cream or pastel
+  // fabric look the same to a camera, and calling the product's own colour a
+  // cast misstates it (a returns risk), so a frame with nothing near-grey in
+  // it keeps its colour; the phone's own white balance has already removed
+  // most of any cast. Then refined twice against the light as estimated.
   let eR = 1
   let eB = 1
   let neutralShare = 0
-  for (const thr of [0.3, 0.2, 0.13]) {
+  for (const thr of [o.wbNeutralThresh, o.wbNeutralThresh * 0.85, o.wbNeutralThresh * 0.7]) {
     let sR = 0
     let sG = 0
     let sB = 0
@@ -162,7 +266,6 @@ export function enhance(
       const R0 = SR[k] as number
       const G0 = SG[k] as number
       const B0 = SB[k] as number
-      // Neutral against the light as estimated so far.
       const r = R0 / eR
       const g = G0
       const b = B0 / eB
@@ -192,7 +295,13 @@ export function enhance(
   }
   // Remove part of the cast; none when too little of the picture is neutral to trust it.
   const span = o.wbNeutralHi - o.wbNeutralLo
-  const trust = span > 0 ? Math.max(0, Math.min(1, (neutralShare - o.wbNeutralLo) / span)) : neutralShare >= o.wbNeutralLo ? 1 : 0
+  let trust = span > 0 ? clamp01((neutralShare - o.wbNeutralLo) / span) : neutralShare >= o.wbNeutralLo ? 1 : 0
+  // Most of a flat frame "neutral": likely one pale fabric filling it (a
+  // pale pink went white), so believe it less.
+  if (neutralShare > o.wbDominant) {
+    const dominance = clamp01((neutralShare - o.wbDominant) / (1 - o.wbDominant + 1e-9))
+    trust *= 1 - dominance * (1 - rawScene)
+  }
   const kWB = o.wbStrength * trust
   const limit = (v: number) => Math.min(o.wbMaxGain, Math.max(1 / o.wbMaxGain, v))
   let gR = limit(Math.pow(eR, -kWB))
@@ -205,34 +314,50 @@ export function enhance(
   gB /= mean
 
   // ---- 2. Levels from the white-balanced samples ----
+  // Blown pixels (a window, a lamp) are left out of the measure when there is
+  // enough else, so a bright window does not hide that the product is dim.
   const hist = new Uint32Array(256)
   const hMin = new Uint32Array(256)
+  const hMax = new Uint32Array(256)
+  let unblown = 0
+  for (let k = 0; k < cnt; k++) if ((SR[k] as number) < 250 && (SG[k] as number) < 250 && (SB[k] as number) < 250) unblown++
+  const dropBlown = unblown >= cnt * 0.2
+  let counted = 0
   for (let k = 0; k < cnt; k++) {
-    const r = Math.min(255, (SR[k] as number) * gR)
-    const g = Math.min(255, (SG[k] as number) * gG)
-    const b = Math.min(255, (SB[k] as number) * gB)
+    const R0 = SR[k] as number
+    const G0 = SG[k] as number
+    const B0 = SB[k] as number
+    if (dropBlown && (R0 >= 250 || G0 >= 250 || B0 >= 250)) continue
+    const r = Math.min(255, R0 * gR)
+    const g = Math.min(255, G0 * gG)
+    const b = Math.min(255, B0 * gB)
     ;(hist[(0.299 * r + 0.587 * g + 0.114 * b) | 0] as number)++
     ;(hMin[Math.min(r, g, b) | 0] as number)++
+    ;(hMax[Math.max(r, g, b) | 0] as number)++
+    counted++
   }
-  const pct = (hg: Uint32Array, p: number) => {
-    const target = p * cnt
-    let a = 0
-    for (let v = 0; v < 256; v++) {
-      a += hg[v] as number
-      if (a >= target) return v
-    }
-    return 255
-  }
-  const lo = pct(hMin, o.blackPct)
-  const hi = pct(hist, o.whitePct)
-  const med = pct(hist, 0.5)
-  const black = Math.max(0, Math.min(o.maxBlack, lo - 2))
-  const white = Math.min(255, Math.max(o.minWhite, hi + 1))
+  const lo = pct(hMin, o.blackPct, counted)
+  const hi = pct(hist, o.whitePct, counted)
+  const hiMax = pct(hMax, o.whitePct, counted)
+  const med = pct(hist, 0.5, counted)
+  const lumaLo = pct(hist, 1 - o.whitePct, counted)
+  // Stretching one fabric filling the frame would misstate its colour (navy
+  // went royal blue, a grey sheet went white): full levels only for a scene
+  // with both light and dark in it.
+  const stretch = sceneOf(hi - lumaLo)
+  // Black point: lift only real shadows; a photo with none is not hazy, and a
+  // charcoal product on a white sheet stays charcoal.
+  const black0 = lo <= o.maxBlack + 2 ? Math.max(0, lo - 2) : Math.max(0, 2 * o.maxBlack + 2 - lo)
+  // White point from luma AND the brightest channel, so a saturated mustard or
+  // red is not pushed past white in its strongest channel.
+  const white0 = Math.min(255, Math.max(o.minWhite, hi + 1, hiMax))
+  const black = Math.round(black0 * stretch)
+  const white = Math.round(255 - (255 - white0) * stretch)
   const range = Math.max(1, white - black)
   const mid = Math.min(1, Math.max(0.01, (med - black) / range))
   // ---- 3. Midtone lift, only for an under-exposed photo ----
   let gamma = 1
-  const under = Math.max(0, Math.min(1, (o.exposedHi - hi) / 40))
+  const under = clamp01((o.exposedHi - hi) / 40) * stretch
   if (mid < o.targetMid && under > 0 && mid < 1) {
     const t = mid + (o.targetMid - mid) * o.midPull * under
     gamma = Math.max(o.minGamma, Math.log(t) / Math.log(mid))
@@ -257,12 +382,15 @@ export function enhance(
     lutB[v] = Math.round(tone(Math.min(255, v * gB)))
   }
 
-  // ---- 5. Clarity base: toned luma point-sampled at 1/4 size, blurred twice ----
+  // ---- 5. Clarity, less where the photo was lifted (it would lift noise too) ----
+  const gainUp = 255 / range
+  const clarity = o.clarity * Math.max(0.35, Math.min(1, 1 - 2 * Math.max(0, gainUp - 1.15) - 2 * (1 - gamma)))
+  // Base: toned luma point-sampled at 1/4 size, one box blur (~16 px).
   const cw = (w + 3) >> 2
   const ch = (h + 3) >> 2
   const base16 = new Int32Array(cw * ch)
   const CLW = new Int32Array(256)
-  if (o.clarity > 0) {
+  if (clarity > 0) {
     const f = new Float32Array(cw * ch)
     for (let cy = 0; cy < ch; cy++) {
       const yy = Math.min(h - 1, cy * 4 + 2)
@@ -274,18 +402,24 @@ export function enhance(
           0.114 * (lutB[data[i + 2] as number] as number)
       }
     }
-    const blurred = boxBlur(boxBlur(f, cw, ch, 6), cw, ch, 6)
+    const blurred = boxBlur(f, cw, ch, 4)
     for (let q = 0; q < blurred.length; q++) base16[q] = Math.round((blurred[q] as number) * 16)
     // Weight by luma (x256): midtones only, so whites and blacks keep their ends.
-    for (let v = 0; v < 256; v++) CLW[v] = Math.round(o.clarity * 4 * (v / 255) * (1 - v / 255) * 256)
+    for (let v = 0; v < 256; v++) CLW[v] = Math.round(clarity * 4 * (v / 255) * (1 - v / 255) * 256)
   }
+  const CL = Math.max(0, Math.round(o.clarityClamp * 16))
 
-  // ---- 4. Vibrance table ----
+  // ---- 4. Vibrance, less when no neutral was found to vouch for the colours ----
+  const vibScale = 0.4 + 0.6 * clamp01(neutralShare / Math.max(1e-9, o.wbNeutralLo))
+  const vibrance = o.vibrance * vibScale
+  // The table is built once for the set amount (256 KB) and scaled per photo.
   const VK = vibranceTable(o.vibrance)
+  const VS = Math.round(vibScale * 256)
 
   // ---- The full-size pass: one load and one store per pixel ----
   const px32 = new Uint32Array(data.buffer, data.byteOffset, n)
   const SH = Math.round(o.sharpen * 256)
+  let run: (y0: number, y1: number) => void
   if (SH > 0) {
     const L = new Uint8Array(n)
     toneLuma(px32, n, lutR, lutG, lutB, L)
@@ -300,17 +434,24 @@ export function enhance(
       for (let p = row + 1, e = row + w - 1; p < e; p++) H[p] = (L[p - 1] as number) + 2 * (L[p] as number) + (L[p + 1] as number)
       H[row + w - 1] = (L[row + w - 2] as number) + 3 * (L[row + w - 1] as number)
     }
-    finishSharp(px32, w, h, L, H, base16, CLW, VK, cw, SH, Math.round(o.sharpThresh * 16))
+    const TH = Math.round(o.sharpThresh * 16)
+    run = (y0, y1) => finishSharp(px32, w, h, L, H, base16, CLW, CL, VK, VS, cw, SH, TH, Math.max(0, y0), Math.min(h, y1))
   } else {
-    finishOne(px32, w, h, lutR, lutG, lutB, base16, CLW, VK, cw)
+    run = (y0, y1) => finishOne(px32, w, lutR, lutG, lutB, base16, CLW, CL, VK, VS, cw, Math.max(0, y0), Math.min(h, y1))
   }
 
   return {
-    applied: true,
-    light: [round3(eR), 1, round3(eB)],
-    neutralShare: round3(neutralShare),
-    gains: [round3(gR), round3(gG), round3(gB)],
-    levels: { lo, hi, med, black, white, gamma: round3(gamma) },
+    report: {
+      applied: true,
+      light: [round3(eR), 1, round3(eB)],
+      neutralShare: round3(neutralShare),
+      wbTrust: round3(trust),
+      gains: [round3(gR), round3(gG), round3(gB)],
+      levels: { lo, hi, med, black, white, gamma: round3(gamma), stretch: round3(stretch) },
+      clarity: round3(clarity),
+      vibrance: round3(vibrance),
+    },
+    run,
   }
 }
 
@@ -353,16 +494,19 @@ function toneLuma(px32: Uint32Array, n: number, lutR: Uint8Array, lutG: Uint8Arr
 function finishOne(
   px32: Uint32Array,
   w: number,
-  h: number,
   lutR: Uint8Array,
   lutG: Uint8Array,
   lutB: Uint8Array,
   base16: Int32Array,
   CLW: Int32Array,
+  CL: number,
   VK: Int32Array,
+  VS: number,
   cw: number,
+  y0: number,
+  y1: number,
 ) {
-  for (let y = 0, p = 0; y < h; y++) {
+  for (let y = y0, p = y0 * w; y < y1; y++) {
     const srow = (y >> 2) * cw
     for (let x = 0; x < w; x++, p++) {
       const v = px32[p] as number
@@ -371,9 +515,11 @@ function finishOne(
       const b = lutB[(v >>> 16) & 255] as number
       const mx = r > g ? (r > b ? r : b) : g > b ? g : b
       const mn = r < g ? (r < b ? r : b) : g < b ? g : b
-      const k = VK[(mx << 8) | (mx - mn)] as number
+      const k = ((VK[(mx << 8) | (mx - mn)] as number) * VS) >> 8
       const l = (77 * r + 150 * g + 29 * b + 128) >> 8
-      const d = (((l << 4) - (base16[srow + (x >> 2)] as number)) * (CLW[l] as number) + 2048) >> 12
+      let c = (l << 4) - (base16[srow + (x >> 2)] as number)
+      c = c > CL ? CL : c < -CL ? -CL : c
+      const d = (c * (CLW[l] as number) + 2048) >> 12
       const sum = r + g + b
       let R = r + d + (((3 * r - sum) * k) >> 16)
       let G = g + d + (((3 * g - sum) * k) >> 16)
@@ -395,12 +541,16 @@ function finishSharp(
   H: Uint16Array,
   base16: Int32Array,
   CLW: Int32Array,
+  CL: number,
   VK: Int32Array,
+  VS: number,
   cw: number,
   SH: number,
   TH: number,
+  y0: number,
+  y1: number,
 ) {
-  for (let y = 0; y < h; y++) {
+  for (let y = y0; y < y1; y++) {
     const up = y > 0 ? -w : 0
     const dn = y < h - 1 ? w : 0
     const srow = (y >> 2) * cw
@@ -411,12 +561,14 @@ function finishSharp(
       const b = (v >>> 16) & 255
       const mx = r > g ? (r > b ? r : b) : g > b ? g : b
       const mn = r < g ? (r < b ? r : b) : g < b ? g : b
-      const k = VK[(mx << 8) | (mx - mn)] as number
+      const k = ((VK[(mx << 8) | (mx - mn)] as number) * VS) >> 8
       const l = L[p] as number
       const l16 = l << 4
       let e = l16 - ((H[p + up] as number) + 2 * (H[p] as number) + (H[p + dn] as number))
       e = e > TH ? e - TH : e < -TH ? e + TH : 0
-      const d = (e * SH + (l16 - (base16[srow + (x >> 2)] as number)) * (CLW[l] as number) + 2048) >> 12
+      let c = l16 - (base16[srow + (x >> 2)] as number)
+      c = c > CL ? CL : c < -CL ? -CL : c
+      const d = (e * SH + c * (CLW[l] as number) + 2048) >> 12
       const sum = r + g + b
       let R = r + d + (((3 * r - sum) * k) >> 16)
       let G = g + d + (((3 * g - sum) * k) >> 16)

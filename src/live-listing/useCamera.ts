@@ -14,7 +14,6 @@ import {
 } from '../capture/camera'
 import { acquire, develop, discard, prepareStill } from '../capture/shot'
 import { blurOfBlob, looksBlurry } from '../capture/sharpness'
-import { wasEnhanced } from '../capture/autoEnhance'
 
 /** After a tap to focus, the shutter waits this long for the lens to get there. */
 export const FOCUS_SETTLE_MS = 400
@@ -250,8 +249,8 @@ export function useCamera(
   function judge(blob: Blob, seq: number, result: unknown) {
     void blurOfBlob(blob).then((m) => {
       if (!alive.current || seq !== shotSeq.current) return
-      // Judged on the enhanced photo's own scale (capture/sharpness.ts).
-      const verdict = looksBlurry(m, wasEnhanced(blob))
+      // One limit, enhanced or not (capture/sharpness.ts, looksBlurry).
+      const verdict = looksBlurry(m)
       setBlurry(verdict)
       setBlurryShot(verdict ? result : undefined)
     })

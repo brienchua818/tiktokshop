@@ -6,15 +6,19 @@
  * (encodeTurned). Bulk Add's tile copy of an already-enhanced photo is not
  * enhanced again.
  */
-import { it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 
 vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
 
 import { captureFrame, toSquareJpeg } from './camera'
 import { encodeTurned } from './still'
-import { setAutoEnhance, wasEnhanced } from './autoEnhance'
+import { canvasReadsTrue, setAutoEnhance, wasEnhanced } from './autoEnhance'
 
 const restore: (() => void)[] = []
+// The once-a-page-load check that canvas reads come back true, done before the doubles below.
+beforeAll(() => {
+  canvasReadsTrue()
+})
 beforeEach(() => setAutoEnhance(true))
 afterEach(() => {
   vi.restoreAllMocks()
@@ -74,7 +78,7 @@ it('a gallery pick: enhanced once in its 1080 encode canvas, which is then relea
   expect(w.reads).toHaveLength(1)
   expect(w.reads[0]).toMatchObject({ w: 1080, h: 1080 })
   expect(w.writes).toEqual([w.reads[0]!.canvas])
-  expect(w.qualities).toEqual([0.8])
+  expect(w.qualities).toEqual([0.82])
   expect(wasEnhanced(blob)).toBe(true)
   // One canvas, at the upload size, released after: no extra full-size canvas.
   expect(w.canvases).toHaveLength(1)
@@ -95,6 +99,7 @@ it('a full photo, turned: enhanced once at 1080 in its own canvas, released', as
   const blob = await encodeTurned(bitmap, 3024, 90)
   expect(w.reads).toHaveLength(1)
   expect(w.reads[0]).toMatchObject({ w: 1080, h: 1080 })
+  expect(w.writes).toEqual([w.reads[0]!.canvas])
   expect(wasEnhanced(blob)).toBe(true)
   expect(w.canvases).toHaveLength(1)
   expect(w.canvases[0]!.width).toBe(0)
@@ -115,4 +120,21 @@ it('switched off on this device: no photo is read back, and the usual quality', 
   expect(w.reads).toHaveLength(0)
   expect(w.qualities).toEqual([0.82, 0.82])
   expect(wasEnhanced(blob)).toBe(false)
+})
+
+it('a gallery photo this app already enhanced (it carries the marker) is not enhanced again', async () => {
+  const w = pixelWorld()
+  const mark = new TextEncoder().encode('tikshop-enhanced')
+  const head = new Uint8Array([0xff, 0xd8, 0xff, 0xfe, 0, mark.length + 2, ...mark, 0xff, 0xda, 0, 2])
+  const again = Object.assign(new Blob([head], { type: 'image/jpeg' }), { width: 1080, height: 1080 })
+  const plain = Object.assign(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2])], { type: 'image/jpeg' }), {
+    width: 1080,
+    height: 1080,
+  })
+  const blob = await toSquareJpeg(again)
+  expect(w.reads).toHaveLength(0)
+  expect(wasEnhanced(blob)).toBe(false)
+  // An ordinary gallery JPEG still is.
+  expect(wasEnhanced(await toSquareJpeg(plain))).toBe(true)
+  expect(w.reads).toHaveLength(1)
 })

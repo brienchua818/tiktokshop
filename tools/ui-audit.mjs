@@ -1837,8 +1837,10 @@ const ROTATION_INSPECT = (expected) => {
  * budget, and Bulk Add's tile copies not enhanced a second time. Switched
  * off, the next photo is not enhanced. The time is logged here unthrottled
  * and at 4x CPU slow-down (Lighthouse's slow phone); only the unthrottled
- * figure is held to the budget, since the app itself stops enhancing for the
- * session after any run over it.
+ * figure is held to the budget, since the app itself pauses enhancing for
+ * the session after two runs in a row over it (the first, cold run not
+ * counted). The photo the app saved, picked again from the gallery, carries
+ * the app's marker and is not enhanced a second time.
  */
 const ENHANCE_JPEG = async (page) =>
   page.evaluate(async () => {
@@ -1952,7 +1954,26 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'enhance')) {
           await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
           const slowMs = slow.after?.last?.ms
           notes.push(`1080 enhance ${timed.join('/')} ms, ${slowMs ?? '?'} ms at 4x CPU slow-down`)
-          if (slow.after?.slow) notes.push('the 4x run went over budget: this session stops enhancing, as designed')
+          if (slow.after?.slow) notes.push('the 4x runs went over budget: this session paused enhancing, as designed')
+          // The photo as the app saved it, picked again: marked, so not enhanced twice.
+          const saved = await page.evaluate(async () => {
+            const img = document.querySelector('img[alt="Product"]')
+            if (!img) return null
+            const b = new Uint8Array(await (await fetch(img.src)).arrayBuffer())
+            let bin = ''
+            for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode(...b.subarray(i, i + 0x8000))
+            return btoa(bin)
+          })
+          if (!saved) issues.push('could not read back the saved photo to pick it again')
+          else {
+            const input = page.locator('input[data-testid="photo-library-input"]').first()
+            const before = (await enhanceStatsOf(page)) ?? { done: 0, runs: 0 }
+            await input.setInputFiles({ name: 'saved.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(saved, 'base64') })
+            await page.waitForTimeout(800)
+            const after = await enhanceStatsOf(page)
+            if (!after || after.done !== before.done || after.runs !== before.runs)
+              issues.push(`the app's own enhanced photo, picked again, was enhanced again (${JSON.stringify({ before: before.done, after: after?.done })})`)
+          }
         }
         // Switched off: the next photo goes as it was.
         await page.evaluate(() => localStorage.setItem('tikshop.autoEnhance', 'off'))

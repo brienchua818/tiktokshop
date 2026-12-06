@@ -7,7 +7,7 @@ import type { SignedInUser } from '../types'
 import Icon, { type IconName } from '../ui/Icon'
 import type { ThemeChoice } from '../lib/theme'
 import { setSkin, useSkin, type Skin } from '../lib/skin'
-import { setAutoEnhance, useAutoEnhance } from '../capture/autoEnhance'
+import { setAutoEnhance, useAutoEnhance, useEnhancePaused } from '../capture/autoEnhance'
 
 /**
  * Everything that is not listing or orders.
@@ -257,6 +257,7 @@ function DisplayStyle() {
  */
 function AutoEnhance() {
   const on = useAutoEnhance()
+  const paused = useEnhancePaused()
   const style = (selected: boolean) =>
     `flex-1 min-h-10 rounded-lg flex items-center justify-center px-2 py-1.5 text-sm ${
       selected ? 'bg-raised border border-line text-fg font-semibold' : 'text-faint'
@@ -276,6 +277,12 @@ function AutoEnhance() {
         Brighter whites, truer colour and a little more depth, done on this device before upload, so
         listing is no slower. Photos taken from now on. Remembered on this device.
       </p>
+      {on && paused && (
+        <p className="text-xs text-warn" role="status">
+          Paused for now: this phone took too long to enhance. Photos are saved as taken until the app is
+          opened again.
+        </p>
+      )}
     </section>
   )
 }

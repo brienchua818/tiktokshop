@@ -1610,7 +1610,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
         totals: totalsFor(net, units),
       }
       try {
-        await page.goto('http://localhost:4178/orders', { waitUntil: 'networkidle' })
+        await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
         await page.waitForTimeout(400)
         const read = () => page.evaluate(() => {
           const grid = document.querySelector('.grid-cols-3')

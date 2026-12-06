@@ -36,6 +36,7 @@ import BarSpacer from '../ui/BarSpacer'
 import BulkAdd, { type BulkDetails } from './BulkAdd'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
+import { offerRepeat, previousName, REPEAT_PAD, RepeatNameButton, type SavedName } from './RepeatName'
 
 /**
  * Build SKUs against one factory stream.
@@ -619,6 +620,15 @@ function SkuForm({
   /** The field as it is now, for an answer that comes back after a wait. */
   const variantNow = useRef(variant)
   variantNow.current = variant
+  /** The Variant name box, for the in-box "Same" button to refocus. */
+  const nameInput = useRef<HTMLInputElement | null>(null)
+  /**
+   * The last variation saved from this form, for "Same" (Brien, 6 Dec). Kept
+   * with its listing so another listing never offers this one's name.
+   */
+  const [lastSaved, setLastSaved] = useState<(SavedName & { listingId: string }) | null>(null)
+  const repeatName = previousName(lastSaved?.listingId === listing.listing_id ? lastSaved : null, earlier)
+  const showRepeat = offerRepeat(repeatName, variant)
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const unitCost = useCost()
@@ -914,6 +924,7 @@ function SkuForm({
         created_at: new Date().toISOString(),
       }
       await enqueue(draft, photo)
+      setLastSaved({ listingId: listing.listing_id, identifier, name: draft.variant_name ?? '' })
 
       // Clear everything that varies per product. Weight and dimensions are
       // constants now, so there is nothing to preserve between SKUs.
@@ -1030,20 +1041,27 @@ function SkuForm({
             Switched off for now (wordpad/flag.ts): the plain box alone. Either
             way the value is the same variant state typing sets. */}
         {(() => {
+          // "Same" sits inside the box's right end (Brien, 6 Dec): no new
+          // row, and the box takes right padding only while it shows.
           const plain = (
             <label className={label}>
               Variant name
-              <input
-                value={variant}
-                onChange={(e) => setVariant(e.target.value)}
-                inputMode="text"
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="Say it, or type it"
-                aria-label="Variant name"
-                className={field}
-              />
+              <div className="relative">
+                <input
+                  ref={nameInput}
+                  value={variant}
+                  onChange={(e) => setVariant(e.target.value)}
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="Say it, or type it"
+                  aria-label="Variant name"
+                  className={field}
+                  style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
+                />
+                {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={setVariant} tone="studio" />}
+              </div>
             </label>
           )
           return WORDPAD_ON ? (
@@ -1249,13 +1267,19 @@ function SkuForm({
           padding and a background between them made it read as a separate
           fact. */}
       <div className="space-y-1">
-        <input
-          value={variant}
-          onChange={(e) => setVariant(e.target.value)}
-          placeholder="Variant name — say it, or type it"
-          aria-label="Variant name"
-          className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
-        />
+        {/* "Same" repeats the last name, inside the box (Brien, 6 Dec). */}
+        <div className="relative">
+          <input
+            ref={nameInput}
+            value={variant}
+            onChange={(e) => setVariant(e.target.value)}
+            placeholder="Variant name — say it, or type it"
+            aria-label="Variant name"
+            className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
+            style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
+          />
+          {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={setVariant} tone="classic" />}
+        </div>
         {variant.trim() ? (
           <p className="text-xs font-mono text-muted break-words no-inflate pl-0.5">
             {valueName}

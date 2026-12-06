@@ -1,9 +1,19 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Sheet from './Sheet'
 import Icon from '../ui/Icon'
-import { applyChange, recheck, type CampaignView, type Change, type ChangeEntry, type ShopView } from './dashboard'
-import { checkBudget, checkRoasBid, checkTurnOn, DAILY_BUDGET_CAP_SGD, MAX_ROAS_BID, MIN_DAILY_BUDGET_SGD, MIN_ROAS_BID } from './rules'
-import { sgd, times } from './metrics'
+import { applyChange, precheck, recheck, type CampaignView, type Change, type ChangeEntry, type ShopView } from './dashboard'
+import {
+  checkBudget,
+  checkRoasBid,
+  checkTurnOn,
+  DAILY_BUDGET_CAP_SGD,
+  LOW_BALANCE_DAYS,
+  MAX_ROAS_BID,
+  MIN_DAILY_BUDGET_SGD,
+  MIN_ROAS_BID,
+  parseAmount,
+} from './rules'
+import { money, sgd, target, targetNumber, times } from './metrics'
 import { APPLE_WARNING, openTopUp, TOP_UP_PAGES, type TopUpPage } from './topup'
 import type { AdsSource, GmvMaxCampaign } from './types'
 
@@ -12,26 +22,51 @@ import type { AdsSource, GmvMaxCampaign } from './types'
  * target), the on/off confirmation, and Top up.
  *
  * A change always goes edit → confirm → (a second confirm for a big budget
- * change) → send → read back → result. Values are absolute ("to S$80/day"),
- * the result says what TikTok shows after, and a lost answer reads "not
- * sure it went through", with a button to check again.
+ * change) → a fresh read and re-check (precheck) → send → read back →
+ * result. Values are absolute ("to S$80/day") and exact (S$80.40 is never
+ * asked as S$80), the result says what the source shows after, and a lost
+ * answer reads "not sure it went through", with a button to check again.
  */
 
 const typeLabel = (c: GmvMaxCampaign) => (c.shopping_ads_type === 'LIVE' ? 'LIVE GMV Max' : 'Product GMV Max')
-const bid = (v: number) => (Math.round(v * 100) / 100).toFixed(1)
+const round2 = (v: number) => Math.round(v * 100) / 100
 
-/** "Change HZ budget from S$50 to S$80/day?" */
+/** "Change HZ budget from S$50 to S$80/day?" Exact: S$80.40 is never asked as S$80. */
 export function changeQuestion(shop: string, change: Change): string {
-  if (change.field === 'budget') return `Change ${shop} budget from ${sgd(change.from)} to ${sgd(change.to)}/day?`
-  if (change.field === 'roas_bid') return `Change ${shop} ROI target from ${bid(change.from)} to ${bid(change.to)}?`
+  if (change.field === 'budget') return `Change ${shop} budget from ${money(change.from)} to ${money(change.to)}/day?`
+  if (change.field === 'roas_bid') return `Change ${shop} ROI target from ${target(change.from)} to ${target(change.to)}?`
   return change.to === 'ENABLE' ? `Turn on this ${shop} campaign?` : `Turn off this ${shop} campaign?`
 }
 
-function resultLine(e: ChangeEntry): string {
+/**
+ * What a change came to. Worded from the source: the prototype's test copy
+ * never claims TikTok confirmed anything, since nothing reached TikTok.
+ */
+export function resultLine(e: ChangeEntry, testData: boolean): string {
   const c = e.change
   const now =
-    c.field === 'budget' ? `${sgd(c.to)}/day` : c.field === 'roas_bid' ? `an ROI target of ${bid(c.to)}` : c.to === 'ENABLE' ? 'it on' : 'it off'
-  return e.outcome === 'confirmed' ? `Done: TikTok now shows ${now}.` : 'Not sure it went through. Check again before changing it a second time.'
+    c.field === 'budget' ? `${money(c.to)}/day` : c.field === 'roas_bid' ? `an ROI target of ${target(c.to)}` : c.to === 'ENABLE' ? 'it on' : 'it off'
+  if (e.outcome !== 'confirmed') return 'Not sure it went through. Check again before changing it a second time.'
+  return testData ? `Done (test copy): now shows ${now}.` : `Done: TikTok now shows ${now}.`
+}
+
+const savingLine = (testData: boolean) => (testData ? 'Saving to the test copy, then reading it back…' : 'Sending to TikTok, then reading it back…')
+
+/**
+ * The second confirm for a big change replaces the first in the same sheet,
+ * so the second half of a double tap could land on it. It waits this long
+ * after it appears before it takes a tap (and sits on the other side).
+ */
+export const ARM_AFTER_MS = 600
+function useArmed(active: boolean): boolean {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    setArmed(false)
+    if (!active) return
+    const t = setTimeout(() => setArmed(true), ARM_AFTER_MS)
+    return () => clearTimeout(t)
+  }, [active])
+  return armed
 }
 
 /** What became of each change, with "Check again" for any that are not sure. */
@@ -46,7 +81,7 @@ function Results({ entries, source, onChecked }: { entries: ChangeEntry[]; sourc
         >
           <p className="flex items-start gap-2">
             <Icon name={e.outcome === 'confirmed' ? 'check' : 'warning'} size={18} className="mt-0.5" />
-            <span className="min-w-0">{resultLine(e)}</span>
+            <span className="min-w-0">{resultLine(e, !!source.testData)}</span>
           </p>
           {e.outcome === 'unsure' && (
             <button
@@ -68,6 +103,16 @@ function Results({ entries, source, onChecked }: { entries: ChangeEntry[]; sourc
         </li>
       ))}
     </ul>
+  )
+}
+
+/** The fresh read before sending refused the change (precheck): nothing was sent. */
+function Refused({ reason }: { reason: string }) {
+  return (
+    <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-xl px-3 py-2.5 flex items-start gap-2" role="alert">
+      <Icon name="warning" size={18} className="mt-0.5" />
+      <span className="min-w-0">{reason}</span>
+    </p>
   )
 }
 
@@ -110,7 +155,7 @@ function Stepper({
           onChange={(e) => onText(e.target.value)}
           className={`w-full h-11 rounded-lg bg-sunken border border-line text-fg font-semibold tabular-nums text-center outline-none focus:border-accent ${prefix ? 'pl-9' : 'pl-3'} ${suffix ? 'pr-12' : 'pr-3'}`}
         />
-        {suffix && <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-faint">{suffix}</span>}
+        {suffix && <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-muted">{suffix}</span>}
       </label>
       <button
         type="button"
@@ -124,12 +169,11 @@ function Stepper({
   )
 }
 
-const parse = (t: string) => {
-  const v = Number(t.replace(/[^\d.]/g, ''))
-  return t.trim() === '' ? NaN : v
-}
+type Step = 'edit' | 'confirm' | 'again' | 'saving' | 'refused' | 'result'
 
-type Step = 'edit' | 'confirm' | 'again' | 'saving' | 'result'
+const PRIMARY = 'flex-1 min-h-12 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 text-sm font-bold text-white'
+const SECONDARY = 'flex-1 min-h-12 rounded-xl border border-line text-sm text-fg2'
+const DONE = 'w-full min-h-12 rounded-xl border border-line text-sm font-semibold text-fg'
 
 /** A campaign's detail: its figures, and its budget and ROI target to change. */
 export function CampaignSheet({
@@ -138,6 +182,8 @@ export function CampaignSheet({
   canControl,
   source,
   who,
+  by = who,
+  period,
   onClose,
   onChanged,
 }: {
@@ -146,49 +192,109 @@ export function CampaignSheet({
   canControl: boolean
   source: AdsSource
   who: string
+  by?: string
+  /** The period the Ads screen is showing, named: "Last 7 days". */
+  period: string
   onClose: () => void
   onChanged: () => void
 }) {
   const c = view.campaign
+  const test = !!source.testData
   const [budgetText, setBudgetText] = useState(String(c.budget))
-  const [bidText, setBidText] = useState(bid(c.roas_bid))
+  // To two places, as TikTok holds it: 5.25 stays 5.25, and is not a change.
+  const [bidText, setBidText] = useState(targetNumber(c.roas_bid))
   const [step, setStep] = useState<Step>('edit')
   const [results, setResults] = useState<ChangeEntry[]>([])
+  const [refusal, setRefusal] = useState('')
+  const armed = useArmed(step === 'again')
 
-  const budget = parse(budgetText)
-  const roasBid = parse(bidText)
+  const budget = parseAmount(budgetText)
+  const roasBid = parseAmount(bidText)
   const budgetChanged = Number.isFinite(budget) && Math.abs(budget - c.budget) >= 0.005
-  const bidChanged = Number.isFinite(roasBid) && Math.abs(roasBid - c.roas_bid) >= 0.0005
+  const bidChanged = Number.isFinite(roasBid) && Math.abs(roasBid - c.roas_bid) >= 0.005
   const budgetCheck = budgetChanged ? checkBudget(shopCampaigns, c.campaign_id, budget) : null
   const bidCheck = bidChanged ? checkRoasBid(roasBid) : null
   const problem =
+    (!Number.isFinite(budget) ? 'Type the budget as a number, like 80.' : '') ||
+    (!Number.isFinite(roasBid) ? 'Type the ROI target as a number, like 5.5.' : '') ||
     (budgetCheck && !budgetCheck.ok && budgetCheck.reason) ||
     (bidCheck && !bidCheck.ok && bidCheck.reason) ||
-    (!Number.isFinite(budget) ? 'Type a budget in dollars.' : '') ||
-    (!Number.isFinite(roasBid) ? 'Type an ROI target, like 5.5.' : '')
+    ''
   const canSave = canControl && !problem && (budgetChanged || bidChanged)
   const big = !!budgetCheck && budgetCheck.ok && budgetCheck.big
 
+  // Exactly what is sent. The confirm, the second confirm, the result and the
+  // log all print these numbers, so none of them can differ from the write.
   const changes: Change[] = [
-    ...(budgetChanged ? [{ field: 'budget' as const, from: c.budget, to: Math.round(budget * 100) / 100 }] : []),
-    ...(bidChanged ? [{ field: 'roas_bid' as const, from: c.roas_bid, to: Math.round(roasBid * 100) / 100 }] : []),
+    ...(budgetChanged ? [{ field: 'budget' as const, from: c.budget, to: round2(budget) }] : []),
+    ...(bidChanged ? [{ field: 'roas_bid' as const, from: c.roas_bid, to: round2(roasBid) }] : []),
   ]
+  const budgetTo = changes.find((x) => x.field === 'budget')?.to
 
   async function send() {
     setStep('saving')
-    const done: ChangeEntry[] = []
     const ref = { shop: view.shop, advertiser_id: view.advertiser_id, campaign_id: c.campaign_id, campaign_name: c.campaign_name }
-    for (const change of changes) done.push(await applyChange(source, ref, change, who))
+    const pre = await precheck(source, ref, changes)
+    if (!pre.ok) {
+      setRefusal(pre.reason)
+      setStep('refused')
+      onChanged()
+      return
+    }
+    const done: ChangeEntry[] = []
+    for (const change of changes) done.push(await applyChange(source, ref, change, who, by))
     setResults(done)
     setStep('result')
     onChanged()
   }
 
   const setBudget = (v: number) => setBudgetText(String(Math.max(0, Math.round(v))))
-  const setBid = (v: number) => setBidText(bid(Math.max(0, v)))
+  const setBid = (v: number) => setBidText(targetNumber(Math.max(0, v)))
+
+  const footer =
+    step === 'edit' ? (
+      <>
+        {problem && (
+          <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-3 py-2" role="alert">
+            {problem}
+          </p>
+        )}
+        {canControl ? (
+          <button type="button" disabled={!canSave} onClick={() => setStep('confirm')} className={`w-full ${PRIMARY}`}>
+            Review change
+          </button>
+        ) : (
+          <p className="text-sm text-muted">View only: changes are for admins.</p>
+        )}
+      </>
+    ) : step === 'confirm' ? (
+      <div className="flex gap-2">
+        <button type="button" onClick={() => setStep('edit')} className={SECONDARY}>
+          Back
+        </button>
+        <button type="button" onClick={() => (big ? setStep('again') : void send())} className={PRIMARY}>
+          Yes, change it
+        </button>
+      </div>
+    ) : step === 'again' ? (
+      // Swapped round from the step before, so "Back" is where "Yes, change
+      // it" was; and the confirm waits a moment before it takes a tap.
+      <div className="flex gap-2">
+        <button type="button" disabled={!armed} onClick={() => void send()} className={PRIMARY}>
+          Yes, I’m sure
+        </button>
+        <button type="button" onClick={() => setStep('edit')} className={SECONDARY}>
+          Back
+        </button>
+      </div>
+    ) : step === 'result' || step === 'refused' ? (
+      <button type="button" onClick={onClose} className={DONE}>
+        Done
+      </button>
+    ) : null
 
   return (
-    <Sheet title={c.campaign_name} onClose={onClose}>
+    <Sheet title={c.campaign_name} onClose={onClose} footer={footer}>
       <p className="text-xs text-muted">
         {view.shop} · {typeLabel(c)} · {c.operation_status === 'ENABLE' ? 'On' : 'Off'}
       </p>
@@ -207,14 +313,14 @@ export function CampaignSheet({
           </div>
         ))}
       </div>
-      <p className="text-[11px] text-faint -mt-1">For the period chosen on the Ads screen. ROAS is what TikTok calls ROI.</p>
+      <p className="text-[11px] text-faint -mt-1">{period}. ROAS is what TikTok calls ROI.</p>
 
       {step === 'edit' && (
         <>
           <section className="space-y-2" aria-label="Daily budget">
             <div className="flex items-baseline justify-between gap-2">
               <p className="text-sm font-semibold text-fg">Daily budget</p>
-              <p className="text-xs text-faint truncate">now {sgd(c.budget)}/day</p>
+              <p className="text-xs text-faint truncate">now {money(c.budget)}/day</p>
             </div>
             <Stepper
               label="Daily budget in S$"
@@ -230,18 +336,20 @@ export function CampaignSheet({
               <button
                 type="button"
                 aria-pressed={Math.abs(budget - c.recommended_budget) < 0.005}
-                onClick={() => setBudget(c.recommended_budget!)}
+                onClick={() => setBudgetText(String(round2(c.recommended_budget!)))}
                 className="min-h-11 px-3 rounded-lg border border-line bg-sunken text-sm text-fg2 aria-pressed:border-accent aria-pressed:text-fg"
               >
-                TikTok recommends {sgd(c.recommended_budget)}/day
+                TikTok recommends {money(c.recommended_budget)}/day
               </button>
             )}
           </section>
 
           <section className="space-y-2" aria-label="ROI target">
             <div className="flex items-baseline justify-between gap-2">
-              <p className="text-sm font-semibold text-fg">ROI target</p>
-              <p className="text-xs text-faint truncate">now {bid(c.roas_bid)}</p>
+              <p className="min-w-0 text-sm font-semibold text-fg">
+                ROI target <span className="font-normal text-xs text-faint">· the ROAS TikTok aims for</span>
+              </p>
+              <p className="text-xs text-faint shrink-0">now {target(c.roas_bid)}</p>
             </div>
             <Stepper
               label="ROI target"
@@ -255,38 +363,21 @@ export function CampaignSheet({
             {c.recommended_roas_bid !== undefined && (
               <button
                 type="button"
-                aria-pressed={Math.abs(roasBid - c.recommended_roas_bid) < 0.0005}
+                aria-pressed={Math.abs(roasBid - c.recommended_roas_bid) < 0.005}
                 onClick={() => setBid(c.recommended_roas_bid!)}
                 className="min-h-11 px-3 rounded-lg border border-line bg-sunken text-sm text-fg2 aria-pressed:border-accent aria-pressed:text-fg"
               >
-                TikTok recommends {bid(c.recommended_roas_bid)}
+                TikTok recommends {target(c.recommended_roas_bid)}
               </button>
             )}
             <p className="text-[11px] text-faint">
-              Higher target: fewer, more profitable sales. Lower: more sales, less profit on each. Between {MIN_ROAS_BID} and {MAX_ROAS_BID}.
+              Higher target: fewer, more profitable sales. Lower: more sales, less profit on each. Between {MIN_ROAS_BID}× and {MAX_ROAS_BID}×.
             </p>
           </section>
 
-          {problem && (
-            <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-3 py-2" role="alert">
-              {problem}
-            </p>
-          )}
           <p className="text-[11px] text-faint">
             This app keeps each shop under {sgd(DAILY_BUDGET_CAP_SGD)}/day for all its ON campaigns together, and never below {sgd(MIN_DAILY_BUDGET_SGD)}/day for one.
           </p>
-          {canControl ? (
-            <button
-              type="button"
-              disabled={!canSave}
-              onClick={() => setStep('confirm')}
-              className="w-full min-h-12 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 text-sm font-bold text-white"
-            >
-              Review change
-            </button>
-          ) : (
-            <p className="text-sm text-muted">View only: changes are for admins.</p>
-          )}
         </>
       )}
 
@@ -297,65 +388,52 @@ export function CampaignSheet({
               {changeQuestion(view.shop, ch)}
             </p>
           ))}
-          <p className="text-xs text-muted">{c.campaign_name}. TikTok applies it within minutes.</p>
-          <div className="flex gap-2">
-            <button type="button" onClick={() => setStep('edit')} className="flex-1 min-h-12 rounded-xl border border-line text-sm text-fg2">
-              Back
-            </button>
-            <button
-              type="button"
-              onClick={() => (big ? setStep('again') : void send())}
-              className="flex-1 min-h-12 rounded-xl bg-accent hover:bg-accent-hover text-sm font-bold text-white"
-            >
-              Yes, change it
-            </button>
-          </div>
+          <p className="text-xs text-muted">
+            {c.campaign_name}. {test ? 'Test copy only: nothing is sent to TikTok.' : 'TikTok applies it within minutes.'}
+          </p>
         </section>
       )}
 
-      {step === 'again' && budgetCheck?.ok && (
+      {step === 'again' && budgetCheck?.ok && budgetTo !== undefined && (
         <section className="space-y-3" aria-label="Second check">
           <p className="text-sm text-warn bg-warn-tint border border-warn-line rounded-xl px-3 py-2.5 flex items-start gap-2">
             <Icon name="warning" size={18} className="mt-0.5" />
             <span className="min-w-0">
-              A big change: {sgd(Math.abs(budgetCheck.delta))} a day {budgetCheck.delta > 0 ? 'more' : 'less'} than now, about{' '}
-              {sgd(Math.abs(budgetCheck.delta) * 30)} over a month.
+              A big change: {money(Math.abs(round2(budgetCheck.delta)))} a day {budgetCheck.delta > 0 ? 'more' : 'less'} than now, about{' '}
+              {money(Math.abs(round2(budgetCheck.delta * 30)))} over a month.
             </span>
           </p>
           <p className="text-lg font-semibold text-fg leading-snug">
-            Sure? {view.shop} budget to {sgd(budget)}/day.
+            Sure? {view.shop} budget to {money(budgetTo)}/day.
           </p>
-          <div className="flex gap-2">
-            <button type="button" onClick={() => setStep('edit')} className="flex-1 min-h-12 rounded-xl border border-line text-sm text-fg2">
-              Back
-            </button>
-            <button type="button" onClick={() => void send()} className="flex-1 min-h-12 rounded-xl bg-accent hover:bg-accent-hover text-sm font-bold text-white">
-              Yes, I’m sure
-            </button>
-          </div>
         </section>
       )}
 
-      {step === 'saving' && <p className="text-sm text-muted py-2" role="status">Sending to TikTok, then reading it back…</p>}
-
-      {step === 'result' && (
-        <>
-          <Results entries={results} source={source} onChecked={(e) => setResults((r) => r.map((x) => (x.id === e.id ? e : x)))} />
-          <button type="button" onClick={onClose} className="w-full min-h-12 rounded-xl border border-line text-sm font-semibold text-fg">
-            Done
-          </button>
-        </>
+      {step === 'saving' && (
+        <p className="text-sm text-muted py-2" role="status">
+          {savingLine(test)}
+        </p>
       )}
+
+      {step === 'refused' && <Refused reason={refusal} />}
+
+      {step === 'result' && <Results entries={results} source={source} onChecked={(e) => setResults((r) => r.map((x) => (x.id === e.id ? e : x)))} />}
     </Sheet>
   )
 }
 
-/** On or off, confirmed first. Turning on is refused when it would break the shop's cap. */
+/**
+ * On or off, confirmed first. Turning on is refused when it would break the
+ * shop's cap. The change is fixed when the sheet opens: once it is made the
+ * dashboard reloads with the campaign's new state, and the heading must still
+ * say what was asked, not flip to the opposite question.
+ */
 export function ToggleSheet({
   view,
   shopCampaigns,
   source,
   who,
+  by = who,
   onClose,
   onChanged,
 }: {
@@ -363,26 +441,61 @@ export function ToggleSheet({
   shopCampaigns: GmvMaxCampaign[]
   source: AdsSource
   who: string
+  by?: string
   onClose: () => void
   onChanged: () => void
 }) {
   const c = view.campaign
-  const on = c.operation_status === 'ENABLE'
-  const change: Change = { field: 'status', from: c.operation_status, to: on ? 'DISABLE' : 'ENABLE' }
-  const allowed = on ? ({ ok: true } as const) : checkTurnOn(shopCampaigns, c.campaign_id)
-  const [step, setStep] = useState<'confirm' | 'saving' | 'result'>('confirm')
+  const test = !!source.testData
+  const [change] = useState<Change>(() => ({
+    field: 'status',
+    from: c.operation_status,
+    to: c.operation_status === 'ENABLE' ? 'DISABLE' : 'ENABLE',
+  }))
+  const turningOff = change.to === 'DISABLE'
+  const allowed = turningOff ? ({ ok: true } as const) : checkTurnOn(shopCampaigns, c.campaign_id)
+  const [step, setStep] = useState<'confirm' | 'saving' | 'refused' | 'result'>('confirm')
   const [results, setResults] = useState<ChangeEntry[]>([])
+  const [refusal, setRefusal] = useState('')
 
   async function send() {
     setStep('saving')
     const ref = { shop: view.shop, advertiser_id: view.advertiser_id, campaign_id: c.campaign_id, campaign_name: c.campaign_name }
-    setResults([await applyChange(source, ref, change, who)])
+    const pre = await precheck(source, ref, [change])
+    if (!pre.ok) {
+      setRefusal(pre.reason)
+      setStep('refused')
+      onChanged()
+      return
+    }
+    setResults([await applyChange(source, ref, change, who, by)])
     setStep('result')
     onChanged()
   }
 
+  const footer =
+    step === 'confirm' ? (
+      <div className="flex gap-2">
+        <button type="button" onClick={onClose} className={SECONDARY}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!allowed.ok}
+          onClick={() => void send()}
+          className={`flex-1 min-h-12 rounded-xl text-sm font-bold text-white disabled:opacity-40 ${turningOff ? 'bg-bad-solid hover:bg-bad-solid-hover' : 'bg-accent hover:bg-accent-hover'}`}
+        >
+          {turningOff ? 'Yes, turn off' : 'Yes, turn on'}
+        </button>
+      </div>
+    ) : step === 'result' || step === 'refused' ? (
+      <button type="button" onClick={onClose} className={DONE}>
+        Done
+      </button>
+    ) : null
+
   return (
-    <Sheet title={on ? 'Turn off campaign' : 'Turn on campaign'} onClose={onClose}>
+    <Sheet title={turningOff ? 'Turn off campaign' : 'Turn on campaign'} onClose={onClose} footer={footer}>
       <p className="text-lg font-semibold text-fg leading-snug">{changeQuestion(view.shop, change)}</p>
       <p className="text-sm text-muted">
         {c.campaign_name} · {typeLabel(c)}
@@ -390,39 +503,25 @@ export function ToggleSheet({
       {step === 'confirm' && (
         <>
           <p className="text-xs text-faint">
-            {on
+            {turningOff
               ? `It stops spending within minutes. Spent today so far: ${sgd(view.today.spend, 2)}.`
-              : `It starts spending again, up to ${sgd(c.budget)}/day, at an ROI target of ${bid(c.roas_bid)}.`}
+              : `It starts spending again, up to ${money(c.budget)}/day, at an ROI target of ${target(c.roas_bid)}.`}
+            {test ? ' Test copy only: nothing is sent to TikTok.' : ''}
           </p>
           {!allowed.ok && (
             <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-3 py-2" role="alert">
               {allowed.reason}
             </p>
           )}
-          <div className="flex gap-2">
-            <button type="button" onClick={onClose} className="flex-1 min-h-12 rounded-xl border border-line text-sm text-fg2">
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!allowed.ok}
-              onClick={() => void send()}
-              className={`flex-1 min-h-12 rounded-xl text-sm font-bold text-white disabled:opacity-40 ${on ? 'bg-bad-solid hover:bg-bad-solid-hover' : 'bg-accent hover:bg-accent-hover'}`}
-            >
-              {on ? 'Yes, turn off' : 'Yes, turn on'}
-            </button>
-          </div>
         </>
       )}
-      {step === 'saving' && <p className="text-sm text-muted py-2" role="status">Sending to TikTok, then reading it back…</p>}
-      {step === 'result' && (
-        <>
-          <Results entries={results} source={source} onChecked={(e) => setResults([e])} />
-          <button type="button" onClick={onClose} className="w-full min-h-12 rounded-xl border border-line text-sm font-semibold text-fg">
-            Done
-          </button>
-        </>
+      {step === 'saving' && (
+        <p className="text-sm text-muted py-2" role="status">
+          {savingLine(test)}
+        </p>
       )}
+      {step === 'refused' && <Refused reason={refusal} />}
+      {step === 'result' && <Results entries={results} source={source} onChecked={(e) => setResults([e])} />}
     </Sheet>
   )
 }
@@ -432,7 +531,7 @@ export function ToggleSheet({
  * browser tab; nothing is paid in this app and nothing opens the TikTok app.
  */
 export function TopUpSheet({ shop, onClose, open }: { shop: ShopView; onClose: () => void; open?: typeof window.open }) {
-  const low = shop.daysLeft !== null && shop.daysLeft < 3
+  const low = shop.daysLeft !== null && shop.daysLeft < LOW_BALANCE_DAYS
   const go = (page: TopUpPage) => () => {
     openTopUp(page, open)
   }

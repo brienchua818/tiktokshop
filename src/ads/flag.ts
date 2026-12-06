@@ -4,6 +4,8 @@
  *
  * On, the tab shows for admins in the Studio display style only (see
  * `adsTabVisible` in access.ts). Off, nothing of it is reachable: no tab, no
- * route, and its code is never loaded. Classic never shows it either way.
+ * route, no import (so its code is not even built). On, its code is a
+ * separate file that is not precached (vite.config) and is downloaded only
+ * when the tab is opened. Classic never shows it either way.
  */
 export const ADS_ON: boolean = true

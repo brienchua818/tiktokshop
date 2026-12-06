@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { BIG_CHANGE_SGD, checkBudget, checkTurnOn, DAILY_BUDGET_CAP_SGD, shopDailyTotal } from './rules'
+import { BIG_CHANGE_SGD, checkBudget, checkTurnOn, DAILY_BUDGET_CAP_SGD, parseAmount, shopDailyTotal } from './rules'
 import { adsTabVisible, canControlAds } from './access'
 import type { GmvMaxCampaign } from './types'
 
@@ -69,5 +69,18 @@ describe('who sees the Ads tab', () => {
     expect(canControlAds({ admin: false })).toBe(false)
     expect(canControlAds({})).toBe(false)
     expect(canControlAds(null)).toBe(false)
+  })
+})
+
+describe('reading a typed amount', () => {
+  it('takes digits with up to two decimal places, with or without S$', () => {
+    expect(parseAmount('80')).toBe(80)
+    expect(parseAmount(' S$80.4 ')).toBe(80.4)
+    expect(parseAmount('5.25')).toBe(5.25)
+  })
+
+  it('refuses what it would otherwise turn into a different valid number', () => {
+    // Stripping characters made these 80, 45 and 12.
+    for (const t of ['-80', '4,5', '1e2', '', '80.123', '8 0', 'abc']) expect(parseAmount(t), t).toBeNaN()
   })
 })

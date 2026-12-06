@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import Ads from './Ads'
 import { MockAds } from './mock'
 import { clearChangeLog, changeLog } from './dashboard'
+import { ARM_AFTER_MS } from './sheets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -56,6 +57,8 @@ async function type(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
+/** The second confirm takes a tap only after ARM_AFTER_MS. */
+const armWait = () => act(async () => { await new Promise((r) => setTimeout(r, ARM_AFTER_MS + 50)) })
 const budgetOf = async (mock: MockAds, id: string) => (await mock.campaigns('mock-adv-hz')).find((c) => c.campaign_id === id)!
 
 beforeEach(() => {
@@ -91,7 +94,8 @@ describe('the Ads screen', () => {
     expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(50) // nothing sent yet
     await click(byText('Yes, change it', dialog()!))
     expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(80)
-    expect(dialog()!.textContent).toContain('Done: TikTok now shows S$80/day.')
+    expect(dialog()!.textContent).toContain('Done (test copy): now shows S$80/day.')
+    expect(dialog()!.textContent).not.toMatch(/TikTok now shows/)
     expect(changeLog()[0]).toMatchObject({ who: 'Brien Chua', shop: 'HZ', change: { field: 'budget', from: 50, to: 80 }, outcome: 'confirmed' })
     await click(byText('Done', dialog()!))
     expect(el.textContent).toContain('budget S$50 → S$80/day')
@@ -106,6 +110,7 @@ describe('the Ads screen', () => {
     await click(byText('Yes, change it', dialog()!))
     expect(dialog()!.textContent).toMatch(/A big change: S\$60 a day more/)
     expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(50)
+    await armWait()
     await click(byText('Yes, I’m sure', dialog()!))
     expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(110)
   })
@@ -157,7 +162,7 @@ describe('the Ads screen', () => {
     mock.dropWrites = false
     await mock.setStatus('mock-adv-hz', 'mock-hz-live', 'DISABLE') // it had landed after all
     await click(byText('Check again', dialog()!))
-    expect(dialog()!.textContent).toContain('Done: TikTok now shows it off.')
+    expect(dialog()!.textContent).toContain('Done (test copy): now shows it off.')
     expect(changeLog()[0]!.outcome).toBe('confirmed')
   })
 
@@ -173,5 +178,112 @@ describe('the Ads screen', () => {
     const byShop = el.querySelector('[aria-label="By shop"]')!
     expect([...byShop.children].map((c) => c.querySelector('p')?.textContent)).toEqual(['HZ', 'TM', 'PM'])
     expect(el.textContent).toContain('last 30 days')
+  })
+
+  it('the confirm prints exactly the budget that is sent, cents included', async () => {
+    const mock = new MockAds()
+    await mount(mock)
+    await click(byLabel('Open HOUZE · All products'))
+    await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Daily budget in S$"]')!, '80.4')
+    await click(byText('Review change', dialog()!))
+    expect(dialog()!.textContent).toContain('Change HZ budget from S$50 to S$80.40/day?')
+    await click(byText('Yes, change it', dialog()!))
+    expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(80.4)
+    expect(dialog()!.textContent).toContain('now shows S$80.40/day')
+    expect(changeLog()[0]!.change).toEqual({ field: 'budget', from: 50, to: 80.4 })
+  })
+
+  it('refuses typing it cannot read exactly, rather than guessing', async () => {
+    const mock = new MockAds()
+    await mount(mock)
+    await click(byLabel('Open HOUZE · All products'))
+    await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="ROI target"]')!, '4,5')
+    expect(dialog()!.textContent).toContain('Type the ROI target as a number, like 5.5.')
+    expect(byText('Review change', dialog()!).disabled).toBe(true)
+  })
+
+  it('a two-place ROI target is shown whole, and a budget-only change does not touch it', async () => {
+    localStorage.setItem('tikshop.ads', JSON.stringify({ shop: 'PM', range: '7d' }))
+    const mock = new MockAds()
+    const sent: unknown[] = []
+    const real = mock.updateCampaign.bind(mock)
+    mock.updateCampaign = async (a, c, patch) => {
+      sent.push(patch)
+      return real(a, c, patch)
+    }
+    await mount(mock)
+    expect(el.textContent).toContain('3.25×')
+    await click(byLabel('Open Painting Matters · Paint kits'))
+    const bid = dialog()!.querySelector<HTMLInputElement>('input[aria-label="ROI target"]')!
+    expect(bid.value).toBe('3.25')
+    // Opening the sheet is not a change.
+    expect(byText('Review change', dialog()!).disabled).toBe(true)
+    await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Daily budget in S$"]')!, '30')
+    await click(byText('Review change', dialog()!))
+    expect(dialog()!.textContent).not.toMatch(/ROI target from/)
+    await click(byText('Yes, change it', dialog()!))
+    expect(sent).toEqual([{ budget: 30 }])
+  })
+
+  it('a double tap on "Yes, change it" cannot also confirm the second check', async () => {
+    const mock = new MockAds()
+    await mount(mock)
+    await click(byLabel('Open HOUZE · All products'))
+    await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Daily budget in S$"]')!, '110')
+    await click(byText('Review change', dialog()!))
+    // Two taps back to back on the same spot.
+    await act(async () => byText('Yes, change it', dialog()!).click())
+    await act(async () => byText('Yes, I’m sure', dialog()!).click())
+    await settle()
+    expect(dialog()!.textContent).toContain('Sure? HZ budget to S$110/day.')
+    expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(50)
+    await armWait()
+    await click(byText('Yes, I’m sure', dialog()!))
+    expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(110)
+  })
+
+  it('after turning a campaign off, the sheet still asks what was asked', async () => {
+    await mount(new MockAds())
+    await click(byLabel('HOUZE · Factory LIVE: on'))
+    await click(byText('Yes, turn off', dialog()!))
+    // The dashboard has reloaded with the campaign off; the heading must not flip.
+    expect(dialog()!.getAttribute('aria-label')).toBe('Turn off campaign')
+    expect(dialog()!.textContent).toContain('Turn off this HZ campaign?')
+    expect(dialog()!.textContent).not.toContain('Turn on this HZ campaign?')
+  })
+
+  it('refuses, sending nothing, when the campaign changed since the dashboard was read', async () => {
+    const mock = new MockAds()
+    await mount(mock)
+    await click(byLabel('Open HOUZE · All products'))
+    await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Daily budget in S$"]')!, '80')
+    await click(byText('Review change', dialog()!))
+    await mock.updateCampaign('mock-adv-hz', 'mock-hz-product', { budget: 65 }) // TikTok's web page, meanwhile
+    await click(byText('Yes, change it', dialog()!))
+    expect(dialog()!.textContent).toMatch(/Changed since you looked, so nothing was sent/)
+    expect((await budgetOf(mock, 'mock-hz-product')).budget).toBe(65)
+    expect(changeLog()).toEqual([])
+  })
+
+  it('the change log lists only the signed-in person’s own changes', async () => {
+    const mock = new MockAds()
+    await mount(mock)
+    await click(byLabel('HOUZE · Factory LIVE: on'))
+    await click(byText('Yes, turn off', dialog()!))
+    await click(byText('Done', dialog()!))
+    expect(el.textContent).toContain('Brien Chua · HZ on → off')
+    await act(async () => root?.unmount())
+    document.body.innerHTML = ''
+    await mount(mock, { name: 'Other admin', email: 'other@example.com', admin: true } as { name: string; admin: boolean })
+    expect(el.textContent).not.toContain('Brien Chua · HZ on → off')
+    expect(el.textContent).toContain('None yet.')
+  })
+
+  it('labels the card figures as today’s, and the sheet’s by the period', async () => {
+    await mount(new MockAds())
+    expect(el.textContent).toContain('Spent today')
+    expect(el.textContent).toContain('ROAS today')
+    await click(byLabel('Open HOUZE · All products'))
+    expect(dialog()!.textContent).toContain('Last 7 days. ROAS is what TikTok calls ROI.')
   })
 })

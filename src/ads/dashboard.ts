@@ -1,4 +1,5 @@
 import { blendedProfitRoi, contribution, daysLeft, profitRoi, roas } from './metrics'
+import { checkBudget, checkTurnOn } from './rules'
 import { addDays, sgDate } from './mock'
 import {
   ADS_SHOPS,
@@ -208,7 +209,14 @@ export type Outcome = 'confirmed' | 'unsure'
 export interface ChangeEntry {
   id: number
   at: number
+  /** The person's name, as shown. */
   who: string
+  /**
+   * Whose session this was (their email, else their name). The log lists only
+   * the signed-in person's own changes, so a second admin signing in on the
+   * same device, without a reload, does not see the first one's.
+   */
+  by: string
   shop: AdsShopKey
   advertiser_id: string
   campaign_id: string
@@ -241,8 +249,51 @@ async function readBack(source: AdsSource, ref: CampaignRef, change: Change): Pr
   }
 }
 
+/**
+ * Just before sending: read the campaign list again and check the changes
+ * against what is live NOW, not against the dashboard's last load (which can
+ * be 15 minutes old, and miss a campaign turned on in TikTok's own web page
+ * or from another phone). Refuses when a value moved since the person looked,
+ * or when the shop cap would now be broken. Nothing is sent on a refusal, so
+ * a failed read is a refusal too.
+ *
+ * The phone's check is not the limit. Once a real write endpoint exists, the
+ * backend enforces the cap and the admin role again (rules.ts).
+ */
+export async function precheck(source: AdsSource, ref: CampaignRef, changes: Change[]): Promise<{ ok: true } | { ok: false; reason: string }> {
+  let fresh: GmvMaxCampaign[]
+  try {
+    fresh = await source.campaigns(ref.advertiser_id)
+  } catch {
+    return { ok: false, reason: 'Could not read the latest figures, so nothing was sent. Try again in a moment.' }
+  }
+  const c = fresh.find((x) => x.campaign_id === ref.campaign_id)
+  if (!c) return { ok: false, reason: 'That campaign is not in this shop any more, so nothing was sent. Refresh and look again.' }
+  for (const ch of changes) {
+    const moved =
+      ch.field === 'status' ? c.operation_status !== ch.from : Math.abs((ch.field === 'budget' ? c.budget : c.roas_bid) - ch.from) >= 0.005
+    if (moved) return { ok: false, reason: 'Changed since you looked, so nothing was sent. Refresh and check the figures again.' }
+    if (ch.field === 'budget') {
+      const r = checkBudget(fresh, c.campaign_id, ch.to)
+      if (!r.ok) return { ok: false, reason: `${r.reason} Nothing was sent.` }
+    }
+    if (ch.field === 'status' && ch.to === 'ENABLE') {
+      const r = checkTurnOn(fresh, c.campaign_id)
+      if (!r.ok) return { ok: false, reason: `${r.reason} Nothing was sent.` }
+    }
+  }
+  return { ok: true }
+}
+
 /** Send one change, then read it back. Logged whatever happens. */
-export async function applyChange(source: AdsSource, ref: CampaignRef, change: Change, who: string, at = Date.now()): Promise<ChangeEntry> {
+export async function applyChange(
+  source: AdsSource,
+  ref: CampaignRef,
+  change: Change,
+  who: string,
+  by: string = who,
+  at = Date.now(),
+): Promise<ChangeEntry> {
   try {
     if (change.field === 'status') await source.setStatus(ref.advertiser_id, ref.campaign_id, change.to)
     else if (change.field === 'budget') await source.updateCampaign(ref.advertiser_id, ref.campaign_id, { budget: change.to })
@@ -252,7 +303,7 @@ export async function applyChange(source: AdsSource, ref: CampaignRef, change: C
     // the same. The read below says which.
   }
   const outcome = await readBack(source, ref, change)
-  const entry: ChangeEntry = { id: ++logSeq, at, who, ...ref, change, outcome }
+  const entry: ChangeEntry = { id: ++logSeq, at, who, by, ...ref, change, outcome }
   log.unshift(entry)
   emit()
   return entry

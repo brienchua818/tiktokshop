@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { blendedProfitRoi, contribution, daysLeft, profitRoi, roas } from './metrics'
-import { loadDashboard, metric } from './dashboard'
+import { blendedProfitRoi, contribution, daysLeft, money, profitRoi, roas, target, targetNumber } from './metrics'
+import { loadDashboard, metric, precheck } from './dashboard'
 import { MockAds } from './mock'
 import type { AdsSource, GmvMaxReportRow, ShopSalesSource, MarginSource } from './types'
 
@@ -88,5 +88,54 @@ describe('loadDashboard', () => {
     const mock = new MockAds({ now: () => now })
     expect((await loadDashboard(mock, ['PM'], '30d', now)).series).toHaveLength(30)
     expect((await loadDashboard(mock, ['PM'], 'today', now)).series).toHaveLength(7)
+  })
+})
+
+describe('figures as the confirm prints them', () => {
+  it('money shows cents whenever the amount has them, so a confirm never rounds', () => {
+    expect(money(80)).toBe('S$80')
+    expect(money(80.4)).toBe('S$80.40')
+    expect(money(52.5)).toBe('S$52.50')
+    expect(money(1200)).toBe('S$1,200')
+  })
+
+  it('an ROI target keeps its second decimal place and always has its ×', () => {
+    expect(target(6)).toBe('6.0×')
+    expect(target(5.25)).toBe('5.25×')
+    expect(target(5.55)).toBe('5.55×') // toFixed(1) printed 5.5
+    expect(targetNumber(6.1)).toBe('6.1')
+  })
+})
+
+describe('precheck: a fresh read just before sending', () => {
+  const ref = { shop: 'HZ' as const, advertiser_id: 'mock-adv-hz', campaign_id: 'mock-hz-product', campaign_name: 'HOUZE · All products' }
+
+  it('passes when nothing moved and the cap holds', async () => {
+    expect(await precheck(new MockAds(), ref, [{ field: 'budget', from: 50, to: 80 }])).toEqual({ ok: true })
+  })
+
+  it('refuses, sending nothing, when the value moved since the person looked', async () => {
+    const mock = new MockAds()
+    await mock.updateCampaign('mock-adv-hz', 'mock-hz-product', { budget: 65 }) // changed elsewhere
+    const r = await precheck(mock, ref, [{ field: 'budget', from: 50, to: 80 }])
+    expect(r.ok).toBe(false)
+    expect(!r.ok && r.reason).toMatch(/Changed since you looked/)
+  })
+
+  it('re-runs the cap on the fresh list: a campaign turned on elsewhere counts', async () => {
+    const mock = new MockAds()
+    // HZ: product S$50 + LIVE S$60 = S$110. Raise LIVE to S$140 elsewhere: S$190.
+    await mock.updateCampaign('mock-adv-hz', 'mock-hz-live', { budget: 140 })
+    const r = await precheck(mock, ref, [{ field: 'budget', from: 50, to: 80 }])
+    expect(r.ok).toBe(false)
+    expect(!r.ok && r.reason).toMatch(/S\$220\/day together, over this app.s S\$200\/day limit\. Nothing was sent\./)
+  })
+
+  it('a read that fails is a refusal, never a send', async () => {
+    const mock = new MockAds()
+    mock.campaigns = async () => {
+      throw new Error('offline')
+    }
+    expect((await precheck(mock, ref, [{ field: 'budget', from: 50, to: 80 }])).ok).toBe(false)
   })
 })

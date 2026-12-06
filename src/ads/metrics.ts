@@ -65,5 +65,25 @@ export const sgdShort = (v: number): string => {
   return `${sign}S$${Math.round(a / 1000)}k`
 }
 
+/**
+ * A money amount as it will be written: whole dollars when it is whole, cents
+ * when it is not. A confirm that rounds S$80.40 to "S$80" asks about a number
+ * that is not the one sent.
+ */
+export const money = (v: number): string => sgd(v, isWhole(v) ? 0 : 2)
+
+const isWhole = (v: number) => Math.abs(Math.round(v * 100) - Math.round(v) * 100) < 1e-6
+
+/**
+ * An ROI target (a ROAS goal, GMV ÷ spend) to as many places as it has, up to
+ * two: 6 → "6.0×", 5.25 → "5.25×". Never rounded to one place, which turned a
+ * 5.25 into a 5.3 and then offered to "change" it.
+ */
+export const target = (v: number): string => `${targetNumber(v)}×`
+export function targetNumber(v: number): string {
+  const r = Math.round(v * 100) / 100
+  return Math.abs(r * 10 - Math.round(r * 10)) < 1e-6 ? r.toFixed(1) : r.toFixed(2)
+}
+
 export const pct = (v: number | null): string => (v == null ? '—' : `${Math.round(v * 100)}%`)
 export const times = (v: number | null): string => (v == null ? '—' : `${v.toFixed(1)}×`)

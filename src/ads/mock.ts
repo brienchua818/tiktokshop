@@ -79,7 +79,9 @@ const START_CAMPAIGNS: (GmvMaxCampaign & { profile: Profile })[] = [
     shopping_ads_type: 'PRODUCT',
     operation_status: 'ENABLE',
     budget: 25,
-    roas_bid: 3,
+    // Two decimal places, as TikTok's own targets often have: the sheet must
+    // show and keep 3.25, never round it to 3.3 and offer that as a change.
+    roas_bid: 3.25,
     recommended_budget: 30,
     recommended_roas_bid: 3.5,
     // ROAS about 2.1 at a 42% margin: TikTok calls it fine, it loses money.
@@ -144,6 +146,7 @@ export interface MockOptions {
 export class MockAds implements AdsSource, ShopSalesSource, MarginSource {
   private campaignsById = new Map<string, GmvMaxCampaign & { profile: Profile }>()
   private now: () => number
+  readonly testData = true
   latencyMs: number
   dropWrites: boolean
 

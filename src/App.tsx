@@ -28,10 +28,11 @@ import { ADS_ON } from './ads/flag'
 import { adsTabVisible } from './ads/access'
 
 /**
- * The Ads tab (GMV Max prototype, 6 Dec): loaded only when it is shown, so
- * Classic and non-admins never fetch its code.
+ * The Ads tab (GMV Max prototype, 6 Dec): fetched only when the tab is opened
+ * (and not precached: vite.config), so Classic and non-admins never download
+ * it. With the flag off there is no import at all, so it is not even built.
  */
-const Ads = lazy(() => import('./ads/Ads'))
+const Ads = ADS_ON ? lazy(() => import('./ads/Ads')) : null
 
 /** How often the header re-reads the queue when nothing has said it changed. */
 const QUEUE_FALLBACK_POLL_MS = 10_000
@@ -442,6 +443,10 @@ export default function App() {
               seems too big"). The real select lies invisibly over the chip,
               full height, so the tap target stays 44px and the phone's own
               picker still opens; the chip only shows what is chosen. */}
+          {/* Not on the Ads screen: it has its own HZ / TM / PM / All picker,
+              and a second shop picker there, which changed nothing, read as a
+              contradiction. Only Studio admins ever reach /ads. */}
+          {!(showAds && pathname === '/ads') && (
           <div className="relative shrink-0 min-w-0 max-w-[45%] h-11 flex items-center">
             <select
               aria-label="Brand"
@@ -469,6 +474,7 @@ export default function App() {
               <Icon name="chevron-down" size={14} className="shrink-0 text-muted" />
             </span>
           </div>
+          )}
 
           {/* What this phone's LIVE has sold (Brien, 29 Nov), beside the
               brand it is for. Renders nothing until there is a sale. */}
@@ -560,7 +566,7 @@ export default function App() {
             <Route path="/orders" element={shop ? <Orders shop={shop} /> : null} />
             <Route path="/profit" element={<Profit />} />
             <Route path="/prices" element={<Prices />} />
-            {showAds && (
+            {showAds && Ads && (
               <Route
                 path="/ads"
                 element={

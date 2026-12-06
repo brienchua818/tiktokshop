@@ -45,15 +45,15 @@ const DIST = new URL('../dist', import.meta.url).pathname
  * build was made from. Off, its screens are not swept, and the Studio screens
  * that had it are checked to have none of it.
  */
+const WORDPAD_ON = /WORDPAD_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
+  fs.readFileSync(new URL('../src/wordpad/flag.ts', import.meta.url), 'utf8'),
+)
 /**
  * The Ads tab's switch (src/ads/flag.ts). On, its screens are swept in Studio
  * as an admin; Classic is checked to have no trace of it either way.
  */
 const ADS_ON = /ADS_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
   fs.readFileSync(new URL('../src/ads/flag.ts', import.meta.url), 'utf8'),
-)
-const WORDPAD_ON = /WORDPAD_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
-  fs.readFileSync(new URL('../src/wordpad/flag.ts', import.meta.url), 'utf8'),
 )
 const TYPES = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.json':'application/json', '.webmanifest':'application/manifest+json', '.png':'image/png' }
 

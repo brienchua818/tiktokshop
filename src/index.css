@@ -23,6 +23,8 @@
   --color-chip: var(--c-chip);
   --color-chip2: var(--c-chip2);
   --color-scrim: var(--c-scrim);
+  /* a switch's knob: light in both themes, as a phone's own switches are */
+  --color-knob: var(--c-knob);
 
   /* lines */
   --color-hair: var(--c-hair);
@@ -110,6 +112,7 @@
   --c-ok-line: rgba(16, 185, 129, 0.3);
   --c-ok-solid: #10b981;
   --c-on-ok: #052e16;
+  --c-knob: #ffffff;
   --c-warn: #fbbf24;
   --c-warn-tint: rgba(245, 158, 11, 0.1);
   --c-warn-line: rgba(245, 158, 11, 0.3);
@@ -186,6 +189,7 @@
   --c-ok-line: rgba(5, 150, 105, 0.35);
   --c-ok-solid: #059669;
   --c-on-ok: #ffffff;
+  --c-knob: #ffffff;
   --c-warn: #b45309;
   --c-warn-tint: rgba(180, 83, 9, 0.1);
   --c-warn-line: rgba(180, 83, 9, 0.35);

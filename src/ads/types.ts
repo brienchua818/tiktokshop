@@ -72,9 +72,15 @@ export type CampaignPatch = { budget?: number; roas_bid?: number }
  *
  * Writes resolve when TikTok accepted the request; they say nothing about
  * what TikTok now holds. The screen re-reads afterwards and compares
- * (changes.ts), because a lost reply is "not sure", never "failed".
+ * (dashboard.ts), because a lost reply is "not sure", never "failed".
  */
 export interface AdsSource {
+  /**
+   * True for the prototype's test copy (mock.ts). The screen words results
+   * from it ("saved to the test copy"), so it never says TikTok confirmed a
+   * change that never reached TikTok.
+   */
+  readonly testData?: boolean
   accounts(): Promise<AdAccount[]>
   campaigns(advertiserId: string): Promise<GmvMaxCampaign[]>
   /** Inclusive Singapore dates, YYYY-MM-DD. */

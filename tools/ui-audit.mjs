@@ -87,7 +87,10 @@ const variant = (over = {}) => ({
   identifier: 'A1', variant: 'A1 Ceramic Serving Bowl', price: '18.90', status: 'pushed',
   external: false, tiktok_sku_id: '9001', image_url: '', created_at: '2026-09-07T01:00:00Z',
   created_by: 'Brien Chua', on_tiktok: true, under_review: false, unaccounted: false,
-  removed: false, stock_set: 50, stock_available: 48, sold: 2, cancelled: 0, ...over,
+  removed: false, stock_set: 50, stock_available: 48, sold: 2, cancelled: 0,
+  // The cost on record (6 Dec: editable after listing), so the stock sheet
+  // draws its cost editor and the audit reaches it.
+  cost: '4.20', cost_currency: 'SGD', ...over,
 })
 
 /** The backend, as far as the app can tell. Keyed by `?action=`. */
@@ -122,7 +125,8 @@ const REPLIES = {
       variant({ identifier: 'L12', variant: 'L12 Rattan Basket Large', tiktok_sku_id: '9004', created_by: 'Liz Liu', created_at: '2026-09-07T05:55:00Z', stock_set: 2, stock_available: 0, sold: 2 }),
       // Stock raised in Seller Center beyond what the app listed. Brien's B15:
       // this used to render "11 left of 1".
-      variant({ identifier: 'B15', variant: 'B15 Showroom Floor Lamp', tiktok_sku_id: '9006', created_by: 'Brien Chua', created_at: '2026-09-08T00:30:00Z', stock_set: 1, stock_available: 11, sold: 0, cancelled: 0 }),
+      // No cost typed when it was listed: the cost the editor exists to add.
+      variant({ identifier: 'B15', variant: 'B15 Showroom Floor Lamp', tiktok_sku_id: '9006', created_by: 'Brien Chua', created_at: '2026-09-08T00:30:00Z', stock_set: 1, stock_available: 11, sold: 0, cancelled: 0, cost: '', cost_currency: '' }),
       // Removed, so the second tab exists and its button is clicked.
       variant({ identifier: 'B1', variant: 'B1 Oval Storage Ottoman', tiktok_sku_id: '9005', created_by: 'Liz Liu', created_at: '2026-09-07T00:30:00Z', on_tiktok: false, removed: true, stock_available: 0, sold: null }),
     ],
@@ -168,6 +172,7 @@ const REPLIES = {
   setStock: { identifier: 'A1', before: 48, after: 58, requested: 58 },
   hideListing: { listing_id: '1734901671510509550', hidden_at: '2026-11-29T03:00:00Z', hidden_by: 'Brien' },
   setPrice: { identifier: 'A1', tiktok_sku_id: '9001', before: '18.90', after: '17.90', requested: '17.90', pending_price: false, currency: 'SGD' },
+  setCost: { identifier: 'A1', before_cost: '4.20', before_currency: 'SGD', cost: '5.10', cost_currency: 'SGD' },
   reserveIdentifier: { identifier: 'A2', prefix: 'A', seq: 2 },
   removedVariations: {
     listing_id: '1734903629786286062',
@@ -1443,6 +1448,114 @@ if (!ROTATION_ONLY) {
     console.log(`FAIL fields: Classic shows ${fieldsBy.classic.rows} variation rows, Studio ${fieldsBy.studio.rows}`)
   } else {
     console.log(`ok   fields: all ${REQUIRED.length} fields and actions in both styles, ${fieldsBy.studio.rows} variation rows in each`)
+  }
+}
+
+/**
+ * The cost, edited after listing (Brien, 6 Dec), in both styles, on a phone
+ * and an iPad. The sweep above clicks the sheet's controls; this proves the
+ * editor is there with the cost on record, that a corrected figure leaves as
+ * one setCost carrying the cost the sheet showed, and that an emptied box
+ * offers to clear it. A control that rendered and sent nothing passed the
+ * sweep once before (setRole), so the request itself is what is checked.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
+  for (const look of ['classic', 'studio']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+      const label = `cost ${look}/${device.name}`
+      const issues = []
+      const sent = []
+      const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+      await context.route('**script.google.com/**', async (route) => {
+        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+        if (action === 'setCost') {
+          try {
+            sent.push(JSON.parse(route.request().postData() || '{}'))
+          } catch {
+            sent.push({ unreadable: route.request().postData() })
+          }
+          // Held a moment, so the sheet can be seen while it saves.
+          await new Promise((resolve) => setTimeout(resolve, 800))
+        }
+        const body = REPLIES[action]
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+      })
+      await context.addInitScript(([tok, s]) => {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+        localStorage.setItem('tikshop.skin', s)
+      }, [session, look])
+      const page = await context.newPage()
+      try {
+        await page.goto('http://localhost:4178/live-listing', { waitUntil: 'networkidle' })
+        const row = page.locator('text=I12 Clearance Sale').first()
+        if (await row.count()) await row.click()
+        await page.waitForTimeout(500)
+        // A1, the variation with a cost on record (the sweep's sheet opens the
+        // newest row, B15, which has none).
+        const a1 = page.getByRole('button', { name: /^Stock and price for A1\b/ }).first()
+        if (await a1.count()) await a1.click()
+        await page.waitForTimeout(300)
+        const box = page.locator('input[aria-label^="Cost each"]')
+        if (!(await box.count())) {
+          issues.push('no cost box in the stock sheet')
+        } else {
+          const value = await box.inputValue()
+          if (value !== '4.20') issues.push(`the cost box starts on "${value}", not the 4.20 on record`)
+          const save = page.getByRole('button', { name: /^(Save cost|Change to .*|Set U?S\$.*|Clear cost)$/ })
+          if (!(await save.isDisabled())) issues.push('the cost button is enabled before anything changed')
+          await box.fill('')
+          if ((await save.textContent())?.trim() !== 'Clear cost' || (await save.isDisabled())) {
+            issues.push(`an emptied box offers "${(await save.textContent())?.trim()}", not Clear cost`)
+          }
+          // A price typed beside the cost and not saved must be said, not
+          // dropped when the cost's save closes the sheet (review, 6 Dec).
+          const price = page.locator('input[aria-label="New price"]')
+          const typedPrice = (await price.count()) > 0
+          if (typedPrice) await price.fill('19.90')
+          await box.fill('5.10')
+          await save.click()
+          await page.waitForTimeout(250)
+          // While it saves, the box and the currencies look as locked as they are.
+          if (await box.count()) {
+            const live = []
+            if (!(await box.isDisabled())) live.push('the cost box')
+            for (const c of ['SGD', 'USD']) {
+              // The listing form behind the sheet has its own pair: the sheet's only.
+              const b = page.getByRole('dialog').locator('[role="group"][aria-label="Cost currency"]').getByRole('button', { name: c, exact: true })
+              if ((await b.count()) && !(await b.isDisabled())) live.push(c)
+            }
+            if (live.length) issues.push(`still editable while the cost saves: ${live.join(', ')}`)
+          }
+          await page.waitForTimeout(1200)
+          if (typedPrice && !(await page.getByText('Not saved: price 19.90 was typed but not sent.', { exact: false }).count())) {
+            issues.push('a price typed beside the cost was dropped without a word')
+          }
+          const body = sent[0]
+          if (!body) issues.push('Change to S$5.10 sent no setCost')
+          else {
+            const want = { identifier: 'A1', cost: '5.10', cost_currency: 'SGD', expected_before: '4.20', expected_currency: 'SGD' }
+            for (const [k, v] of Object.entries(want)) {
+              if (body[k] !== v) issues.push(`setCost sent ${k}=${JSON.stringify(body[k])}, not ${JSON.stringify(v)}`)
+            }
+            if (sent.length !== 1) issues.push(`one tap sent ${sent.length} setCost requests`)
+          }
+          if (!(await page.getByText('A1: cost now S$5.10, was S$4.20.').count())) issues.push('the change was not reported on screen')
+        }
+      } catch (e) {
+        issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+      if (SHOTS) await page.screenshot({ path: `${OUT}/cost-${look}-${device.name.replace(/\s+/g, '-')}.png` })
+      if (issues.length) {
+        failures += issues.length
+        console.log(`FAIL ${label}`)
+        issues.forEach((i) => console.log(`       ${i}`))
+      } else {
+        console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
+      }
+      await context.close()
+    }
   }
 }
 

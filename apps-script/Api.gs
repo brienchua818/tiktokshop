@@ -91,6 +91,9 @@ var WRITE_ACTIONS = {
   // doing that at once would each compare against a price the other is about
   // to replace.
   setPrice: 1,
+  // Read, compare with what the phone showed, write every listed row of the
+  // variation. Two phones correcting one cost must not interleave.
+  setCost: 1,
   // Hands out a number two phones must never share. See reserveIdentifier_.
   reserveIdentifier: 1,
   // Rebuilds the product from a read, exactly as pushSku does; two at once
@@ -497,6 +500,27 @@ function route_(action, params, body, user) {
         params.tiktok_sku_id || body.tiktok_sku_id,
         params.price || body.price,
         params.expected_before || body.expected_before,
+        user
+      ));
+
+    /**
+     * Set, change or clear one listed variation's unit cost. Ours alone: the
+     * SKUs tab and the Log, never TikTok. Absolute and checked against the
+     * cost the phone showed; see setVariationCost_. A blank `cost` clears
+     * it and a blank `expected_before` means "showed no cost": `'' || ''`
+     * is still '', while a field that never arrived is undefined, which
+     * setVariationCost_ refuses for the cost and reads as "no check" for the
+     * expected one.
+     */
+    case 'setCost':
+      return json_(setVariationCost_(
+        params.listing_id || body.listing_id,
+        params.identifier || body.identifier,
+        params.tiktok_sku_id || body.tiktok_sku_id,
+        params.cost || body.cost,
+        params.cost_currency || body.cost_currency,
+        params.expected_before || body.expected_before,
+        params.expected_currency || body.expected_currency,
         user
       ));
 

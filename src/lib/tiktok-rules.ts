@@ -393,6 +393,7 @@ export const COST_MAX = 100000
 export function validateCost(raw: string): Violation[] {
   const cost = raw.trim()
   if (cost.length === 0) return []
+  if (/^-\s*\d/.test(cost)) return [{ field: 'cost', message: 'Cost cannot be negative.' }]
   if (!/^\d+(\.\d{1,2})?$/.test(cost)) {
     return [{ field: 'cost', message: 'Cost must be a number with at most two decimal places.' }]
   }

@@ -1115,6 +1115,42 @@ export const api = {
     }),
 
   /**
+   * Set, change or clear the unit cost of a variation already listed (Brien,
+   * 6 Dec). The cost is ours, for Orders and the purchase order: it is never
+   * sent to TikTok, so this touches the SKUs tab and the Log and nothing else.
+   *
+   * Absolute, with the cost the screen showed: if another phone changed it
+   * since, nothing is written (TS-CST-04). The same request again answers
+   * `unchanged`, so a repeat is harmless. Every change is logged with who,
+   * the variation, and old -> new with its currency.
+   */
+  setCost: (body: {
+    listing_id: string
+    identifier: string
+    tiktok_sku_id?: string
+    /** Blank clears it. Two decimals at most, 0 to 100,000. */
+    cost: string
+    /** Ignored when `cost` is blank. */
+    cost_currency: 'SGD' | 'USD'
+    /** The cost the screen showed, '' for none. */
+    expected_before?: string
+    expected_currency?: string
+  }) =>
+    call<{
+      identifier: string
+      before_cost: string
+      before_currency: string
+      /** What is on record now, as typed; '' when cleared. */
+      cost: string
+      cost_currency: string
+      /** It already had this cost, so nothing was written. */
+      unchanged?: boolean
+    }>('setCost', {
+      body,
+      timeoutMs: 45_000,
+    }),
+
+  /**
    * Take a listing off the Live Listing list, or put it back. The product,
    * its variations and its orders are untouched, on TikTok and in the sheet:
    * this only tidies the list (Brien, 29 Nov). Adding it again also puts it back.

@@ -1052,6 +1052,23 @@ function costIndex_(listingId, rows) {
   // Pick each identifier's row first, THEN read its cost: a newer listed row
   // with no cost must leave the cells blank, not let an older or removed
   // row's cost show through.
+  var best = costRowIndex_(listingId, rows);
+  var out = {};
+  Object.keys(best).forEach(function (id) {
+    var r = best[id];
+    var cost = String(r.cost === undefined || r.cost === null ? '' : r.cost).trim();
+    if (!cost || isNaN(Number(cost))) return;
+    out[id] = { cost: Number(cost), currency: String(r.cost_currency || 'SGD').toUpperCase() };
+  });
+  return out;
+}
+
+/**
+ * identifier -> the one SKUs row whose cost Orders and the export read (see
+ * costIndex_). Apart so a cost correction can tell which row that is, and
+ * refuse rather than report success when it cannot write that row.
+ */
+function costRowIndex_(listingId, rows) {
   var best = {};
   var rank = {};
   // `rows`, when the caller already has the listing's SKU rows, saves a
@@ -1064,14 +1081,7 @@ function costIndex_(listingId, rows) {
     rank[id] = score;
     best[id] = r;
   });
-  var out = {};
-  Object.keys(best).forEach(function (id) {
-    var r = best[id];
-    var cost = String(r.cost === undefined || r.cost === null ? '' : r.cost).trim();
-    if (!cost || isNaN(Number(cost))) return;
-    out[id] = { cost: Number(cost), currency: String(r.cost_currency || 'SGD').toUpperCase() };
-  });
-  return out;
+  return best;
 }
 
 /**

@@ -5,8 +5,9 @@
  * Studio only restyles: every step, the 1-minimum, the exact set and its
  * expected_before, and the second-tap confirm for a far-off price must send
  * exactly what Classic sends. What Studio adds is said, not sent: the "+5 sent
- * · now 7" chip, a price button that names the direction, and the cost shown
- * for reference. Classic must not change at all, so it is checked too.
+ * · now 7" chip and a price button that names the direction. The cost is
+ * editable in both styles since 6 Dec (StockSheet.cost.test.tsx); otherwise
+ * Classic must not change at all, so it is checked too.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
@@ -146,18 +147,18 @@ describe('Studio stock sheet', () => {
     expect(ctl.setPrice.mock.calls[0]![0]).toMatchObject({ price: '99.00', expected_before: '12.90' })
   })
 
-  it('shows the cost and its currency, read only', async () => {
+  it('shows the cost on record in its box, in its currency', async () => {
     await mount(variant({ cost: '9.40', cost_currency: 'USD' }))
     const group = el.querySelector('[role="group"][aria-labelledby="stock-sheet-cost"]')!
-    expect(group.textContent).toContain('9.40')
-    expect(group.textContent).toContain('in USD')
-    // Nothing to type into or switch: the backend keeps no cost written here.
-    expect(group.querySelector('input, button')).toBeNull()
+    expect(group.querySelector<HTMLInputElement>('input')?.value).toBe('9.40')
+    expect(group.querySelector('input')?.getAttribute('aria-label')).toBe('Cost each, in USD')
+    expect(group.querySelector('button[aria-pressed="true"]')?.textContent).toBe('USD')
+    expect(group.textContent).toContain('Now US$9.40.')
   })
 
   it('a missing cost is said; a Seller Center row or an older backend shows no cost', async () => {
     await mount(variant({ cost: '' }))
-    expect(el.textContent).toContain('No cost typed')
+    expect(el.textContent).toContain('No cost on record yet.')
     act(() => root.unmount())
     el.remove()
     await mount(variant({ external: true }))
@@ -180,7 +181,7 @@ describe('Classic stock sheet is unchanged', () => {
     type('input[aria-label="New price"]', '11.50')
     expect(titled('Save price')?.disabled).toBe(false)
     expect(el.textContent).toContain('$12.90 → $11.50')
-    expect(el.textContent).not.toContain('Cost each')
+    expect(el.textContent).not.toContain('never on TikTok')
     await click(labelled('Add 5'))
     expect(el.querySelector('[role="status"]')).toBeNull()
   })

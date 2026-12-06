@@ -3364,6 +3364,132 @@ function setVariationPrice_(listingId, identifier, tiktokSkuId, price, expectedB
 }
 
 /**
+ * A cost as the Log tab and the refusals say it: "S$4.20", "US$3.00", or
+ * "(none)". Two places always, whatever was typed.
+ */
+function costLabel_(cost, currency) {
+  var raw = String(cost === undefined || cost === null ? '' : cost).trim();
+  if (!raw || isNaN(Number(raw))) return '(none)';
+  return (String(currency || 'SGD').toUpperCase() === 'USD' ? 'US$' : 'S$') + Number(raw).toFixed(2);
+}
+
+/**
+ * One cost as a comparable key: '' for none, else whole cents and currency,
+ * so "4.2" SGD and "4.20" SGD are one cost and 4.20 USD is another. A cell
+ * Sheets turned into the number 4.2 compares equal to the "4.20" typed.
+ */
+function costKey_(cost, currency) {
+  var raw = String(cost === undefined || cost === null ? '' : cost).trim();
+  if (!raw || isNaN(Number(raw))) return '';
+  return Math.round(Number(raw) * 100) + ' ' + (String(currency || 'SGD').toUpperCase() === 'USD' ? 'USD' : 'SGD');
+}
+
+/**
+ * Set, change or clear the unit cost of a variation already listed (Brien,
+ * 6 Dec: "sometimes we enter wrongly or we didn't know the cost when we were
+ * listing ... if you wanna be careful we can log it").
+ *
+ * The cost is ours alone. It is never sent to TikTok, so this reads and writes
+ * the SKUs tab and nothing else: no TikTok call, no allowance, no review.
+ *
+ * Absolute, like the price: the figure asked for, in the currency asked for,
+ * stored exactly as a push stores it (costFields_: as typed, never converted).
+ * Blank clears it. `expectedBefore` and `expectedCurrency` are the cost the
+ * phone showed ('' for none); when they are sent and the record says something
+ * else, nothing is written, because another phone's correction would be undone
+ * by a figure worked out from an older screen. A repeat of a change that
+ * landed is answered `unchanged` before that check, so a retried tap is
+ * harmless: the same request twice is one change and one Log line.
+ *
+ * Every listed row of ours with this identifier on this listing is written,
+ * not one. The Orders screen and the export read a variation's cost from one
+ * row per identifier (costIndex_), and an older build could leave two listed
+ * rows holding one identifier; writing only one could leave the other as the
+ * row they read. Removed rows keep the cost they had.
+ *
+ * Nothing is snapshotted per order: Orders and the export multiply the cost on
+ * record by the units sold each time they are asked (costIndex_), so a
+ * correction applies to every order of the variation, past ones included, on
+ * their next read. markSkus_ moves the SKUs version, which is in the Orders
+ * summary's cache key, so that next read is not served from before it.
+ */
+function setVariationCost_(listingId, identifier, tiktokSkuId, cost, currency, expectedBefore, expectedCurrency, user) {
+  // A cost that never arrived is not a request to clear it: blank is sent as ''.
+  if (!listingId || (!identifier && !tiktokSkuId) || cost === undefined || cost === null) {
+    throw fail_('TS-CST-01', 'A cost change needs a listing, a variation and a cost (blank to clear it). ' +
+      'Nothing was changed.');
+  }
+  var raw = String(cost).trim();
+  var cur = raw ? String(currency || 'SGD').trim().toUpperCase() : '';
+  var problem = validateCost_(raw) || (raw && !COST_CURRENCIES[cur] ? 'Cost currency must be SGD or USD.' : '');
+  if (problem) throw fail_('TS-CST-02', 'Cost not saved: ' + problem + ' Nothing was changed.');
+
+  var rows = listSkus_(listingId);
+  var id = String(identifier || '');
+  if (!id) {
+    rows.forEach(function (r) {
+      if (!id && String(r.status) === 'pushed' && String(r.tiktok_sku_id) === String(tiktokSkuId)) {
+        id = String(r.identifier || '');
+      }
+    });
+  }
+  var label = id || String(tiktokSkuId);
+  var mine = id ? rows.filter(function (r) {
+    return String(r.identifier) === id && String(r.status) === 'pushed';
+  }) : [];
+  if (!mine.length) {
+    throw fail_('TS-CST-03', label + ' has no record in this app on this listing (added in Seller Center, ' +
+      'or removed), so there is no cost of ours to change. Nothing was changed.');
+  }
+
+  // The figure Orders and the export use now: the "before" in the Log and the reply.
+  var current = costIndex_(listingId, rows)[id] || null;
+  var beforeCost = current ? String(current.cost) : '';
+  var beforeCurrency = current ? current.currency : '';
+  var result = {
+    identifier: label,
+    before_cost: beforeCost,
+    before_currency: beforeCurrency,
+    cost: raw,
+    cost_currency: cur
+  };
+
+  var want = costKey_(raw, cur);
+  var settled = mine.every(function (r) { return costKey_(r.cost, r.cost_currency) === want; });
+  if (settled) {
+    result.unchanged = true;
+    return result;
+  }
+
+  if (!(expectedBefore === undefined || expectedBefore === null)) {
+    if (costKey_(expectedBefore, expectedCurrency) !== costKey_(beforeCost, beforeCurrency)) {
+      throw fail_('TS-CST-04',
+        'The cost of ' + label + ' is now ' + costLabel_(beforeCost, beforeCurrency) + ', not the ' +
+        costLabel_(expectedBefore, expectedCurrency) + ' shown; it was changed on another phone. ' +
+        'Nothing was changed. Check it and set it again.');
+    }
+  }
+
+  var updates = mine.filter(function (r) { return String(r.sku_id || ''); }).map(function (r) {
+    return { sku_id: String(r.sku_id), cost: raw, cost_currency: cur };
+  });
+  var written = updates.length ? markSkus_(updates) : 0;
+  var change = label + ' cost: ' + costLabel_(beforeCost, beforeCurrency) + ' -> ' + costLabel_(raw, cur);
+  if (written < mine.length) {
+    // Read a moment ago under the same lock, so this is a row with no sku_id
+    // or a Sheet that moved underneath. Logged with what did land, so the
+    // record and the Log never disagree about a half-made change.
+    logEvent_(user && user.name, 'set_cost', String(listingId),
+      change + ' (' + written + ' of ' + mine.length + ' records)', 'error');
+    throw fail_('TS-CST-05', 'Only ' + written + ' of ' + mine.length + ' records of ' + label +
+      ' took the new cost. Refresh and check it before setting it again.');
+  }
+
+  logEvent_(user && user.name, 'set_cost', String(listingId), change, 'ok');
+  return result;
+}
+
+/**
  * Hand out the next identifier for a listing, so two phones cannot pick the same one.
  *
  * Brien, 15 Sep: "how can we ensure that at least 2 phones can use the app

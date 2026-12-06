@@ -17,6 +17,7 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 - **API** — Routing, roles and request handling (Api.gs)
 - **AUTH** — Google sign-in and the user allowlist (Auth.gs)
 - **CFG** — Configuration and Script Properties (Config.gs)
+- **CST** — Cost changes on a listed variation, ours only, never sent to TikTok (Product.gs)
 - **DEP** — Self-deploy from GitHub main through the Apps Script API (AutoDeploy.gs)
 - **EXP** — Exports to Drive, photos in the purchase order (Export.gs)
 - **LCK** — The script lock that serialises writes (Lock.gs)
@@ -54,15 +55,20 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:716 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:723 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:740 | No such user: |
+| `TS-API-01` | Api.gs:740 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:747 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:764 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:719 | No email given, so there is nobody to change. |
-| `TS-API-06` | Api.gs:176 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:627 | Client upload trouble: |
-| `TS-API-08` | Api.gs:607 | clientLog needs a list of entries. |
+| `TS-API-05` | Api.gs:743 | No email given, so there is nobody to change. |
+| `TS-API-06` | Api.gs:179 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-API-07` | Api.gs:651 | Client upload trouble: |
+| `TS-API-08` | Api.gs:631 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
+| `TS-CST-01` | Product.gs:3419 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
+| `TS-CST-02` | Product.gs:3425 | Cost not saved: Nothing was changed. |
+| `TS-CST-03` | Product.gs:3441 | has no record in this app on this listing (added in Seller Center, or removed), so there is no cost of ours to change. Nothing was changed. |
+| `TS-CST-04` | Product.gs:3466 | The cost of is now , not the shown; it was changed on another phone. Nothing was changed. Check it and set it again. |
+| `TS-CST-05` | Product.gs:3484 | Only of records of took the new cost. Refresh and check it before setting it again. |
 | `TS-DEP-01` | AutoDeploy.gs:546 | Could not read DEPLOY.json from GitHub: |
 | `TS-DEP-02` | AutoDeploy.gs:553 | DEPLOY.json is not valid JSON: |
 | `TS-DEP-03` | AutoDeploy.gs:567 | Could not read TikShopBackend.gs from GitHub: |
@@ -188,17 +194,17 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-31` | Product.gs:1233 | : TikTok shows variation(s), the app draws |
 | `TS-PRD-32` | Product.gs:1841 | Identifier is already on this listing, on a different variation. Two phones have reached the same number. Nothing was sent — refresh to pick up the next free identifier and list it again under that. |
 | `TS-PRD-33` | Product.gs:867 | No live version for (nothing buyable yet): |
-| `TS-PRD-34` | Product.gs:3468 | is not a removed variation on this listing. |
-| `TS-PRD-35` | Product.gs:3472 | Unknown shop on : |
-| `TS-PRD-36` | Product.gs:3480 | has no photo on record, and TikTok requires one on every variation. List it again from the app instead. |
-| `TS-PRD-37` | Product.gs:3503 | TikTok refused the restore. |
+| `TS-PRD-34` | Product.gs:3594 | is not a removed variation on this listing. |
+| `TS-PRD-35` | Product.gs:3598 | Unknown shop on : |
+| `TS-PRD-36` | Product.gs:3606 | has no photo on record, and TikTok requires one on every variation. List it again from the app instead. |
+| `TS-PRD-37` | Product.gs:3629 | TikTok refused the restore. |
 | `TS-PRD-38` | Product.gs:455 | On , existing variation(s) had no photo and TikTok refuses an edit without one on every variant: , . They were given the listing\u2019s own main image so this push could go through. Set a proper photo in Seller Center if… |
 | `TS-PRD-39` | Product.gs:938 | Could not update the name of listing : |
 | `TS-PRD-40` | Product.gs:197 | : cost " " not recorded: The variation was listed; add the cost on the SKUs tab. |
 | `TS-PRD-41` | Product.gs:2069 | is already on this listing as " " , added by . This one was NOT listed. Delete it here and add it again: it will get a new number. Relabel the box. |
 | `TS-PRD-42` | Product.gs:1488 | Listing was made in Seller Center with more than one sales attribute, and . This app cannot it without risking dropping or merging existing variations, so nothing was sent to TikTok. Add this variation to a listing made … |
 | `TS-PRD-43` | Product.gs:1563 | Refusing to edit: variations and the new one would have the same attribute values, and TikTok would merge or refuse them. Nothing was sent to TikTok. |
-| `TS-SEQ-01` | Product.gs:3393 | An identifier has to be reserved against a listing. |
+| `TS-SEQ-01` | Product.gs:3519 | An identifier has to be reserved against a listing. |
 | `TS-SHT-01` | Sheet.gs:482 | Unknown shop: |
 | `TS-SHT-04` | Sheet.gs:840 | SKU cache unavailable for : |
 | `TS-SHT-05` | Sheet.gs:858 | Could not cache SKUs for : |

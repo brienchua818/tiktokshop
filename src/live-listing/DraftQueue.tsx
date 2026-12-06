@@ -37,7 +37,8 @@ import {
   soldOut,
   splitRows,
 } from './reconcile'
-import { MAX_SKUS_PER_PRODUCT, validatePrice } from '../lib/tiktok-rules'
+import { MAX_SKUS_PER_PRODUCT, validateCost, validatePrice, type CostCurrency } from '../lib/tiktok-rules'
+import CostField, { rememberedCostCurrency } from './CostField'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 import PhotoViewer from '../ui/PhotoViewer'
@@ -245,6 +246,17 @@ export default function DraftQueue({
     if (!was) return
     readShown.current = ++readsAsked.current
     show({ ...was, variants: was.variants.map((x) => (sameVariant(x, v) ? { ...x, price } : x)) })
+  }
+
+  /** The same for a cost: what the backend now has on record, before the next read. */
+  function showCost(v: LiveVariant, cost: string, currency: string) {
+    const was = liveNow.current
+    if (!was) return
+    readShown.current = ++readsAsked.current
+    show({
+      ...was,
+      variants: was.variants.map((x) => (sameVariant(x, v) ? { ...x, cost, cost_currency: currency } : x)),
+    })
   }
 
   /**
@@ -987,6 +999,7 @@ export default function DraftQueue({
             setAdjusting(null)
             if (changed?.stock_available !== undefined) showStock(adjusting, changed.stock_available)
             if (changed?.price !== undefined) showPrice(adjusting, changed.price)
+            if (changed?.cost !== undefined) showCost(adjusting, changed.cost, changed.cost_currency ?? '')
             // Still read: the rest of the row — sold, held, the badge — is the
             // backend's to say, and only a read brings it.
             await refresh(changed ? POLL_READ : HEAVY_READ)
@@ -1505,7 +1518,7 @@ const BUSY_RETRY_MS = [2_000, 4_000, 6_000]
  * an exact set from a stale number, a step that would go below 1 after sales,
  * a price changed since. Nothing was changed, and the figure needs reading.
  */
-const MOVED_SINCE = new Set(['TS-STK-12', 'TS-STK-14', 'TS-PRC-07'])
+const MOVED_SINCE = new Set(['TS-STK-12', 'TS-STK-14', 'TS-PRC-07', 'TS-CST-04'])
 
 /**
  * Refusals that come after TikTok accepted the write, or may have: the read
@@ -1519,6 +1532,8 @@ const MOVED_SINCE = new Set(['TS-STK-12', 'TS-STK-14', 'TS-PRC-07'])
  */
 const MAY_HAVE_LANDED = new Set([
   'TS-STK-18', 'TS-STK-19', 'TS-PRD-02', 'TS-STK-06', 'TS-STK-07', 'TS-STK-13', 'TS-PRC-10', 'TS-PRC-11',
+  // A cost written to some of a variation's records and not all.
+  'TS-CST-05',
 ])
 
 /**
@@ -1542,6 +1557,22 @@ function centsOf(text: string): number | null {
   const t = text.trim()
   const n = Number(t)
   return t && Number.isFinite(n) ? Math.round(n * 100) : null
+}
+
+/**
+ * A cost as one comparable value: '' for none, else whole cents and the
+ * currency, so "4.2" and "4.20" SGD are one cost and 4.20 USD another. The
+ * backend's costKey_ says the same.
+ */
+export function costKeyOf(cost: string | null | undefined, currency: string | null | undefined): string {
+  const cents = centsOf(String(cost ?? ''))
+  return cents === null ? '' : `${cents} ${currency === 'USD' ? 'USD' : 'SGD'}`
+}
+
+/** "S$4.20", "US$3.00", or "no cost": what a cost change says it went from and to. */
+export function costSaid(cost: string | null | undefined, currency: string | null | undefined): string {
+  const cents = centsOf(String(cost ?? ''))
+  return cents === null ? 'no cost' : `${currency === 'USD' ? 'US$' : 'S$'}${(cents / 100).toFixed(2)}`
 }
 
 /**
@@ -1575,7 +1606,10 @@ export function StockSheet({
    * After TikTok has confirmed a change. `changed` is TikTok's own figure, for
    * a caller that wants to show it before its next read of the listing.
    */
-  onDone: (note: string, changed?: { stock_available?: number; price?: string }) => Promise<void>
+  onDone: (
+    note: string,
+    changed?: { stock_available?: number; price?: string; cost?: string; cost_currency?: string },
+  ) => Promise<void>
   /**
    * A write whose reply never came, and which may have landed. The caller
    * reads the listing back; the sheet never sends the write again. A caller
@@ -1601,6 +1635,16 @@ export function StockSheet({
   const [exact, setExact] = useState('')
   const [mode, setMode] = useState<'add' | 'set'>('add')
   const [priceText, setPriceText] = useState(v.price)
+  /**
+   * The cost, editable after listing (Brien, 6 Dec: "sometimes we enter
+   * wrongly or we didn't know the cost when we were listing"). Starts on the
+   * cost on record and its currency; with none on record, on the currency this
+   * phone last typed a cost in, as the listing form does.
+   */
+  const [costText, setCostText] = useState(v.cost ?? '')
+  const [costCurrency, setCostCurrency] = useState<CostCurrency>(
+    v.cost ? (v.cost_currency === 'USD' ? 'USD' : 'SGD') : rememberedCostCurrency(),
+  )
   const [confirming, setConfirming] = useState(false)
   /** Between two tries of a busy write: nothing is in flight, so it may be closed. */
   const [waiting, setWaiting] = useState(false)
@@ -1660,6 +1704,26 @@ export function StockSheet({
     (nextCents > currentCents * 3 || nextCents * 3 < currentCents)
 
   /**
+   * The cost is ours, never TikTok's, so it is offered on any variation of
+   * ours whatever its state on TikTok — but not on one added in Seller Center
+   * (no record of ours to hold it), nor by a backend too old to send a cost.
+   */
+  const costOffered = !v.external && v.cost !== undefined
+  const costOnRecord = v.cost ?? ''
+  const costProblem = costText.includes(',')
+    ? 'Use a point for decimals, and no commas: 1500, not 1,500.'
+    : (validateCost(costText)[0]?.message ?? '')
+  const costChanged = !costProblem && costKeyOf(costText, costCurrency) !== costKeyOf(costOnRecord, v.cost_currency)
+  const clearing = costChanged && costText.trim() === ''
+  const costAction = !costChanged
+    ? 'Save cost'
+    : clearing
+      ? 'Clear cost'
+      : centsOf(costOnRecord) === null
+        ? `Set ${costSaid(costText, costCurrency)}`
+        : `Change to ${costSaid(costText, costCurrency)}`
+
+  /**
    * Send one write. Retry it while the backend is busy, and in no other case.
    *
    * LISTING_BUSY is the lock refusing before anything ran, so the same request
@@ -1667,7 +1731,18 @@ export function StockSheet({
    * nothing used to make. An answer that never arrived is the opposite case:
    * it is reported, handed to `onUnknown` to read back, and left alone.
    */
-  async function write<T>(send: () => Promise<T>, saying: string, what: string): Promise<T | null> {
+  async function write<T>(
+    send: () => Promise<T>,
+    saying: string,
+    what: string,
+    /** Where a change that may have landed would be, and how the check reads. */
+    lost: { where: string; checked: (now: LiveVariant) => string } = {
+      where: 'on TikTok',
+      checked: (now) =>
+        `Checked: TikTok now shows ${now.stock_available ?? 0} left at $${now.price}. If that ` +
+        'includes your change, it is done. To change it again, close this and open it again.',
+    },
+  ): Promise<T | null> {
     setBusy(saying)
     setError('')
     setSent('')
@@ -1690,13 +1765,13 @@ export function StockSheet({
           // An unanticipated failure on the backend (TS-UNC-00) can come after
           // TikTok's write landed — the read-back, our Sheet — so it is treated
           // like a lost reply: looked at, never resent.
-          const lost =
+          const mayHaveLanded =
             e instanceof ApiError &&
             (e.isOutcomeUnknown || e.code === 'TS-UNC-00' || MAY_HAVE_LANDED.has(String(e.code)))
-          if (lost) {
+          if (mayHaveLanded) {
             setUnknown(
               `Outcome unknown: ${(e as ApiError).isOutcomeUnknown ? 'no reply came' : 'the backend failed partway'}, ` +
-                `so the ${what} may already be on TikTok. It was not sent again. Checking the listing…` +
+                `so the ${what} may already be ${lost.where}. It was not sent again. Checking the listing…` +
                 ((e as ApiError).isOutcomeUnknown ? '' : ` (${(e as ApiError).display})`),
             )
             const checked = onUnknown?.()
@@ -1705,8 +1780,7 @@ export function StockSheet({
                 if (abandoned.current) return
                 setUnknown(
                   now
-                    ? `Checked: TikTok now shows ${now.stock_available ?? 0} left at $${now.price}. If that ` +
-                        'includes your change, it is done. To change it again, close this and open it again.'
+                    ? lost.checked(now)
                     : 'Could not check the listing: no reply. Close this, tap refresh, and look at the figure ' +
                         'before changing it again.',
                 )
@@ -1804,6 +1878,69 @@ export function StockSheet({
     )
   }
 
+  /**
+   * Set, change or clear the cost. Ours only: the backend writes the SKUs tab
+   * and the Log, never TikTok. Absolute, with the cost this sheet showed, so a
+   * correction made on another phone since is refused rather than undone.
+   */
+  async function saveCost() {
+    if (!listingId || !costChanged) return
+    const r = await write(
+      () =>
+        api.setCost({
+          listing_id: listingId,
+          identifier: v.identifier,
+          tiktok_sku_id: v.tiktok_sku_id,
+          cost: costText.trim(),
+          cost_currency: costCurrency,
+          expected_before: costOnRecord,
+          expected_currency: v.cost_currency ?? '',
+        }),
+      'Saving the cost…',
+      'cost change',
+      {
+        where: 'saved',
+        checked: (now) =>
+          `Checked: the cost on record is now ${costSaid(now.cost, now.cost_currency)}. If that is your change, ` +
+          'it is done. To change it again, close this and open it again.',
+      },
+    )
+    if (!r) return
+    const name = r.identifier || label
+    const after = costSaid(r.cost, r.cost_currency)
+    await onDone(
+      r.unchanged
+        ? `${name} already has ${after} on record. Nothing was changed.`
+        : `${name}: cost now ${after}, was ${costSaid(r.before_cost, r.before_currency)}. Orders and the purchase order use it from their next refresh.`,
+      { cost: r.cost, cost_currency: r.cost_currency },
+    )
+  }
+
+  /** The cost box, its save button and what it is for. Both styles. */
+  const costEditor = (button: string, help: string) => (
+    <>
+      <CostField
+        cost={costText}
+        onCost={(c) => setCostText(c)}
+        currency={costCurrency}
+        onCurrency={setCostCurrency}
+        label="Cost each"
+      />
+      <button
+        onClick={() => void saveCost()}
+        disabled={locked || !costChanged}
+        className={button}
+      >
+        {costAction}
+      </button>
+      <p className={help}>
+        {centsOf(costOnRecord) === null ? 'No cost on record yet.' : `Now ${costSaid(costOnRecord, v.cost_currency)}.`}{' '}
+        Never sent to TikTok. Orders and the purchase order use it for every order of this variation, past ones
+        included. Each change is logged.
+      </p>
+    </>
+  )
+
   // Busy, retrying, outcome unknown, refused, and what publishing means: the
   // same lines in both styles.
   const notes = (
@@ -1842,12 +1979,6 @@ export function StockSheet({
         : nextCents! < currentCents
           ? `Drop to $${nextText}`
           : `Raise to $${nextText}`
-    // The cost goes to the purchase order only, and the backend has no write
-    // for it after a variation is listed (30 Nov), so it is shown, not edited:
-    // an input here would take a figure and keep it nowhere. Same rule as the
-    // row's "no cost": nothing for a Seller Center row or an older backend.
-    const showCost = !v.external && v.cost !== undefined
-    const costCurrency = v.cost_currency === 'USD' ? 'USD' : 'SGD'
     return (
       <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center">
         <div className="absolute inset-0 bg-scrim" onClick={canClose ? close : undefined} />
@@ -2058,39 +2189,19 @@ export function StockSheet({
             </>
           )}
 
-          {showCost && (
-            <div className="space-y-2">
-              <p id="stock-sheet-cost" className={eyebrow}>
-                Cost each · never on TikTok
-              </p>
-              <div role="group" aria-labelledby="stock-sheet-cost" className="flex items-stretch gap-2">
-                <p
-                  className={`flex-1 min-w-0 flex items-center bg-sunken border border-line rounded-[16px] px-4 h-[52px] text-lg tabular-nums ${
-                    v.cost ? 'text-fg' : 'text-warn'
-                  }`}
-                >
-                  {v.cost || 'No cost typed'}
+          {costOffered && (
+            <>
+              <div className="h-px bg-hair" />
+              <div role="group" aria-labelledby="stock-sheet-cost" className="space-y-2">
+                <p id="stock-sheet-cost" className={eyebrow}>
+                  Cost each · never on TikTok
                 </p>
-                {/* The currency the cost was typed in, drawn as the design's
-                    toggle but not a control: there is nothing to switch. */}
-                <span className="sr-only">in {costCurrency}</span>
-                <span aria-hidden="true" className="flex shrink-0 p-1 rounded-[16px] bg-chip2">
-                  {(['SGD', 'USD'] as const).map((c) => (
-                    <span
-                      key={c}
-                      className={`w-[52px] flex items-center justify-center rounded-[12px] text-[13px] ${
-                        c === costCurrency ? 'bg-fg text-ink font-semibold' : 'text-ghost'
-                      }`}
-                    >
-                      {c}
-                    </span>
-                  ))}
-                </span>
+                {costEditor(
+                  'min-h-[52px] w-full rounded-[16px] bg-fg text-ink disabled:opacity-40 text-[15px] font-bold',
+                  'text-xs text-faint',
+                )}
               </div>
-              <p className="text-xs text-faint">
-                As typed when it was listed. It goes to the purchase order only.
-              </p>
-            </div>
+            </>
           )}
 
           {notes}
@@ -2266,6 +2377,20 @@ export function StockSheet({
             )}
             {priceProblem && priceText.trim() !== v.price.trim() && (
               <p className="text-xs text-bad">{priceProblem}</p>
+            )}
+          </div>
+        )}
+
+        {/* The cost, inside this sheet only: Classic's rows and screens are
+            unchanged. Same box as the listing form. */}
+        {costOffered && (
+          <div role="group" aria-labelledby="stock-sheet-cost-classic" className="space-y-1.5 border-t border-hair pt-3">
+            <p id="stock-sheet-cost-classic" className="text-[11px] font-semibold tracking-wide text-muted uppercase">
+              Cost each
+            </p>
+            {costEditor(
+              'min-h-12 w-full rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 text-[15px] font-semibold text-white',
+              'text-xs text-ghost',
             )}
           </div>
         )}

@@ -301,6 +301,9 @@ const WRITE_ACTIONS = new Set([
   // Read, compare, write, re-read: a timeout leaves it unknown whether the
   // price changed, exactly as for stock.
   'setPrice',
+  // A cost correction: read, compare with what the phone showed, write. Ours
+  // only (never TikTok), and absolute, but still a write and still locked.
+  'setCost',
   'hideListing',
   'reserveIdentifier',
   'removeVariation',

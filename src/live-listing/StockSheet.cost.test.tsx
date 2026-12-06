@@ -97,6 +97,9 @@ describe('cost keys', () => {
     expect(costSaid('5.1', 'SGD')).toBe('S$5.10')
     expect(costSaid('3', 'USD')).toBe('US$3.00')
     expect(costSaid('', 'SGD')).toBe('no cost')
+    // Typed by hand in the Sheet: the backend upper-cases, so must this.
+    expect(costKeyOf('4.20', 'usd')).toBe(costKeyOf('4.20', 'USD'))
+    expect(costSaid('3', ' usd ')).toBe('US$3.00')
   })
 })
 
@@ -149,7 +152,7 @@ for (const skin of ['studio', 'classic'] as Skin[]) {
         cost: '3', cost_currency: 'USD', expected_before: '', expected_currency: '',
       })
       expect(onDone.mock.calls[0]![0]).toBe(
-        'E12: cost now US$3.00, was no cost. Orders and the purchase order use it from their next refresh.',
+        'E12: cost set to US$3.00. Orders and the purchase order use it from their next refresh.',
       )
     })
 
@@ -172,7 +175,7 @@ for (const skin of ['studio', 'classic'] as Skin[]) {
       await click(buttonSaying(/^Clear cost$/))
       expect(ctl.setCost.mock.calls[0]![0]).toMatchObject({ cost: '', expected_before: '4.20' })
       expect(onDone.mock.calls[0]).toEqual([
-        'E12: cost now no cost, was S$4.20. Orders and the purchase order use it from their next refresh.',
+        'E12: cost cleared (was S$4.20). Orders and the purchase order use it from their next refresh.',
         { cost: '', cost_currency: '' },
       ])
     })
@@ -221,8 +224,78 @@ for (const skin of ['studio', 'classic'] as Skin[]) {
       expect(el!.textContent).toContain('so the cost change may already be saved. It was not sent again.')
       await act(async () => answer(variant({ cost: '5.5', cost_currency: 'SGD' })))
       expect(el!.textContent).toContain('Checked: the cost on record is now S$5.50.')
-      expect(costBox()?.disabled || buttonSaying(/^Change to/)?.disabled).toBe(true)
+      // Locked: the box and both currencies too, not only the button.
+      expect(costBox()?.disabled).toBe(true)
+      expect(currency('SGD')?.disabled).toBe(true)
+      expect(currency('USD')?.disabled).toBe(true)
+      expect(buttonSaying(/^Change to/)?.disabled).toBe(true)
       expect(ctl.setCost).toHaveBeenCalledTimes(1)
+    })
+
+    it('a lost reply whose check also fails says to look at the cost', async () => {
+      ctl.setCost.mockRejectedValue(new ApiError(0, 'no reply', 'TIMEOUT'))
+      await mount(variant(), async () => null)
+      await typeCost('5.50')
+      await click(buttonSaying(/^Change to S\$5\.50$/))
+      expect(el!.textContent).toContain('look at the cost before changing it again')
+    })
+
+    it('with no connection nothing is sent, and it says so', async () => {
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      try {
+        const { onDone } = await mount()
+        await typeCost('5')
+        await click(buttonSaying(/^Change to S\$5\.00$/))
+        expect(ctl.setCost).not.toHaveBeenCalled()
+        expect(onDone).not.toHaveBeenCalled()
+        expect(el!.textContent).toContain('No connection: the cost was not sent, so nothing was changed.')
+      } finally {
+        online.mockRestore()
+      }
+    })
+
+    it('a cost on record as "usd" (typed in the Sheet) is shown and kept as US dollars', async () => {
+      await mount(variant({ cost: '4.20', cost_currency: 'usd' }))
+      expect(currency('USD')?.getAttribute('aria-pressed')).toBe('true')
+      expect(el!.textContent).toContain('Now US$4.20.')
+      expect(buttonSaying(/^Save cost$/)?.disabled).toBe(true)
+    })
+
+    it('saving the cost says a price typed beside it was not sent, and sends only the cost', async () => {
+      ctl.setCost.mockResolvedValue({
+        identifier: 'E12', before_cost: '4.20', before_currency: 'SGD', cost: '5.10', cost_currency: 'SGD',
+      })
+      const { onDone } = await mount()
+      await act(() => {
+        const input = el!.querySelector<HTMLInputElement>('input[aria-label="New price"]')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '19.90')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await typeCost('5.10')
+      await click(buttonSaying(/^Change to S\$5\.10$/))
+      expect(ctl.setPrice).not.toHaveBeenCalled()
+      expect(onDone.mock.calls[0]![0]).toContain('Not saved: price 19.90 was typed but not sent.')
+    })
+
+    it('saving the price says a cost typed beside it was not sent', async () => {
+      ctl.setPrice.mockResolvedValue({ identifier: 'E12', before: '12.90', after: '13.90' })
+      const { onDone } = await mount()
+      await typeCost('5.10')
+      await act(() => {
+        const input = el!.querySelector<HTMLInputElement>('input[aria-label="New price"]')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '13.90')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await click(buttonSaying(/^(Save price|Raise to \$13\.90)$/))
+      expect(ctl.setPrice).toHaveBeenCalledTimes(1)
+      expect(ctl.setCost).not.toHaveBeenCalled()
+      expect(onDone.mock.calls[0]![0]).toContain('Not saved: cost S$5.10 was typed but not sent.')
+    })
+
+    it('a negative cost is called negative', async () => {
+      await mount()
+      await typeCost('-1')
+      expect(el!.querySelector('[role="alert"]')?.textContent).toBe('Cost cannot be negative.')
     })
 
     it('a cost changed on another phone since is refused and the listing read again', async () => {

@@ -7483,6 +7483,62 @@ const PRICE_CASES = [
     eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> US$5.00', 'ok']])
   })
 
+  check('setCost: duplicate listed rows with different costs; the sheet drawn from either row can save', () => {
+    // The listing read sends each row's own cost, so the phone can show the
+    // older row's 4.20 while Orders reads the newer row's 3. Checked against
+    // the newer one alone, that row's sheet was refused for good (TS-CST-04).
+    costSetup(costRows().concat([
+      ours({ sku_id: 's4', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '3', cost_currency: 'SGD', created_at: '2026-12-01T00:00:00Z' }),
+    ]))
+    const fromOld = call('setCost', Object.assign({ cost: '5', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST))
+    eq(fromOld.ok && fromOld.ok.before_cost, '3', JSON.stringify(fromOld))
+    eq([cell(2, 'cost'), cell(3, 'cost')], ['5', '5'])
+    eq(costLog().map((l) => l[2]), ['E12 cost: S$3.00 -> S$5.00'])
+    // A figure neither row holds is still a stale screen.
+    eq(call('setCost', Object.assign({ cost: '6', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST)).code, 'TS-CST-04')
+  })
+
+  check('setCost: a listed row with no sku_id that Orders does not read is warned about, not failed on, and a retry is unchanged', () => {
+    costSetup(costRows().concat([
+      ours({ sku_id: '', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '4.2', cost_currency: 'SGD', created_at: '' }),
+    ]))
+    const body = Object.assign({ cost: '5', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST)
+    const first = call('setCost', body)
+    eq(first.ok && first.ok.cost, '5', JSON.stringify(first))
+    eq([cell(2, 'cost'), cell(3, 'cost')], ['5', '4.2'])
+    eq(gs.costIndex_('P1').E12, { cost: 5, currency: 'SGD' }, 'Orders reads the corrected row')
+    const again = call('setCost', body)
+    eq(again.ok && again.ok.unchanged, true, JSON.stringify(again))
+    eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> S$5.00', 'ok']], 'one line, no error lines')
+    eq(logRows.some((r) => String(r[4]).indexOf('[TS-CST-07]') === 0), true, 'the unkeyed row is said')
+  })
+
+  check('setCost: when the row Orders reads has no sku_id, nothing is written and it says so', () => {
+    costSetup(costRows().concat([
+      ours({ sku_id: '', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '3', cost_currency: 'SGD', created_at: '2026-12-01T00:00:00Z' }),
+    ]))
+    const before = JSON.stringify(skuRows)
+    const out = call('setCost', Object.assign({ cost: '5', cost_currency: 'SGD' }, E12_COST))
+    eq(out.code, 'TS-CST-06', out.message)
+    eq(JSON.stringify(skuRows), before)
+    eq(costLog(), [])
+  })
+
+  check('the listing read sends the cost currency upper-cased, as Orders reads it', () => {
+    costSetup(costRows().map((r) => (r.identifier === 'E12' ? Object.assign({}, r, { cost_currency: ' usd ' }) : r)))
+    const out = call('listingState', { listing_id: 'P1' })
+    const e12 = out.ok.variants.find((v) => v.identifier === 'E12')
+    eq([e12.cost, e12.cost_currency], ['4.2', 'USD'], JSON.stringify(e12))
+  })
+
+  check('a negative cost is refused as negative, in the listing rules and in setCost', () => {
+    eq(gs.validateCost_('-1'), 'Cost cannot be negative.')
+    eq(gs.validateCost_('- 2.50'), 'Cost cannot be negative.')
+    costSetup()
+    eq(call('setCost', Object.assign({ cost: '-1', cost_currency: 'SGD' }, E12_COST)).message,
+      'Cost not saved: Cost cannot be negative. Nothing was changed.')
+  })
+
   check('setCost: Orders and the export cost every order of the variation at the corrected cost, past ones too', () => {
     costSetup()
     // Two E12s sold BEFORE the correction: nothing is snapshotted per order,

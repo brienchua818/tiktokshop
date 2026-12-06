@@ -71,12 +71,15 @@ export default function CostField({
   currency,
   onCurrency,
   label = 'Cost (optional)',
+  disabled = false,
 }: {
   cost: string
   onCost: (v: string) => void
   currency: CostCurrency
   onCurrency: (c: CostCurrency) => void
   label?: string
+  /** While a sheet is saving or locked: the box must not look editable. */
+  disabled?: boolean
 }) {
   // Said here, under the box: a bad cost stops the List button, and a
   // disabled button with no reason is a dead end mid-stream (review, 29 Nov).
@@ -89,6 +92,7 @@ export default function CostField({
         <input
           inputMode="decimal"
           value={cost}
+          disabled={disabled}
           // A decimal comma ("4,50", "4,5") is a decimal point. Any other comma
           // ("1,500") is a thousands separator, left as typed and refused with
           // a message that says so, never read as 1.500.
@@ -99,7 +103,7 @@ export default function CostField({
           aria-invalid={problem ? true : undefined}
           placeholder={label}
           aria-label={`${label}, in ${currency}`}
-          className="flex-1 min-w-0 bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
+          className="flex-1 min-w-0 bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent disabled:opacity-40"
         />
         <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-lg border border-line overflow-hidden">
           {COST_CURRENCIES.map((c) => (
@@ -107,8 +111,9 @@ export default function CostField({
               key={c}
               type="button"
               onClick={() => onCurrency(c)}
+              disabled={disabled}
               aria-pressed={currency === c}
-              className={`min-h-11 min-w-14 px-3 text-xs font-medium transition-colors ${
+              className={`min-h-11 min-w-14 px-3 text-xs font-medium transition-colors disabled:opacity-40 ${
                 currency === c ? 'bg-accent text-fg' : 'bg-sunken text-muted hover:text-fg'
               }`}
             >

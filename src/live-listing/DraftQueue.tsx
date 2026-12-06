@@ -1566,13 +1566,21 @@ function centsOf(text: string): number | null {
  */
 export function costKeyOf(cost: string | null | undefined, currency: string | null | undefined): string {
   const cents = centsOf(String(cost ?? ''))
-  return cents === null ? '' : `${cents} ${currency === 'USD' ? 'USD' : 'SGD'}`
+  return cents === null ? '' : `${cents} ${costCurrencyOf(currency)}`
+}
+
+/**
+ * SGD or USD, read as the backend reads it: "usd" typed by hand in the Sheet
+ * is US dollars (costIndex_ upper-cases), and anything else is SGD.
+ */
+export function costCurrencyOf(currency: string | null | undefined): CostCurrency {
+  return String(currency ?? '').trim().toUpperCase() === 'USD' ? 'USD' : 'SGD'
 }
 
 /** "S$4.20", "US$3.00", or "no cost": what a cost change says it went from and to. */
 export function costSaid(cost: string | null | undefined, currency: string | null | undefined): string {
   const cents = centsOf(String(cost ?? ''))
-  return cents === null ? 'no cost' : `${currency === 'USD' ? 'US$' : 'S$'}${(cents / 100).toFixed(2)}`
+  return cents === null ? 'no cost' : `${costCurrencyOf(currency) === 'USD' ? 'US$' : 'S$'}${(cents / 100).toFixed(2)}`
 }
 
 /**
@@ -1643,7 +1651,7 @@ export function StockSheet({
    */
   const [costText, setCostText] = useState(v.cost ?? '')
   const [costCurrency, setCostCurrency] = useState<CostCurrency>(
-    v.cost ? (v.cost_currency === 'USD' ? 'USD' : 'SGD') : rememberedCostCurrency(),
+    v.cost ? costCurrencyOf(v.cost_currency) : rememberedCostCurrency(),
   )
   const [confirming, setConfirming] = useState(false)
   /** Between two tries of a busy write: nothing is in flight, so it may be closed. */
@@ -1736,7 +1744,7 @@ export function StockSheet({
     saying: string,
     what: string,
     /** Where a change that may have landed would be, and how the check reads. */
-    lost: { where: string; checked: (now: LiveVariant) => string } = {
+    lost: { where: string; figure?: string; checked: (now: LiveVariant) => string } = {
       where: 'on TikTok',
       checked: (now) =>
         `Checked: TikTok now shows ${now.stock_available ?? 0} left at $${now.price}. If that ` +
@@ -1781,7 +1789,7 @@ export function StockSheet({
                 setUnknown(
                   now
                     ? lost.checked(now)
-                    : 'Could not check the listing: no reply. Close this, tap refresh, and look at the figure ' +
+                    : `Could not check the listing: no reply. Close this, tap refresh, and look at the ${lost.figure ?? 'figure'} ` +
                         'before changing it again.',
                 )
               })
@@ -1818,6 +1826,21 @@ export function StockSheet({
     }
   }
 
+  /**
+   * What was typed in this sheet's other boxes and not sent. Saving one closes
+   * the sheet, so a price typed beside a cost (or the reverse) would otherwise
+   * be dropped without a word (review, 6 Dec).
+   */
+  function unsent(saved: 'stock' | 'price' | 'cost'): string {
+    const left: string[] = []
+    if (saved !== 'stock' && exact.trim() !== '') left.push(`stock ${exact.trim()}`)
+    if (saved !== 'price' && priceOffered && priceText.trim() !== '' && centsOf(priceText) !== currentCents)
+      left.push(`price ${priceText.trim()}`)
+    if (saved !== 'cost' && costOffered && costKeyOf(costText, costCurrency) !== costKeyOf(costOnRecord, v.cost_currency))
+      left.push(costText.trim() === '' ? 'cost (cleared)' : `cost ${costSaid(costText, costCurrency)}`)
+    return left.length ? ` Not saved: ${left.join(', ')} was typed but not sent. Open it again to save it.` : ''
+  }
+
   async function changeStock(body: { delta: number } | { absolute: number; expected_before: number }) {
     if (!listingId) return
     const key = tapKey()
@@ -1840,7 +1863,10 @@ export function StockSheet({
           ? `${body.delta > 0 ? '+' : '−'}${Math.abs(body.delta)} sent · now ${r.after}`
           : `Set to ${body.absolute} · now ${r.after}`,
       )
-    if (r) await onDone(`${r.identifier || v.variant}: ${r.after} left, was ${r.before}.`, { stock_available: r.after })
+    if (r)
+      await onDone(`${r.identifier || v.variant}: ${r.after} left, was ${r.before}.${unsent('stock')}`, {
+        stock_available: r.after,
+      })
   }
 
   async function savePrice() {
@@ -1865,7 +1891,9 @@ export function StockSheet({
     if (!r) return
     const name = r.identifier || label
     if (r.unchanged) {
-      await onDone(`${name} is already $${r.after} on TikTok. Nothing was changed.`, { price: r.after })
+      await onDone(`${name} is already $${r.after} on TikTok. Nothing was changed.${unsent('price')}`, {
+        price: r.after,
+      })
       return
     }
     // TikTok's figure, read back from what buyers see.
@@ -1873,7 +1901,8 @@ export function StockSheet({
       `${name}: now $${r.after}, was $${r.before}.` +
         (r.pending_price
           ? ` The listing's copy under review still shows $${r.before}. Pushes from this app keep $${r.after}; check this price again once TikTok finishes reviewing the listing.`
-          : ''),
+          : '') +
+        unsent('price'),
       { price: r.after },
     )
   }
@@ -1885,6 +1914,13 @@ export function StockSheet({
    */
   async function saveCost() {
     if (!listingId || !costChanged) return
+    // Known before anything is sent, so it is a fact and not a guess: with no
+    // connection the request never leaves the phone. (Offline partway through
+    // is still "outcome unknown", below.)
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setError('No connection: the cost was not sent, so nothing was changed. Try again when online.')
+      return
+    }
     const r = await write(
       () =>
         api.setCost({
@@ -1900,6 +1936,7 @@ export function StockSheet({
       'cost change',
       {
         where: 'saved',
+        figure: 'cost',
         checked: (now) =>
           `Checked: the cost on record is now ${costSaid(now.cost, now.cost_currency)}. If that is your change, ` +
           'it is done. To change it again, close this and open it again.',
@@ -1908,12 +1945,19 @@ export function StockSheet({
     if (!r) return
     const name = r.identifier || label
     const after = costSaid(r.cost, r.cost_currency)
-    await onDone(
-      r.unchanged
+    const hadCost = centsOf(String(r.before_cost ?? '')) !== null
+    const hasCost = centsOf(String(r.cost ?? '')) !== null
+    const what = r.unchanged
+      ? hasCost
         ? `${name} already has ${after} on record. Nothing was changed.`
-        : `${name}: cost now ${after}, was ${costSaid(r.before_cost, r.before_currency)}. Orders and the purchase order use it from their next refresh.`,
-      { cost: r.cost, cost_currency: r.cost_currency },
-    )
+        : `${name} already has no cost on record. Nothing was changed.`
+      : (!hasCost
+          ? `${name}: cost cleared (was ${costSaid(r.before_cost, r.before_currency)}).`
+          : !hadCost
+            ? `${name}: cost set to ${after}.`
+            : `${name}: cost now ${after}, was ${costSaid(r.before_cost, r.before_currency)}.`) +
+        ' Orders and the purchase order use it from their next refresh.'
+    await onDone(what + unsent('cost'), { cost: r.cost, cost_currency: r.cost_currency })
   }
 
   /** The cost box, its save button and what it is for. Both styles. */
@@ -1925,6 +1969,7 @@ export function StockSheet({
         currency={costCurrency}
         onCurrency={setCostCurrency}
         label="Cost each"
+        disabled={locked}
       />
       <button
         onClick={() => void saveCost()}

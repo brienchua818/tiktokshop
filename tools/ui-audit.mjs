@@ -1466,7 +1466,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
       const issues = []
       const sent = []
       const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
-      await context.route('**script.google.com/**', (route) => {
+      await context.route('**script.google.com/**', async (route) => {
         const action = new URL(route.request().url()).searchParams.get('action') ?? ''
         if (action === 'setCost') {
           try {
@@ -1474,6 +1474,8 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
           } catch {
             sent.push({ unreadable: route.request().postData() })
           }
+          // Held a moment, so the sheet can be seen while it saves.
+          await new Promise((resolve) => setTimeout(resolve, 800))
         }
         const body = REPLIES[action]
         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
@@ -1507,9 +1509,29 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
           if ((await save.textContent())?.trim() !== 'Clear cost' || (await save.isDisabled())) {
             issues.push(`an emptied box offers "${(await save.textContent())?.trim()}", not Clear cost`)
           }
+          // A price typed beside the cost and not saved must be said, not
+          // dropped when the cost's save closes the sheet (review, 6 Dec).
+          const price = page.locator('input[aria-label="New price"]')
+          const typedPrice = (await price.count()) > 0
+          if (typedPrice) await price.fill('19.90')
           await box.fill('5.10')
           await save.click()
-          await page.waitForTimeout(500)
+          await page.waitForTimeout(250)
+          // While it saves, the box and the currencies look as locked as they are.
+          if (await box.count()) {
+            const live = []
+            if (!(await box.isDisabled())) live.push('the cost box')
+            for (const c of ['SGD', 'USD']) {
+              // The listing form behind the sheet has its own pair: the sheet's only.
+              const b = page.getByRole('dialog').locator('[role="group"][aria-label="Cost currency"]').getByRole('button', { name: c, exact: true })
+              if ((await b.count()) && !(await b.isDisabled())) live.push(c)
+            }
+            if (live.length) issues.push(`still editable while the cost saves: ${live.join(', ')}`)
+          }
+          await page.waitForTimeout(1200)
+          if (typedPrice && !(await page.getByText('Not saved: price 19.90 was typed but not sent.', { exact: false }).count())) {
+            issues.push('a price typed beside the cost was dropped without a word')
+          }
           const body = sent[0]
           if (!body) issues.push('Change to S$5.10 sent no setCost')
           else {

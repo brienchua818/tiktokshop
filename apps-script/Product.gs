@@ -175,6 +175,7 @@ var COST_CURRENCIES = { SGD: 1, USD: 1 };
 function validateCost_(raw) {
   var cost = String(raw === undefined || raw === null ? '' : raw).trim();
   if (!cost) return '';
+  if (/^-\s*\d/.test(cost)) return 'Cost cannot be negative.';
   if (!/^\d+(\.\d{1,2})?$/.test(cost)) return 'Cost must be a number with at most two decimal places.';
   if (Number(cost) > COST_MAX) return 'Cost must be at most ' + String(COST_MAX).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.';
   return '';
@@ -1070,7 +1071,9 @@ function listingState_(listingId) {
       // The cost typed for it, if any, so the list can say "no cost" while
       // the factory is still there to ask (29 Nov).
       cost: String(r.cost === undefined || r.cost === null ? '' : r.cost),
-      cost_currency: String(r.cost_currency || ''),
+      // Upper-cased as costIndex_ reads it: "usd" typed by hand in the Sheet
+      // is US dollars there, and the phone compares it as typed.
+      cost_currency: String(r.cost_currency || '').trim().toUpperCase(),
       tiktok_sku_id: String((match && match.id) || r.tiktok_sku_id || ''),
       image_url: String((match && match.skuImgUrl) || ''),
       created_at: isoOf_(r.created_at),
@@ -3405,7 +3408,9 @@ function costKey_(cost, currency) {
  * not one. The Orders screen and the export read a variation's cost from one
  * row per identifier (costIndex_), and an older build could leave two listed
  * rows holding one identifier; writing only one could leave the other as the
- * row they read. Removed rows keep the cost they had.
+ * row they read. Removed rows keep the cost they had. A row with no sku_id
+ * cannot be written (markSkus_ finds rows by it): refused (TS-CST-06) when it
+ * is the row Orders reads, else warned about (TS-CST-07) and left out.
  *
  * Nothing is snapshotted per order: Orders and the export multiply the cost on
  * record by the units sold each time they are asked (costIndex_), so a
@@ -3442,7 +3447,16 @@ function setVariationCost_(listingId, identifier, tiktokSkuId, cost, currency, e
       'or removed), so there is no cost of ours to change. Nothing was changed.');
   }
 
-  // The figure Orders and the export use now: the "before" in the Log and the reply.
+  // The row Orders and the export read (costIndex_), and so the "before" in
+  // the Log and the reply. Listed rows outrank removed ones, so it is in `mine`.
+  var read = costRowIndex_(listingId, rows)[id];
+  if (read && !String(read.sku_id || '')) {
+    // markSkus_ finds a row by its sku_id. Without one, the row Orders reads
+    // cannot be written, and writing the others would answer "done" while
+    // Orders kept the old figure. Only a legacy or hand-edited row lacks one.
+    throw fail_('TS-CST-06', 'The record of ' + label + ' that Orders reads has no sku_id in the SKUs tab, ' +
+      'so the app cannot write it. Nothing was changed. Type the cost into that row of the SKUs tab instead.');
+  }
   var current = costIndex_(listingId, rows)[id] || null;
   var beforeCost = current ? String(current.cost) : '';
   var beforeCurrency = current ? current.currency : '';
@@ -3454,15 +3468,33 @@ function setVariationCost_(listingId, identifier, tiktokSkuId, cost, currency, e
     cost_currency: cur
   };
 
+  // Only rows with a sku_id can be written (markSkus_). The one Orders reads
+  // has one (above); any other without one is an older duplicate nobody reads,
+  // said once as a warning and not counted, so a correction that landed is
+  // never refused again over a row it could not reach.
+  var keyed = mine.filter(function (r) { return String(r.sku_id || ''); });
+  if (keyed.length < mine.length) {
+    warn_('TS-CST-07', label + ' on listing ' + listingId + ': ' + (mine.length - keyed.length) +
+      ' listed record(s) with no sku_id keep their old cost. Orders does not read them.');
+  }
+
   var want = costKey_(raw, cur);
-  var settled = mine.every(function (r) { return costKey_(r.cost, r.cost_currency) === want; });
+  var settled = keyed.every(function (r) { return costKey_(r.cost, r.cost_currency) === want; });
   if (settled) {
     result.unchanged = true;
     return result;
   }
 
   if (!(expectedBefore === undefined || expectedBefore === null)) {
-    if (costKey_(expectedBefore, expectedCurrency) !== costKey_(beforeCost, beforeCurrency)) {
+    // What the phone showed: the figure Orders reads, or, where an older build
+    // left two listed rows of one identifier with different costs, the one on
+    // the row the phone drew (the listing read sends each row's own). Only the
+    // first would lock that row's sheet out for good.
+    var shown = costKey_(expectedBefore, expectedCurrency);
+    var known = shown === costKey_(beforeCost, beforeCurrency) || mine.some(function (r) {
+      return costKey_(r.cost, r.cost_currency) === shown;
+    });
+    if (!known) {
       throw fail_('TS-CST-04',
         'The cost of ' + label + ' is now ' + costLabel_(beforeCost, beforeCurrency) + ', not the ' +
         costLabel_(expectedBefore, expectedCurrency) + ' shown; it was changed on another phone. ' +
@@ -3470,18 +3502,18 @@ function setVariationCost_(listingId, identifier, tiktokSkuId, cost, currency, e
     }
   }
 
-  var updates = mine.filter(function (r) { return String(r.sku_id || ''); }).map(function (r) {
+  var updates = keyed.map(function (r) {
     return { sku_id: String(r.sku_id), cost: raw, cost_currency: cur };
   });
-  var written = updates.length ? markSkus_(updates) : 0;
+  var written = markSkus_(updates);
   var change = label + ' cost: ' + costLabel_(beforeCost, beforeCurrency) + ' -> ' + costLabel_(raw, cur);
-  if (written < mine.length) {
-    // Read a moment ago under the same lock, so this is a row with no sku_id
-    // or a Sheet that moved underneath. Logged with what did land, so the
-    // record and the Log never disagree about a half-made change.
+  if (written < keyed.length) {
+    // Read a moment ago under the same lock, so the Sheet moved underneath.
+    // Logged with what did land, so the record and the Log never disagree
+    // about a half-made change.
     logEvent_(user && user.name, 'set_cost', String(listingId),
-      change + ' (' + written + ' of ' + mine.length + ' records)', 'error');
-    throw fail_('TS-CST-05', 'Only ' + written + ' of ' + mine.length + ' records of ' + label +
+      change + ' (' + written + ' of ' + keyed.length + ' records)', 'error');
+    throw fail_('TS-CST-05', 'Only ' + written + ' of ' + keyed.length + ' records of ' + label +
       ' took the new cost. Refresh and check it before setting it again.');
   }
 

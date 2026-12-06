@@ -18,6 +18,8 @@
  *   dead        clicking a control produces no request, no navigation and no
  *               visible change, so it looks live and is not
  *   crash       clicking a control throws, or logs an error
+ *   version     the build's version label is missing, wrong, cut off, off
+ *               the top of the screen, or drawn over a control or text
  *
  * It clicks everything that is safe to click. Anything that would spend money,
  * push to TikTok or delete a variation is named in DESTRUCTIVE and checked for
@@ -48,6 +50,14 @@ const DIST = new URL('../dist', import.meta.url).pathname
 const WORDPAD_ON = /WORDPAD_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
   fs.readFileSync(new URL('../src/wordpad/flag.ts', import.meta.url), 'utf8'),
 )
+/**
+ * The version every screen must show (Brien, 6 Dec), as the build wrote it.
+ * Under 400 px the header shows the compact form, the time without the commit.
+ */
+const VERSION = JSON.parse(fs.readFileSync(path.join(DIST, 'version.json'), 'utf8'))
+const VERSION_COMPACT = VERSION.label.slice(1, VERSION.label.lastIndexOf(' · '))
+const versionWanted = (width) => (width >= 400 ? VERSION.label : VERSION_COMPACT)
+
 const TYPES = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.json':'application/json', '.webmanifest':'application/manifest+json', '.png':'image/png' }
 
 const server = http.createServer((req, res) => {
@@ -565,6 +575,126 @@ const INSPECT = () => {
 }
 
 /**
+ * The version label: there, right, whole, at the top, and over nothing.
+ *
+ * Brien needs to read the build off a photo of any screen (6 Dec), so on
+ * every audited screen the label must exist, read exactly what the build
+ * stamped, sit inside the viewport near the top (no scrolling to find it),
+ * not be cut off, and not be drawn over a control or over text. It takes no
+ * taps, so "over" is judged by rectangles, with the same 4 px floor the
+ * control-overlap check uses for a shared edge: the label straddles the
+ * header's bottom line, and the header's full-height tap areas end on it.
+ * Text gets a 2 px floor, since text has no tap area to excuse.
+ *
+ * Page content is judged where it sits with the page at the top: what
+ * scrolls under the header scrolls under the label too, as under any fixed
+ * bar, and is not a finding; what the label covers at the top could never be
+ * scrolled free, and is.
+ *
+ * Sheets sit above it on purpose (VersionLabel.tsx): what a sheet draws is
+ * over the label, not under it, so it is not an overlap. Whether the label
+ * can be SEEN is asked separately, at its centre: with no sheet open nothing
+ * may cover it; with one open it may be behind the scrim, as the header is,
+ * and on a tall screen (an iPad, a phone upright) not behind the sheet itself.
+ */
+const VERSION_INSPECT = (wanted) => {
+  // The header's label, or the screen's while the header is off screen
+  // (VersionLabel.tsx): whichever is in view. Two in view is a fault.
+  const all = [...document.querySelectorAll('[data-testid="app-version"]')]
+  const inView = all.filter((l) => {
+    const b = l.getBoundingClientRect()
+    return b.bottom > 0 && b.top < window.innerHeight && b.width > 0
+  })
+  const label = inView[0] ?? all[0]
+  if (!label) return { issues: ['version label is missing'] }
+  if (inView.length > 1) return { issues: [`${inView.length} version labels are on screen at once`] }
+  const issues = []
+  const r = label.getBoundingClientRect()
+  const cs = getComputedStyle(label)
+  const shownPart = [...label.children].find((c) => getComputedStyle(c).display !== 'none')
+  const text = (shownPart?.textContent ?? '').trim()
+  const geo = `at ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)} in ${window.innerWidth}x${window.innerHeight}`
+  if (text !== wanted) issues.push(`version label reads "${text}", expected "${wanted}"`)
+  if (r.width === 0 || r.height === 0 || cs.visibility === 'hidden' || Number(cs.opacity) < 0.5) issues.push(`version label is not visible (${geo})`)
+  // Installed to the home screen, the body is padded by the status bar and
+  // notch (the safe-area pass below stands in for it), and the top strip with it.
+  const inset = Number.parseFloat(getComputedStyle(document.body).paddingTop) || 0
+  if (r.top < inset || r.bottom > 64 + inset || r.left < 0 || r.right > window.innerWidth) issues.push(`version label is not in the top strip of the screen (${geo}, inset ${inset})`)
+  // With the app's header on screen, the label hangs off its bottom line,
+  // inside its width: never in the header's middle row, never above it.
+  const header = label.closest('header')
+  if (header) {
+    const hb = header.getBoundingClientRect()
+    if (!(r.top < hb.bottom && r.bottom > hb.bottom - 1 && r.top >= hb.bottom - 8)) issues.push(`version label is not on the header's bottom line: label ${Math.round(r.top)}-${Math.round(r.bottom)}, header ${Math.round(hb.top)}-${Math.round(hb.bottom)} (${geo})`)
+    if (r.left < hb.left || r.right > hb.right) issues.push(`version label is outside the header's width: header ${Math.round(hb.left)}-${Math.round(hb.right)} (${geo})`)
+  }
+  if (label.scrollWidth > label.clientWidth + 1) issues.push(`version label is cut off: needs ${label.scrollWidth}px, has ${label.clientWidth}px`)
+  const overlap = (b) => {
+    const w = Math.min(r.right, b.right) - Math.max(r.left, b.left)
+    const h = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top)
+    return { w, h }
+  }
+  const visible = (el) => {
+    const b = el.getBoundingClientRect()
+    const s = getComputedStyle(el)
+    return b.width > 0 && b.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.01
+  }
+  const nameOf = (el) => (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+  // The label's own layer, and whether an element is painted in a higher one.
+  const zOf = (n) => Number.parseInt(getComputedStyle(n).zIndex, 10) || 0
+  const layer = label.closest('header') ?? label.closest('.fixed')
+  const labelZ = layer ? zOf(layer) : 0
+  /**
+   * Where an element is when the page is at the top. Content in the page's
+   * flow scrolls under the header, and under the label with it, as it does
+   * under any fixed bar (a different layer, not a finding); what matters is
+   * what the label covers where scrolling cannot free it, at the top. A
+   * fixed or sticky thing (the header, a sheet) is where it is drawn.
+   */
+  const pinned = (el) => {
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      const pos = getComputedStyle(n).position
+      if (pos === 'fixed' || pos === 'sticky') return true
+    }
+    return false
+  }
+  const atTop = (el) => {
+    const b = el.getBoundingClientRect()
+    if (pinned(el)) return b
+    return { left: b.left + window.scrollX, right: b.right + window.scrollX, top: b.top + window.scrollY, bottom: b.bottom + window.scrollY }
+  }
+  const above = (el) => {
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      if (n === layer) return false
+      if (getComputedStyle(n).position === 'fixed' && zOf(n) > labelZ) return true
+    }
+    return false
+  }
+  // Can it be seen? Hit-test its centre with taps briefly let through to it.
+  const sheet = [...document.querySelectorAll('.fixed.inset-0')].find(visible)
+  label.style.pointerEvents = 'auto'
+  const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+  label.style.pointerEvents = ''
+  if (top && !label.contains(top)) {
+    const what = `<${top.tagName.toLowerCase()} class="${String(top.className).slice(0, 60)}">`
+    const scrim = top.classList.contains('bg-scrim')
+    if (!sheet) issues.push(`version label is hidden behind ${what} (${geo})`)
+    else if (!scrim && window.innerHeight >= 700) issues.push(`version label is hidden behind the open sheet itself, not just its scrim: ${what} (${geo})`)
+  }
+  for (const el of document.querySelectorAll('button, a, select, input, textarea, [role="button"]')) {
+    if (label.contains(el) || !visible(el) || above(el)) continue
+    const { w, h } = overlap(atTop(el))
+    if (w > 4 && h > 4) issues.push(`version label is drawn over the control "${nameOf(el)}" by ${Math.round(w)}x${Math.round(h)}px (${geo})`)
+  }
+  for (const el of document.querySelectorAll('p, span, h1, h2, h3, label, li, td, th, div')) {
+    if (label.contains(el) || el.children.length > 0 || !(el.textContent || '').trim() || !visible(el) || above(el)) continue
+    const { w, h } = overlap(atTop(el))
+    if (w > 2 && h > 2) issues.push(`version label is drawn over the text "${nameOf(el)}" by ${Math.round(w)}x${Math.round(h)}px (${geo})`)
+  }
+  return { issues: issues.slice(0, 4) }
+}
+
+/**
  * Content a fixed bottom bar hides and scrolling cannot free.
  *
  * The shell pads the page by the tab bar's height. A screen that adds a second
@@ -799,6 +929,13 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       report.overlapping.forEach((o) => issues.push(`controls drawn over each other: "${o.a}" and "${o.b}" share ${o.by}`))
       report.spilling.forEach((t) => issues.push(`text painted outside its box, nothing clipping it: <${t.tag}> "${t.text}" needs ${t.by}px more than its ${t.box}px`))
       if (device.touch) report.small.forEach((s) => issues.push(`small target: <${s.tag}> "${s.name}" ${s.w}x${s.h}`))
+
+      // The build's version, readable on this screen without scrolling.
+      ;(await page.evaluate(VERSION_INSPECT, versionWanted(device.width))).issues.forEach((i) => issues.push(i))
+      if (screen.id === 'more-about') {
+        const about = await page.locator('[data-testid="about-version"]').textContent().catch(() => null)
+        if (about?.trim() !== VERSION.label) issues.push(`About shows the version as "${about}", expected "${VERSION.label}"`)
+      }
 
       // The word pad must never cover the name it is building: the field (and
       // the row under it) sits wholly above the pad, and inside the viewport.
@@ -1049,6 +1186,185 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       }
       await context.close()
     }
+  }
+}
+
+/**
+ * The version label on the devices and screens the sweep above leaves out.
+ *
+ * Brien photographs phones and iPads in either orientation, in either look
+ * (6 Dec), so the label is checked on a 320 px phone, phones turned sideways
+ * (where the iPad's top tabs appear in the header), the iPad mini both ways
+ * and the 12.9" sideways, in Classic and Studio, on the main screens, with
+ * the stock sheet and Bulk Add's sheet open, and on the sign-in screen. Only
+ * the label is judged here; everything else is the sweep's job.
+ */
+const VERSION_DEVICES = [
+  { name: 'Phone 320',          width: 320,  height: 568 },
+  { name: 'iPhone 15 land',     width: 852,  height: 393 },
+  { name: 'iPhone SE land',     width: 667,  height: 375 },
+  { name: 'iPad mini',          width: 744,  height: 1133 },
+  { name: 'iPad mini land',     width: 1133, height: 744 },
+  { name: 'iPad Pro 12.9 land', width: 1366, height: 1024 },
+]
+const VERSION_SCREENS = ['listing-picker', 'listing-detail', 'listing-stock', 'listing-bulk', 'orders', 'more', 'more-about']
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
+  for (const look of ['classic', 'studio']) {
+    for (const device of VERSION_DEVICES) {
+      for (const id of [...VERSION_SCREENS, 'sign-in']) {
+        const screen = SCREENS.find((x) => x.id === id) ?? { id, path: '/', setup: async () => {} }
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          const body = REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s]) => {
+          // Signed out for the sign-in screen: no session at all.
+          if (tok) {
+            localStorage.setItem('tikshop.session', tok)
+            localStorage.setItem('tikshop.shop', 'HZ')
+            localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          }
+          localStorage.setItem('tikshop.skin', s)
+        }, [id === 'sign-in' ? '' : session, look])
+        const page = await context.newPage()
+        await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+        await page.waitForTimeout(250)
+        const label = `version ${look}/${device.name}/${id}`
+        // Getting to the screen is the sweep's to judge; here a setup that
+        // cannot finish is noted and the label is still checked where it got.
+        await Promise.race([screen.setup(page), new Promise((_, no) => setTimeout(() => no(new Error('setup took over 20 s')), 20_000))]).catch((e) =>
+          console.log(`note ${label}: setup did not finish (${String(e).split('\n')[0].slice(0, 120)})`),
+        )
+        const issues = (await page.evaluate(VERSION_INSPECT, versionWanted(device.width))).issues
+        if (id === 'sign-in' && !(await page.getByText('Any Google account can sign in').count())) issues.push('the sign-in screen did not render')
+        // A sheet that would not open is the sweep's finding, not the label's:
+        // said, so nobody reads this as the label checked over an open sheet.
+        if (id === 'listing-bulk' && !(await page.locator('input[type=file][multiple]').count())) console.log(`note ${label}: the Bulk add sheet did not open`)
+        if (id === 'listing-stock' && !(await page.locator('.fixed.inset-0').count())) console.log(`note ${label}: the stock sheet did not open`)
+        if (SHOTS) await page.screenshot({ path: `${OUT}/version-${look}-${device.name.replace(/\s+/g, '-')}-${id}.png` })
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}`)
+        }
+        await context.close()
+      }
+    }
+  }
+}
+
+/**
+ * The version label installed to the home screen, and under "A new version
+ * is ready".
+ *
+ * Installed, iOS pads the body by the status bar and notch (index.css), so
+ * the header starts 20-59 px down, and on an iPad turned sideways it is also
+ * pushed in from the sides. Chromium does not emulate env(safe-area-inset-*),
+ * so the insets are stood in for through the body's padding variables. The
+ * label must still hang off the header's bottom line, over nothing (6 Dec
+ * review: pinned to the viewport, it sat on the iPad's "More" tab and in the
+ * iPhone's status bar).
+ *
+ * The update bar needs a service-worker update to appear, so the app's audit
+ * hook (App.tsx, auditUpdateBar) shows it with a waiting build. The bar must
+ * stay at most two lines on any phone, keep its text inside it, and the label
+ * must not be drawn over its text.
+ */
+const SAFE_AREA = [
+  { name: 'iPhone SE home',      width: 375,  height: 667,  inset: { top: 20 } },
+  { name: 'iPhone 15 home',      width: 393,  height: 852,  inset: { top: 59, bottom: 34 } },
+  { name: 'iPhone 15 home land', width: 852,  height: 393,  inset: { left: 59, right: 59, bottom: 21 } },
+  { name: 'iPad mini home',      width: 744,  height: 1133, inset: { top: 24, bottom: 20 } },
+  { name: 'iPad Pro 11 home',    width: 834,  height: 1194, inset: { top: 24, bottom: 20 } },
+  { name: 'iPad Pro 11 home land', width: 1194, height: 834, inset: { top: 24, bottom: 20, left: 0, right: 0 } },
+  { name: 'iPad mini home land notch', width: 1133, height: 744, inset: { top: 24, left: 20, right: 20, bottom: 20 } },
+]
+const UPDATE_BAR_DEVICES = [
+  { name: 'Phone 320',  width: 320,  height: 568 },
+  { name: 'iPhone 15',  width: 393,  height: 852 },
+  { name: 'Pixel 7',    width: 412,  height: 915 },
+  { name: 'iPhone 15 land', width: 852, height: 393 },
+  { name: 'iPad Pro 11', width: 834, height: 1194 },
+]
+const WAITING_BUILD = { time: '2026-12-06T07:10:00.000Z', commit: 'abc1234' }
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'version')) {
+  const runs = []
+  for (const look of ['classic', 'studio']) {
+    for (const device of SAFE_AREA) for (const id of ['listing-picker', 'listing-bulk', 'orders', 'more', 'sign-in']) runs.push({ look, device, id, kind: 'home' })
+    for (const device of UPDATE_BAR_DEVICES) for (const id of ['listing-picker', 'orders', 'more']) runs.push({ look, device, id, kind: 'update' })
+  }
+  for (const { look, device, id, kind } of runs) {
+    const screen = SCREENS.find((x) => x.id === id) ?? { id, path: '/', setup: async () => {} }
+    const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: true })
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok, s, inset, waiting]) => {
+      if (tok) {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+      }
+      localStorage.setItem('tikshop.skin', s)
+      if (waiting) localStorage.setItem('tikshop.audit.updateBar', JSON.stringify(waiting))
+      if (inset) {
+        const css = `:root{--sa-top:${inset.top ?? 0}px !important;--sa-right:${inset.right ?? 0}px !important;--sa-bottom:${inset.bottom ?? 0}px !important;--sa-left:${inset.left ?? 0}px !important}`
+        const add = () => {
+          const st = document.createElement('style')
+          st.textContent = css
+          document.head.appendChild(st)
+        }
+        if (document.head) add()
+        else document.addEventListener('DOMContentLoaded', add)
+      }
+    }, [id === 'sign-in' ? '' : session, look, kind === 'home' ? device.inset : null, kind === 'update' ? WAITING_BUILD : null])
+    const page = await context.newPage()
+    await page.goto(`http://localhost:4178${screen.path}`, { waitUntil: 'networkidle' })
+    await page.waitForTimeout(250)
+    const label = `version ${kind === 'home' ? 'installed' : 'update-bar'} ${look}/${device.name}/${id}`
+    await Promise.race([screen.setup(page), new Promise((_, no) => setTimeout(() => no(new Error('setup took over 20 s')), 20_000))]).catch((e) =>
+      console.log(`note ${label}: setup did not finish (${String(e).split('\n')[0].slice(0, 120)})`),
+    )
+    const issues = (await page.evaluate(VERSION_INSPECT, versionWanted(device.width))).issues
+    if (kind === 'home') {
+      const pad = await page.evaluate(() => Number.parseFloat(getComputedStyle(document.body).paddingTop) || 0)
+      if (pad !== (device.inset.top ?? 0)) issues.push(`the stand-in safe-area inset did not take: body padding-top ${pad}px`)
+    }
+    if (kind === 'update') {
+      const bar = await page.evaluate(() => {
+        const b = document.querySelector('[data-testid="update-bar"]')
+        if (!b) return null
+        const r = b.getBoundingClientRect()
+        const spill = [...b.querySelectorAll('span')].some((sp) => {
+          if (getComputedStyle(sp).display === 'none') return false
+          return [...sp.getClientRects()].some((q) => q.left < r.left - 1 || q.right > r.right + 1 || q.top < r.top - 1 || q.bottom > r.bottom + 1)
+        })
+        const lines = new Set([...b.querySelectorAll('span')].flatMap((sp) => [...sp.getClientRects()].map((q) => Math.round(q.top)))).size
+        return { height: r.height, lines, spill, text: b.textContent }
+      })
+      if (!bar) issues.push('the update bar did not appear')
+      else {
+        if (bar.lines > 2) issues.push(`the update bar wraps to ${bar.lines} lines (${Math.round(bar.height)}px tall): "${bar.text}"`)
+        if (bar.spill) issues.push(`the update bar's text spills out of it: "${bar.text}"`)
+        if (device.width >= 640 && !bar.text.includes('6 Dec 15:10')) issues.push(`the update bar does not say which build it would update to: "${bar.text}"`)
+      }
+    }
+    if (id === 'listing-bulk' && !(await page.locator('input[type=file][multiple]').count())) console.log(`note ${label}: the Bulk add sheet did not open`)
+    if (SHOTS) await page.screenshot({ path: `${OUT}/version-${kind}-${look}-${device.name.replace(/\s+/g, '-')}-${id}.png` })
+    if (issues.length) {
+      failures += issues.length
+      console.log(`FAIL ${label}`)
+      issues.forEach((i) => console.log(`       ${i}`))
+    } else {
+      console.log(`ok   ${label}`)
+    }
+    await context.close()
   }
 }
 

@@ -17,6 +17,10 @@ import { setSkin } from '../lib/skin'
 const cam = vi.hoisted(() => ({
   live: false,
   ready: false,
+  blurry: false,
+  busy: false,
+  focusable: false,
+  focusAt: vi.fn(),
   start: vi.fn(),
   stop: vi.fn(),
   shoot: vi.fn(async () => {}),
@@ -25,6 +29,11 @@ vi.mock('./useCamera', () => ({
   useCamera: () => ({
     live: cam.live,
     ready: cam.ready,
+    blurry: cam.blurry,
+    busy: cam.busy,
+    focusable: cam.focusable,
+    focusRing: null,
+    focusAt: cam.focusAt,
     error: '',
     videoRef: { current: null },
     fileRef: { current: null },
@@ -64,7 +73,11 @@ beforeEach(() => {
   document.body.innerHTML = ''
   cam.live = false
   cam.ready = false
+  cam.blurry = false
+  cam.busy = false
+  cam.focusable = false
   cam.start.mockReset()
+  cam.focusAt.mockReset()
 })
 afterEach(async () => {
   await act(async () => root?.unmount())
@@ -145,5 +158,75 @@ describe('Classic is unchanged', () => {
     expect(button('Camera')).toBeDefined()
     expect(button('Retake')).toBeUndefined()
     expect(el.textContent).not.toContain('BRI38')
+  })
+})
+
+describe('sharper photos (6 Dec)', () => {
+  it('Studio: a blurry shot gets a hint pill on the photo, not a control; none on a sharp one', async () => {
+    setSkin('studio')
+    await render('blob:photo')
+    expect(el.textContent).not.toContain('Looks blurry')
+    await act(async () => root?.unmount())
+    cam.blurry = true
+    await render('blob:photo')
+    const pill = [...el.querySelectorAll('span')].find((s) => s.textContent === 'Looks blurry — retake?')!
+    expect(pill).toBeDefined()
+    expect(pill.className).toContain('pointer-events-none')
+    expect(button('Retake')).toBeDefined()
+  })
+
+  it('Classic: the same hint on the 112 px photo, so nothing under it moves (review, 6 Dec); tapping the photo retakes', async () => {
+    await render('blob:photo')
+    const before = el.innerHTML
+    await act(async () => root?.unmount())
+    cam.blurry = true
+    await render('blob:photo')
+    const square = el.querySelector('button.w-28.h-28') as HTMLButtonElement
+    const badge = [...square.querySelectorAll('span')].find((s) => s.textContent === 'Looks blurry — retake?')!
+    expect(badge.className).toContain('pointer-events-none')
+    expect(badge.className).toContain('absolute')
+    expect(square.getAttribute('aria-label')).toBe('Retake photo')
+    // Nothing else in the block changed.
+    expect(el.innerHTML.replace(badge.outerHTML, '')).toBe(before)
+  })
+
+  it('Take says "Hold still…" and is disabled while the full photo is taken, in both looks', async () => {
+    for (const skin of ['classic', 'studio'] as const) {
+      setSkin(skin)
+      cam.live = true
+      cam.ready = true
+      cam.busy = false
+      await render(null)
+      expect(button('Take')?.disabled).toBe(false)
+      await act(async () => root?.unmount())
+      cam.busy = true
+      await render(null)
+      expect(button('Take')).toBeUndefined()
+      expect(button('Hold still…')?.disabled).toBe(true)
+      await act(async () => root?.unmount())
+      root = null
+    }
+  })
+
+  it('tap to focus only where the camera takes it, and above the Studio buttons', async () => {
+    setSkin('studio')
+    cam.live = true
+    cam.ready = true
+    await render(null)
+    expect(el.querySelector('[data-testid="focus-tap"]')).toBeNull()
+    await act(async () => root?.unmount())
+    cam.focusable = true
+    await render(null)
+    const tap = el.querySelector('[data-testid="focus-tap"]') as HTMLElement
+    expect(tap.className).toContain('bottom-[4.5rem]')
+    await act(async () => tap.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 6 })))
+    expect(cam.focusAt).toHaveBeenCalledWith(5, 6, expect.anything())
+  })
+
+  it('Classic: no focus layer at all where focus cannot be set (every iPhone and iPad)', async () => {
+    cam.live = true
+    cam.ready = true
+    await render(null)
+    expect(el.querySelector('[data-testid="focus-tap"]')).toBeNull()
   })
 })

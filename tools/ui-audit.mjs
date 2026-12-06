@@ -406,6 +406,30 @@ const SCREENS = [
       await page.waitForTimeout(300)
     },
   },
+  {
+    // The single listing's in-app camera, both styles (6 Dec, "the photos all
+    // come out hazy"): Camera, Take, and the photo is in the square. The
+    // shutter must take a full photo (Chromium's fake camera can), not a copy
+    // of the preview. Its own browser (fakeCamera), as Bulk Add's.
+    id: 'listing-camera',
+    path: '/live-listing',
+    fakeCamera: true,
+    setup: async (page) => {
+      const row = page.locator('text=I12 Clearance Sale').first()
+      if (await row.count()) await row.click()
+      await page.waitForTimeout(500)
+      const camera = page.getByRole('button', { name: 'Camera', exact: true }).first()
+      if (await camera.count()) await camera.click()
+      await page.waitForFunction(() => {
+        const b = [...document.querySelectorAll('button')].find((x) => x.textContent?.trim() === 'Take')
+        return b && !b.disabled
+      }, null, { timeout: 8000 }).catch(() => {})
+      const take = page.getByRole('button', { name: 'Take', exact: true }).first()
+      if (await take.count()) await take.dispatchEvent('click').catch(() => {})
+      await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
   { id: 'profit', path: '/profit', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more', path: '/more', setup: async (page) => page.waitForTimeout(300) },
@@ -888,6 +912,23 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         [session, theme, skin],
       )
 
+      // The in-app camera's shutter takes a full photo where the browser can
+      // (6 Dec, "the photos all come out hazy"), not a copy of the preview.
+      // Counted, so a shutter that quietly fell back to the frame is a finding.
+      if (screen.fakeCamera) {
+        await context.addInitScript(() => {
+          window.__auditPhotos = { asked: 0, got: 0 }
+          const take = globalThis.ImageCapture?.prototype?.takePhoto
+          if (!take) return
+          globalThis.ImageCapture.prototype.takePhoto = async function (...a) {
+            window.__auditPhotos.asked++
+            const blob = await take.apply(this, a)
+            window.__auditPhotos.got++
+            return blob
+          }
+        })
+      }
+
       const page = await context.newPage()
       const noise = []
       page.on('console', (m) => {
@@ -1025,9 +1066,15 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
                   box = { top: Math.max(box.top, pr.top), bottom: Math.min(box.bottom, pr.bottom) }
                 }
               }
-              return { top: Math.round(t.top), bottom: Math.round(t.bottom), boxTop: Math.round(box.top), boxBottom: Math.round(box.bottom) }
+              // Nothing laid over Take takes its taps: the tap-to-focus layer
+              // (FocusTap, 6 Dec) stops above the button strip.
+              const hit = document.elementFromPoint((t.left + t.right) / 2, (t.top + t.bottom) / 2)
+              const onTop = !hit || hit === b || b.contains(hit)
+              return { top: Math.round(t.top), bottom: Math.round(t.bottom), boxTop: Math.round(box.top), boxBottom: Math.round(box.bottom), onTop, hit: hit ? `${hit.tagName.toLowerCase()}.${String(hit.className).slice(0, 60)}` : '' }
             })(),
             count: finder?.querySelector('[role="status"]')?.textContent?.match(/(\d+) in batch/)?.[1] ?? null,
+            photos: window.__auditPhotos ?? null,
+            used: window.__tikshopCamera ?? null,
           }
         })
         if (!got.finder) issues.push('bulk camera: the in-app viewfinder did not open')
@@ -1036,11 +1083,36 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           if (got.width >= got.vw && got.height >= got.vh) issues.push(`bulk camera: viewfinder fills the screen (${got.width}x${got.height})`)
           if (got.qty !== 2) issues.push(`bulk camera: expected 2 photos with a quantity after two shots, found ${got.qty}`)
           if (got.count !== '2') issues.push(`bulk camera: the count reads ${got.count ?? 'nothing'}, expected 2`)
+          // Chromium's fake camera takes photos, so both shots must be photos.
+          if (!got.photos || got.photos.got < 2)
+            issues.push(`bulk camera: the shutter took ${got.photos?.got ?? 0} full photos of 2 shots (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
+          // And used them: a photo taken but then refused (sideways, too
+          // small, another scene) is the preview copy again (review, 6 Dec).
+          else if (!got.used || got.used.still + got.used.turned < 2)
+            issues.push(`bulk camera: ${got.used ? got.used.still + got.used.turned : 0} of 2 shots used the full photo (${JSON.stringify(got.used?.problems ?? {})}); the rest were the preview copy`)
           const s = got.shutter
           if (!s) issues.push('bulk camera: no Take button in the viewfinder')
           else if (s.top < s.boxTop - 1 || s.bottom > s.boxBottom + 1)
             issues.push(`bulk camera: Take is out of view after the shots (y ${s.top}–${s.bottom}, visible ${s.boxTop}–${s.boxBottom})`)
+          else if (!s.onTop) issues.push(`bulk camera: something covers Take and takes its taps (${s.hit})`)
         }
+      }
+
+      // The single listing's camera: the shot is in the square, the camera
+      // closed, and it was a full photo.
+      if (screen.id === 'listing-camera') {
+        const got = await page.evaluate(() => ({
+          photo: !!document.querySelector('img[alt="Product"]'),
+          video: !!document.querySelector('video'),
+          photos: window.__auditPhotos ?? null,
+          used: window.__tikshopCamera ?? null,
+        }))
+        if (!got.photo) issues.push('single camera: no photo in the square after Take')
+        if (got.video) issues.push('single camera: the camera is still live after Take')
+        if (!got.photos || got.photos.got < 1)
+          issues.push(`single camera: the shutter took no full photo (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
+        else if (!got.used || got.used.still + got.used.turned < 1)
+          issues.push(`single camera: the full photo was taken but not used (${JSON.stringify(got.used?.problems ?? {})}); the preview copy was listed`)
       }
 
       // Scroll to the bottom and check nothing readable is stranded under a

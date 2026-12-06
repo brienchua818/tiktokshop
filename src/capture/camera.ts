@@ -72,7 +72,9 @@ export async function toSquareJpeg(
   source: ImageBitmapSource,
   opts: { target?: number; quality?: number } = {},
 ): Promise<Blob> {
-  const bitmap = await createImageBitmap(source)
+  // EXIF orientation applied, said rather than left to the default, so a
+  // gallery photo taken sideways is listed the right way up.
+  const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' })
   // Declared out here so the finally can reach it. One per call rather than
   // one shared: calls overlap (a live capture while a Bulk Add batch is still
   // being read), and a shared canvas would let one draw over the other.
@@ -109,6 +111,34 @@ export async function toSquareJpeg(
 }
 
 /**
+ * What openCamera asks for. Pure, so the request is tested rather than
+ * remembered.
+ *
+ * - `environment`, ideal not exact: the product is in front of the person,
+ *   and a device with one camera still opens it.
+ * - No deviceId. Since iOS 16.4 WebKit already answers `environment` with the
+ *   back multi-camera ("Back Triple Camera", "Back Dual Wide Camera") where
+ *   the phone has one, which switches lens for a close subject as the Camera
+ *   app does (WebKit 253186, 262416). Picking it by label would only repeat
+ *   that, and labels are translated, so it would break in other languages.
+ * - 4:3 at 1920x1440: the sensor's own shape, so the preview, the frame grab
+ *   and a full photo (takePhoto, 4:3 on every phone) all frame the same
+ *   square. It is what iPhones already gave for the old 1920x1920; Android
+ *   gave 16:9, whose centre square showed less than the photo will.
+ */
+export function cameraConstraints(): MediaStreamConstraints {
+  return {
+    video: {
+      facingMode: { ideal: 'environment' },
+      aspectRatio: { ideal: 4 / 3 },
+      width: { ideal: 1920 },
+      height: { ideal: 1440 },
+    },
+    audio: false,
+  }
+}
+
+/**
  * Open the rear camera.
  *
  * `environment` rather than `user`: the product is in front of the person, not
@@ -119,16 +149,97 @@ export async function openCamera(): Promise<MediaStream> {
     throw new Error('This device or browser does not support in-app camera capture.')
   }
   try {
-    return await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: 'environment' },
-        width: { ideal: 1920 },
-        height: { ideal: 1920 },
-      },
-      audio: false,
-    })
+    return await navigator.mediaDevices.getUserMedia(cameraConstraints())
   } catch (cause) {
     throw new Error(describeMediaError(cause, 'camera'))
+  }
+}
+
+/** The camera track of a stream, if it has one. */
+export function videoTrackOf(stream: MediaStream | null): MediaStreamTrack | null {
+  return stream?.getVideoTracks?.()[0] ?? null
+}
+
+/** Focus and light controls a track may offer (W3C Image Capture; Chrome on Android). */
+interface FocusCapabilities {
+  focusMode?: string[]
+}
+
+function capabilitiesOf(track: MediaStreamTrack): FocusCapabilities {
+  try {
+    return (track.getCapabilities?.() ?? {}) as FocusCapabilities
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Can this camera be told where to focus? True on Chrome for Android, which
+ * maps a point to the camera's focus, exposure and white-balance regions.
+ * False on every iPhone and iPad: WebKit offers no focus control at all
+ * (focusMode and pointsOfInterest are unimplemented), so no tap target is
+ * shown there rather than one that does nothing.
+ */
+export function canFocusAtPoint(track: MediaStreamTrack | null): boolean {
+  if (!track) return false
+  const supported = (navigator.mediaDevices?.getSupportedConstraints?.() ?? {}) as Record<string, boolean>
+  if (!supported.pointsOfInterest) return false
+  return capabilitiesOf(track).focusMode?.includes('continuous') === true
+}
+
+/**
+ * Keep the camera focusing continuously, where it can be asked. Chrome on
+ * Android already starts that way; this makes it explicit for any camera that
+ * starts in another mode. Best effort: a refusal leaves the camera as it was.
+ */
+export async function keepFocusing(track: MediaStreamTrack | null): Promise<void> {
+  if (!track || capabilitiesOf(track).focusMode?.includes('continuous') !== true) return
+  try {
+    await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet] })
+  } catch {
+    /* the camera keeps its own focus mode */
+  }
+}
+
+/**
+ * Focus (and expose) on a point of the frame, 0..1 each way. 'continuous'
+ * with a point, not 'single-shot': Chrome lists single-shot but never sends
+ * the camera its focus trigger, so it does nothing.
+ */
+export async function focusAtPoint(track: MediaStreamTrack, x: number, y: number): Promise<boolean> {
+  try {
+    await track.applyConstraints({
+      advanced: [{ focusMode: 'continuous', pointsOfInterest: [{ x, y }] } as MediaTrackConstraintSet],
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Where in the video frame a tap on its element landed, 0..1 each way.
+ *
+ * The element shows the frame `object-fit: cover`, so the frame is scaled to
+ * fill it and the overflow is cut off equally on both sides: a tap at the
+ * element's edge is not the frame's edge.
+ */
+export function tapToFramePoint(
+  tapX: number,
+  tapY: number,
+  box: { width: number; height: number },
+  frame: { width: number; height: number },
+): { x: number; y: number } {
+  const clamp = (v: number) => Math.min(1, Math.max(0, v))
+  if (!(box.width > 0 && box.height > 0 && frame.width > 0 && frame.height > 0)) {
+    return { x: 0.5, y: 0.5 }
+  }
+  const scale = Math.max(box.width / frame.width, box.height / frame.height)
+  const shownW = frame.width * scale
+  const shownH = frame.height * scale
+  return {
+    x: clamp((tapX + (shownW - box.width) / 2) / shownW),
+    y: clamp((tapY + (shownH - box.height) / 2) / shownH),
   }
 }
 

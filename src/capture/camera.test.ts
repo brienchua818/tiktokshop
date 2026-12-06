@@ -150,4 +150,10 @@ describe('toSquareJpeg', () => {
     expect(a.sizes).toEqual([IMAGE_TARGET_PX])
     expect(b.sizes).toEqual([300])
   })
+
+  it('decodes with the EXIF orientation applied, asked for rather than left to the default (6 Dec)', async () => {
+    stub([fakeCanvas()])
+    await toSquareJpeg(new Blob())
+    expect(vi.mocked(createImageBitmap).mock.calls[0]?.[1]).toEqual({ imageOrientation: 'from-image' })
+  })
 })

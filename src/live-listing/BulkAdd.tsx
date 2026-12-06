@@ -318,7 +318,8 @@ export default function BulkAdd({
    * One square JPEG into the batch: a small copy for the tile, the full one
    * kept for the queue. False when the screen closed meanwhile.
    */
-  async function addSquare(blob: Blob): Promise<boolean> {
+  /** Adds one square photo to the batch: its id, or null if the screen closed first. */
+  async function addSquare(blob: Blob): Promise<number | null> {
     // Forty full-size images decoded in a grid is what makes a phone
     // reload the page mid-batch. The tile gets a small copy; the full
     // one waits, encoded, for the queue.
@@ -331,20 +332,20 @@ export default function BulkAdd({
     const url = URL.createObjectURL(small ?? blob)
     if (!alive.current) {
       URL.revokeObjectURL(url)
-      return false
+      return null
     }
     urls.current.push(url)
     const photo: BulkPhoto = { id: nextId.current++, blob, url, small, design: '', qty: '1' }
     // Added as each one finishes, so forty photos show up one by one
     // rather than all at once after a long blank wait.
     setPhotos((prev) => [...prev, photo])
-    return true
+    return photo.id
   }
 
-  /** Studio's in-app camera: each shot is already square (captureFrame). */
+  /** Studio's in-app camera: each shot is already square. Its id, so a blurry one can be removed. */
   const addShot = useCallback(async (blob: Blob) => {
     setError('')
-    await addSquare(blob)
+    return addSquare(blob)
     // addSquare reads only refs and setters, so this stays stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -362,7 +363,7 @@ export default function BulkAdd({
           // Same square-crop path as a live capture, so a gallery photo and a
           // camera shot reach TikTok identically.
           const blob = await toSquareJpeg(file)
-          if (!(await addSquare(blob))) return
+          if ((await addSquare(blob)) === null) return
         } catch {
           skipped.push(file.name)
         }
@@ -744,7 +745,8 @@ export default function BulkAdd({
           onChoose={() => fileRef.current?.click()}
           onFallback={() => shootRef.current?.click()}
           count={photos.length}
-          thumbs={photos.slice(-CAMERA_THUMBS).map((p) => p.url)}
+          thumbs={photos.slice(-CAMERA_THUMBS).map((p) => ({ id: p.id, url: p.url }))}
+          onRemove={(id) => stripRemove(id)}
           identifierAt={idAt}
           onOpenChange={setCameraOpen}
           disabled={pickDisabled}

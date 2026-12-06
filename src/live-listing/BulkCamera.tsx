@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCamera } from './useCamera'
 import { ActionButton } from './PhotoBlock'
+import FocusTap from './FocusTap'
 
 /**
  * Studio Bulk Add's camera: the single listing's viewfinder, shooting a batch.
@@ -36,9 +37,10 @@ export default function BulkCamera({
   identifierAt,
   disabled,
   onOpenChange,
+  onRemove,
 }: {
-  /** A square JPEG from the shutter. Resolves once its tile is in the batch. */
-  onShot: (blob: Blob) => Promise<void>
+  /** A square JPEG from the shutter. Resolves to its photo's id once its tile is in the batch. */
+  onShot: (blob: Blob) => Promise<number | null | void>
   /** "Choose photos": the gallery, several at once. */
   onChoose: () => void
   /** The phone's own camera, for when the in-app one cannot run. */
@@ -46,13 +48,15 @@ export default function BulkCamera({
   /** Photos in the batch so far. */
   count: number
   /** The most recent photos' previews, newest last. */
-  thumbs: readonly string[]
+  thumbs: readonly { id: number; url: string }[]
   /** The identifier the photo at this place in the batch gets, for the "Next" pill. */
   identifierAt: (index: number) => string
   /** Saving or reading photos: no new photos meanwhile. */
   disabled: boolean
   /** The viewfinder opened or closed. */
   onOpenChange?: (open: boolean) => void
+  /** Take one photo out of the batch (the blurry hint's "Remove it"; undoable in the strip). */
+  onRemove?: (id: number) => void
 }) {
   const camera = useCamera(onShot, { continuous: true })
   const [open, setOpen] = useState(false)
@@ -64,6 +68,9 @@ export default function BulkCamera({
   // Shots taken but still encoding count already: "Next" and the count move
   // on at the tap, so the box in front of the lens gets the right number.
   const taken = count + camera.pending
+  // The photo the blurry hint is about, while it is still in the batch.
+  const blurryId = camera.blurry && typeof camera.blurryShot === 'number' ? camera.blurryShot : null
+  const blurryInBatch = blurryId !== null && thumbs.some((t) => t.id === blurryId)
 
   // Opened from below the name: the whole square, Take included, in view.
   useEffect(() => {
@@ -159,6 +166,8 @@ export default function BulkCamera({
                 className="absolute inset-0 w-full h-full object-cover bg-black"
               />
             )}
+            {/* Tap to focus, above the buttons (Chrome on Android only). */}
+            <FocusTap camera={camera} className="absolute inset-x-0 top-0 bottom-[4.5rem]" />
             {(camera.opening || (camera.live && !camera.ready)) && (
               <span className="absolute inset-x-0 top-0 bottom-[4.5rem] flex items-center justify-center text-xs text-white/80">
                 Starting…
@@ -226,18 +235,41 @@ export default function BulkCamera({
               className="bulk-camera-square flex gap-1.5 overflow-x-auto mx-auto"
               aria-label={`${count} photos in this batch`}
             >
-              {thumbs.map((url, i) => (
+              {thumbs.map(({ id, url }, i) => (
                 <img
                   key={url}
                   src={url}
                   alt=""
                   decoding="async"
-                  className={`w-12 h-12 shrink-0 rounded-md object-cover ${i === thumbs.length - 1 ? 'ring-2 ring-accent' : ''}`}
+                  data-blurry={id === blurryId ? 'true' : undefined}
+                  className={`w-12 h-12 shrink-0 rounded-md object-cover ${
+                    id === blurryId ? 'ring-2 ring-warn' : i === thumbs.length - 1 ? 'ring-2 ring-accent' : ''
+                  }`}
                 />
               ))}
             </div>
           )}
           {camera.live && camera.error && <p className="text-xs text-bad">{camera.error}</p>}
+          {/* The last shot looks blurry. A hint: it is in the batch either
+              way, and the next shot clears it. Taking another adds another,
+              so the hint offers to take this one out first (review, 6 Dec):
+              the strip's Undo brings it back. */}
+          {camera.blurry && (
+            <p className="bulk-camera-square mx-auto text-xs text-warn flex items-center gap-2 flex-wrap">
+              <span role="status">Last photo looks blurry.</span>
+              {blurryInBatch && onRemove ? (
+                <button
+                  onClick={() => {
+                    onRemove(blurryId)
+                    camera.dismissBlurry()
+                  }}
+                  className="min-h-11 px-3 rounded-lg bg-chip2 text-fg text-xs"
+                >
+                  Remove it
+                </button>
+              ) : null}
+            </p>
+          )}
         </div>
       )}
     </div>

@@ -868,6 +868,26 @@ html.wp-open .wp-sheet-spacer {
   }
 }
 
+/* Tap to focus (FocusTap, 6 Dec): a ring where the tap landed that closes in
+   and fades, as a phone's own camera shows it. Only rendered where the camera
+   takes a focus point (Chrome on Android). */
+.focus-ring {
+  transform: translate(-50%, -50%);
+  /* A dark edge inside and out, so the accent ring still shows on a bright
+     or same-coloured fabric (review, 6 Dec: lime on a yellow print). */
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), inset 0 0 0 1px rgb(0 0 0 / 0.6);
+  animation: focus-ring 900ms ease-out forwards;
+}
+@keyframes focus-ring {
+  0% { transform: translate(-50%, -50%) scale(1.4); opacity: 0; }
+  20% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  75% { opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .focus-ring { animation: none; }
+}
+
 /* ===========================================================================
    Studio Bulk Add's camera square, in the 85dvh sheet (review, 5 Dec).
    26 rem at most, as before, and no taller than the sheet less its padding,
@@ -971,3 +991,4 @@ html.wp-open .wp-sheet-spacer {
     overflow: visible;
   }
 }
+

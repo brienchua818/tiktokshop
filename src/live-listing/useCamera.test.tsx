@@ -4,15 +4,15 @@
  * opens one stream, and a stream that arrives after the screen closed (Back
  * during the permission prompt) is stopped at once.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { open, cap, grab, enc, log } = vi.hoisted(() => ({
+const { open, grab, enc, wait, log } = vi.hoisted(() => ({
   open: vi.fn(),
-  cap: vi.fn(),
+  wait: vi.fn(),
   grab: vi.fn(),
   enc: vi.fn(),
   log: [] as string[],
@@ -20,11 +20,29 @@ const { open, cap, grab, enc, log } = vi.hoisted(() => ({
 vi.mock('../capture/camera', async (orig) => ({
   ...(await orig<typeof import('../capture/camera')>()),
   openCamera: open,
-  captureFrame: cap,
   grabSquare: grab,
   toSquareJpeg: enc,
-  waitForFrame: vi.fn(() => new Promise(() => {})),
+  waitForFrame: wait,
 }))
+const score = vi.hoisted(() => ({
+  of: vi.fn(async (_b: Blob): Promise<{ blur: number; activity: number } | null> => null),
+}))
+vi.mock('../capture/sharpness', async (orig) => ({
+  ...(await orig<typeof import('../capture/sharpness')>()),
+  blurOfBlob: score.of,
+}))
+// No image decoding in happy-dom: a full photo decodes to a 12 MP stand-in,
+// and its square is encoded from it as 'from-photo'.
+const still = vi.hoisted(() => ({
+  develop: vi.fn(async (): Promise<Blob> => new Blob(['from-photo'])),
+}))
+vi.mock('../capture/still', async (orig) => ({
+  ...(await orig<typeof import('../capture/still')>()),
+  decodePhoto: async () => ({ width: 4032, height: 3024, close: () => {} }),
+  thumbOf: () => null,
+  encodeTurned: () => still.develop(),
+}))
+vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
 import { useCamera } from './useCamera'
 
 function fakeStream() {
@@ -48,6 +66,7 @@ async function mount() {
 describe('useCamera', () => {
   beforeEach(() => {
     open.mockReset()
+    wait.mockReset().mockImplementation(() => new Promise(() => {}))
     // happy-dom accepts only its own MediaStream, and plays nothing.
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { configurable: true, get: () => null, set: () => {} })
     HTMLMediaElement.prototype.play = vi.fn(async () => {})
@@ -94,7 +113,10 @@ describe('useCamera', () => {
   it('single shot (default): the shutter closes the camera, as before', async () => {
     const { stream, track } = fakeStream()
     open.mockResolvedValue(stream)
-    cap.mockResolvedValue(new Blob(['x']))
+    wait.mockResolvedValue(undefined)
+    const canvas = { width: 1080, height: 1080 }
+    grab.mockReset().mockReturnValue(canvas)
+    enc.mockReset().mockResolvedValue(new Blob(['x']))
     const got: Blob[] = []
     const out: { h: Hook | null } = { h: null }
     function Probe() { out.h = useCamera((b) => { got.push(b) }); return <video ref={out.h.videoRef} /> }
@@ -105,6 +127,8 @@ describe('useCamera', () => {
     expect(got).toHaveLength(1)
     expect(track.stop).toHaveBeenCalled()
     expect(out.h!.live).toBe(false)
+    // The grabbed square is released once encoded.
+    expect(canvas).toEqual({ width: 0, height: 0 })
     await act(async () => root.unmount())
   })
 
@@ -276,6 +300,262 @@ describe('useCamera', () => {
       await act(async () => { await out.h!.start() })
       await act(async () => { await out.h!.shoot() })
       expect(canvas).toEqual({ width: 0, height: 0 })
+      await act(async () => root.unmount())
+    })
+  })
+
+  describe('sharper photos (Brien, 6 Dec: "the photos all come out hazy")', () => {
+    function streamWith(track: Record<string, unknown>) {
+      const t = { stop: vi.fn(), readyState: 'live', ...track }
+      return { stream: { getTracks: () => [t], getVideoTracks: () => [t] } as unknown as MediaStream, track: t }
+    }
+    afterEach(() => {
+      delete (globalThis as { ImageCapture?: unknown }).ImageCapture
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined })
+      score.of.mockReset().mockImplementation(async () => null)
+      still.develop.mockReset().mockImplementation(async () => new Blob(['from-photo']))
+    })
+
+    it('continuous: a full photo where the browser takes one; a tap meanwhile uses its frame; tiles keep shutter order', async () => {
+      let finish!: (b: Blob) => void
+      const photo = new Blob(['photo'])
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = () => new Promise<Blob>((r) => (finish = r))
+      }
+      const { stream } = streamWith({})
+      open.mockResolvedValue(stream)
+      const frame1 = { width: 1080, height: 1080, n: 1 }
+      const frame2 = { width: 1080, height: 1080, n: 2 }
+      grab.mockReset().mockReturnValueOnce(frame1).mockReturnValueOnce(frame2)
+      enc.mockReset().mockImplementation(async (src: unknown) =>
+        new Blob([src === photo ? 'from-photo' : `from-frame-${(src as { n: number }).n}`]),
+      )
+      const got: string[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async (b) => { got.push(await b.text()) }, { continuous: true })
+        return <video ref={out.h.videoRef} />
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      await act(async () => { await out.h!.start() })
+      let p1!: Promise<void>, p2!: Promise<void>
+      await act(async () => { p1 = out.h!.shoot(); p2 = out.h!.shoot() })
+      // The second shot's frame is ready first; it still waits for the first.
+      expect(got).toEqual([])
+      await act(async () => { finish(photo); await p1; await p2 })
+      expect(got).toEqual(['from-photo', 'from-frame-2'])
+      // Both tap frames released: the photo's spare and the second shot.
+      expect(frame1).toMatchObject({ width: 0, height: 0 })
+      expect(frame2).toMatchObject({ width: 0, height: 0 })
+      await act(async () => root.unmount())
+    })
+
+    it('single: a full photo takes a moment; a second tap meanwhile adds nothing, Cancel meanwhile keeps nothing', async () => {
+      let finish!: (b: Blob) => void
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = () => new Promise<Blob>((r) => (finish = r))
+      }
+      const { stream } = streamWith({})
+      open.mockResolvedValue(stream)
+      wait.mockResolvedValue(undefined)
+      const frame = { width: 1080, height: 1080 }
+      grab.mockReset().mockReturnValue(frame)
+      enc.mockReset().mockResolvedValue(new Blob(['x']))
+      const got: Blob[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() { out.h = useCamera((b) => { got.push(b) }); return null }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      out.h!.videoRef.current = document.createElement('video')
+      await act(async () => { await out.h!.start() })
+      let a!: Promise<void>, b!: Promise<void>
+      await act(async () => { a = out.h!.shoot(); b = out.h!.shoot() })
+      await act(async () => { await b })
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+      // Cancel while the photo is being taken.
+      await act(async () => out.h!.stop())
+      await act(async () => { finish(new Blob(['photo'])); await a })
+      expect(got).toEqual([])
+      expect(grab).toHaveBeenCalledTimes(1)
+      expect(frame).toEqual({ width: 0, height: 0 })
+      await act(async () => root.unmount())
+    })
+
+    it('flags a blurry shot on its own (no history needed), says which photo it was, and the next shot clears it', async () => {
+      const { stream } = fakeStream()
+      open.mockResolvedValue(stream)
+      grab.mockReset().mockImplementation(() => ({ width: 1080, height: 1080 }))
+      enc.mockReset().mockResolvedValue(new Blob(['x']))
+      const measures = [
+        { blur: 0.7, activity: 5 }, // a smear, first shot of the day
+        { blur: 0.25, activity: 0.4 }, // a sharp plain sheet
+        { blur: 0.3, activity: 9 }, // a sharp print
+      ]
+      score.of.mockImplementation(async () => measures.shift()!)
+      let id = 40
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async () => ++id, { continuous: true })
+        return <video ref={out.h.videoRef} />
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      await act(async () => { await out.h!.start() })
+      const seen: [boolean, unknown][] = []
+      for (let i = 0; i < 3; i++) {
+        await act(async () => { await out.h!.shoot() })
+        await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+        seen.push([out.h!.blurry, out.h!.blurryShot])
+      }
+      expect(seen).toEqual([[true, 41], [false, undefined], [false, undefined]])
+      await act(async () => root.unmount())
+    })
+
+    it('Bulk: a photo that shows another scene than the tap is not used; the tap frame is (review, 6 Dec)', async () => {
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = async () => new Blob(['photo'])
+      }
+      const { stream } = streamWith({})
+      open.mockResolvedValue(stream)
+      const frame = { width: 1080, height: 1080, n: 1 }
+      grab.mockReset().mockReturnValueOnce(frame)
+      enc.mockReset().mockImplementation(async (src: unknown) => new Blob([`from-frame-${(src as { n: number }).n}`]))
+      const stillMod = await import('../capture/still')
+      const thumbs = vi.spyOn(stillMod, 'thumbOf')
+      thumbs.mockImplementation(((src: unknown, _w: number, _h: number, _s: number, rot = 0) =>
+        Float32Array.from({ length: 64 }, (_, i) => (src === frame ? (i * 37) % 64 : ((i * 11 + rot) % 7) * 20))) as never)
+      const got: string[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async (b) => { got.push(await b.text()) }, { continuous: true })
+        return <video ref={out.h.videoRef} />
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(got).toEqual(['from-frame-1'])
+      expect(still.develop).not.toHaveBeenCalled()
+      thumbs.mockRestore()
+      await act(async () => root.unmount())
+    })
+
+    it('Bulk with no full photo: the frame at the tap, no later frames of the next item coming in (review, 6 Dec)', async () => {
+      const sharp = await import('../capture/sharpness')
+      const spy = vi.spyOn(sharp, 'sharpnessOf').mockReturnValue(100)
+      const { stream } = fakeStream()
+      open.mockResolvedValue(stream)
+      const frame = { width: 1080, height: 1080, n: 1 }
+      grab.mockReset().mockReturnValue(frame)
+      enc.mockReset().mockImplementation(async (src: unknown) => new Blob([`from-frame-${(src as { n: number }).n}`]))
+      const got: string[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async (b) => { got.push(await b.text()) }, { continuous: true })
+        return <video ref={out.h.videoRef} />
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      const video = document.querySelector('video') ?? out.h!.videoRef.current!
+      Object.defineProperty(video, 'videoWidth', { value: 1920, configurable: true })
+      Object.defineProperty(video, 'videoHeight', { value: 1440, configurable: true })
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(got).toEqual(['from-frame-1'])
+      expect(grab).toHaveBeenCalledTimes(1)
+      spy.mockRestore()
+      await act(async () => root.unmount())
+    })
+
+    it('single: Take is busy while the photo is taken, and Cancel while it is being made into the square keeps nothing', async () => {
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = async () => new Blob(['photo'])
+      }
+      const encoding = deferred<Blob>()
+      still.develop.mockReset().mockReturnValue(encoding.promise)
+      const { stream } = streamWith({})
+      open.mockResolvedValue(stream)
+      wait.mockResolvedValue(undefined)
+      grab.mockReset().mockReturnValue({ width: 1080, height: 1080 })
+      const got: Blob[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() { out.h = useCamera((b) => { got.push(b) }); return null }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      out.h!.videoRef.current = document.createElement('video')
+      await act(async () => { await out.h!.start() })
+      let a!: Promise<void>
+      await act(async () => { a = out.h!.shoot() })
+      expect(out.h!.busy).toBe(true)
+      await vi.waitFor(() => expect(still.develop).toHaveBeenCalled())
+      await act(async () => out.h!.stop())
+      await act(async () => { encoding.resolve(new Blob(['square'])); await a })
+      expect(got).toEqual([])
+      expect(out.h!.busy).toBe(false)
+      await act(async () => root.unmount())
+    })
+
+    it('tap to focus where the camera takes a point (Android Chrome), with the ring where the tap landed', async () => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: () => {}, getSupportedConstraints: () => ({ pointsOfInterest: true }) },
+      })
+      const applyConstraints = vi.fn(async () => {})
+      const { stream } = streamWith({ getCapabilities: () => ({ focusMode: ['continuous'] }), applyConstraints })
+      open.mockResolvedValue(stream)
+      wait.mockResolvedValue(undefined)
+      const out: { h: Hook | null } = { h: null }
+      const video = document.createElement('video')
+      Object.defineProperty(video, 'videoWidth', { value: 1920 })
+      Object.defineProperty(video, 'videoHeight', { value: 1440 })
+      function Probe() { out.h = useCamera(() => {}); return null }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      out.h!.videoRef.current = video
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+      expect(out.h!.focusable).toBe(true)
+      // Continuous focus asked for once the picture is up.
+      expect(applyConstraints).toHaveBeenCalledWith({ advanced: [{ focusMode: 'continuous' }] })
+      await act(async () => out.h!.focusAt(150, 150, { left: 0, top: 0, width: 300, height: 300 } as DOMRect))
+      expect(applyConstraints).toHaveBeenLastCalledWith({
+        advanced: [{ focusMode: 'continuous', pointsOfInterest: [{ x: 0.5, y: 0.5 }] }],
+      })
+      expect(out.h!.focusRing).toMatchObject({ x: 50, y: 50 })
+      // Studio / Bulk Add: the tap area stops 72 px above the video's bottom.
+      // The point is taken on the video, the ring placed in the tap area.
+      video.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 300 }) as DOMRect
+      await act(async () => out.h!.focusAt(150, 200, { left: 0, top: 0, width: 300, height: 228 } as DOMRect))
+      const last = (applyConstraints.mock.calls.at(-1) as unknown as [{ advanced: { pointsOfInterest: { y: number }[] }[] }])[0]
+      // 4:3 frame shown cover in a 300 square: 400x300, so y = 200/300.
+      expect(last.advanced[0]!.pointsOfInterest[0]!.y).toBeCloseTo(200 / 300)
+      expect(out.h!.focusRing!.y).toBeCloseTo((200 / 228) * 100)
+      await act(async () => root.unmount())
+    })
+
+    it('no tap to focus on iPhone or iPad (no focus control in WebKit)', async () => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: () => {}, getSupportedConstraints: () => ({ zoom: true, torch: true }) },
+      })
+      const applyConstraints = vi.fn(async () => {})
+      const { stream } = streamWith({ getCapabilities: () => ({ zoom: { min: 0.5, max: 10 } }), applyConstraints })
+      open.mockResolvedValue(stream)
+      wait.mockResolvedValue(undefined)
+      const { out, root } = await mount()
+      out.h!.videoRef.current = document.createElement('video')
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+      expect(out.h!.ready).toBe(true)
+      expect(out.h!.focusable).toBe(false)
+      await act(async () => out.h!.focusAt(10, 10, { left: 0, top: 0, width: 300, height: 300 } as DOMRect))
+      expect(applyConstraints).not.toHaveBeenCalled()
+      expect(out.h!.focusRing).toBeNull()
       await act(async () => root.unmount())
     })
   })

@@ -52,6 +52,7 @@ vi.mock('./still', async (orig) => ({
   },
 }))
 vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
+import { photoStuck } from './photoSession'
 import {
   acquire,
   develop,
@@ -326,6 +327,56 @@ describe('warm camera: a track reused across shots (7 Dec, "takePhoto failed" on
     expect(takePhoto).toHaveBeenCalledTimes(2)
     finishers[1]!(new Blob(['photo']))
     expect(await next).toBeInstanceOf(Blob)
+  })
+})
+
+describe('a capture session that may hold an unfinished photo (7 Dec, "takePhoto failed (UnknownError: Internal error)")', () => {
+  it('refused with UnknownError (and on the retry): the track is marked, so its stream is not kept warm', async () => {
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => { throw new DOMException('Internal error', 'UnknownError') }) }))
+    const t = liveTrack()
+    expect(await takeStill(t)).toBeNull()
+    await Promise.resolve()
+    expect(photoStuck(t)).toBe(true)
+  })
+
+  it('OperationError marks it too', async () => {
+    installImageCapture(() => ({ takePhoto: vi.fn(async () => { throw new DOMException('x', 'OperationError') }) }))
+    const t = liveTrack()
+    expect(await takeStill(t)).toBeNull()
+    await Promise.resolve()
+    expect(photoStuck(t)).toBe(true)
+  })
+
+  it('abandoned at the timeout: marked at once, even if it lands later', async () => {
+    vi.useFakeTimers()
+    let finish!: (b: Blob) => void
+    installImageCapture(() => ({ takePhoto: vi.fn(() => new Promise<Blob>((r) => (finish = r))) }))
+    const t = liveTrack()
+    const p = takeStill(t, 1000)
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(await p).toBeNull()
+    expect(photoStuck(t)).toBe(true)
+    finish(new Blob(['late']))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(photoStuck(t)).toBe(true)
+  })
+
+  it('a refusal the retry recovers from, a refusal of another kind, and a good photo do not mark it', async () => {
+    let n = 0
+    installImageCapture(() => ({
+      takePhoto: vi.fn(async () => {
+        n++
+        if (n === 1) throw new DOMException('Internal error', 'UnknownError')
+        if (n === 3 || n === 4) throw new DOMException('bad', 'InvalidStateError')
+        return new Blob(['photo'])
+      }),
+    }))
+    const t = liveTrack()
+    expect(await takeStill(t)).toBeInstanceOf(Blob) // 1 refused, 2 retry ok
+    expect(await takeStill(t)).toBeNull() // 3, 4 InvalidStateError
+    await Promise.resolve()
+    expect(await takeStill(t)).toBeInstanceOf(Blob)
+    expect(photoStuck(t)).toBe(false)
   })
 })
 

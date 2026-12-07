@@ -10,7 +10,8 @@ vi.mock('./camera', async (orig) => ({
   ...(await orig<typeof import('./camera')>()),
   openCamera: open,
 }))
-import { CAMERA_IDLE_MS, hasParkedCamera, leaveCameraScreens, parkCamera, releaseParkedCamera, takeCamera } from './warmCamera'
+import { CAMERA_IDLE_MS, PHOTO_SETTLE_MS, hasParkedCamera, leaveCameraScreens, parkCamera, releaseParkedCamera, takeCamera } from './warmCamera'
+import { markPhotoStuck, photoInFlight } from './photoSession'
 
 function camera() {
   const track = { stop: vi.fn(), readyState: 'live' as MediaStreamTrackState, muted: false }
@@ -139,5 +140,76 @@ describe('warm camera', () => {
     parkCamera(s)
     vi.advanceTimersByTime(0)
     expect(a.track.stop).toHaveBeenCalledTimes(1)
+  })
+
+  describe('a capture session that may hold an unfinished photo (7 Dec, "Internal error" after the warm camera)', () => {
+    it('a stuck photo: stopped, not parked; the next shot opens a new camera', async () => {
+      const a = camera()
+      const b = camera()
+      open.mockResolvedValueOnce(a.stream).mockResolvedValueOnce(b.stream)
+      const s = await takeCamera()
+      markPhotoStuck(a.track as unknown as MediaStreamTrack)
+      parkCamera(s)
+      expect(a.track.stop).toHaveBeenCalledTimes(1)
+      expect(hasParkedCamera()).toBe(false)
+      expect(await takeCamera()).toBe(b.stream)
+      expect(open).toHaveBeenCalledTimes(2)
+    })
+
+    it('a photo in flight that lands within PHOTO_SETTLE_MS: kept warm', async () => {
+      vi.useFakeTimers()
+      const a = camera()
+      open.mockResolvedValueOnce(a.stream)
+      const s = await takeCamera()
+      let land!: () => void
+      const t = a.track as unknown as MediaStreamTrack
+      photoInFlight.set(t, new Promise<void>((r) => (land = () => { photoInFlight.delete(t); r() })))
+      parkCamera(s)
+      expect(hasParkedCamera()).toBe(true)
+      land()
+      await vi.advanceTimersByTimeAsync(PHOTO_SETTLE_MS)
+      expect(a.track.stop).not.toHaveBeenCalled()
+      expect(await takeCamera()).toBe(a.stream)
+    })
+
+    it('a photo in flight that does not land in time: stopped', async () => {
+      vi.useFakeTimers()
+      const a = camera()
+      open.mockResolvedValueOnce(a.stream)
+      const s = await takeCamera()
+      photoInFlight.set(a.track as unknown as MediaStreamTrack, new Promise<void>(() => {}))
+      parkCamera(s)
+      await vi.advanceTimersByTimeAsync(PHOTO_SETTLE_MS - 1)
+      expect(a.track.stop).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(a.track.stop).toHaveBeenCalledTimes(1)
+      expect(hasParkedCamera()).toBe(false)
+    })
+
+    it('a photo in flight that lands as UnknownError: stopped as soon as it does', async () => {
+      const a = camera()
+      open.mockResolvedValueOnce(a.stream)
+      const s = await takeCamera()
+      const t = a.track as unknown as MediaStreamTrack
+      let fail!: () => void
+      photoInFlight.set(t, new Promise<void>((r) => (fail = () => { markPhotoStuck(t); photoInFlight.delete(t); r() })))
+      parkCamera(s)
+      fail()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(a.track.stop).toHaveBeenCalledTimes(1)
+      expect(hasParkedCamera()).toBe(false)
+    })
+
+    it('taken back while its photo is still in flight: a new camera instead', async () => {
+      const a = camera()
+      const b = camera()
+      open.mockResolvedValueOnce(a.stream).mockResolvedValueOnce(b.stream)
+      const s = await takeCamera()
+      photoInFlight.set(a.track as unknown as MediaStreamTrack, new Promise<void>(() => {}))
+      parkCamera(s)
+      expect(await takeCamera()).toBe(b.stream)
+      expect(a.track.stop).toHaveBeenCalledTimes(1)
+    })
   })
 })

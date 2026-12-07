@@ -1,4 +1,5 @@
 import { cameraConstraints, openCamera, stopStream, videoTrackOf } from './camera'
+import { photoPending, photoStuck } from './photoSession'
 
 /**
  * Keep the camera warm between shots.
@@ -21,6 +22,16 @@ import { cameraConstraints, openCamera, stopStream, videoTrackOf } from './camer
  * A parked stream whose track has ended or is muted (iOS ends it when
  * another app takes the camera), or that was opened with other constraints,
  * is stopped and a fresh one opened.
+ *
+ * Nor is a stream kept whose camera may hold a photo that never completed
+ * (7 Dec, "takePhoto failed (UnknownError: Internal error)" and "camera
+ * given up" only after the warm camera): WebKit refuses every later photo
+ * on that capture session, and only a new session clears it. A photo the
+ * shutter abandoned at its timeout, or one refused with UnknownError, gets
+ * the stream stopped instead of parked (one more banner, but a full photo
+ * at the next shot); a photo still in flight when the stream is parked is
+ * given PHOTO_SETTLE_MS to land, and the stream is stopped if it does not
+ * or if it fails that way.
  */
 
 /**
@@ -30,6 +41,8 @@ import { cameraConstraints, openCamera, stopStream, videoTrackOf } from './camer
  * draining) through a pause that is not coming back to the camera.
  */
 export const CAMERA_IDLE_MS = 3 * 60 * 1000
+/** A photo in flight when its stream is parked has this long to land, or the stream is stopped. */
+export const PHOTO_SETTLE_MS = 1500
 
 interface Parked {
   stream: MediaStream
@@ -56,6 +69,12 @@ function usable(stream: MediaStream): boolean {
   return !!track && track.readyState === 'live' && track.muted !== true
 }
 
+/** No photo pending or possibly stuck in this stream's capture session. */
+function photoClear(stream: MediaStream): boolean {
+  const track = videoTrackOf(stream)
+  return !photoStuck(track) && !photoPending(track)
+}
+
 function listen(): void {
   if (listening || typeof document === 'undefined') return
   listening = true
@@ -75,7 +94,7 @@ export async function takeCamera(constraints: MediaStreamConstraints = cameraCon
   if (p) {
     parked = null
     clearTimeout(p.timer)
-    if (p.key === key && usable(p.stream) && !hidden()) return p.stream
+    if (p.key === key && usable(p.stream) && !hidden() && photoClear(p.stream)) return p.stream
     // Stopped before asking for another: some phones refuse a second camera
     // stream as busy (audit, 29 Nov).
     stopStream(p.stream)
@@ -92,14 +111,28 @@ export async function takeCamera(constraints: MediaStreamConstraints = cameraCon
  */
 export function parkCamera(stream: MediaStream | null): void {
   if (!stream || parked?.stream === stream) return
-  if (!usable(stream) || hidden()) {
+  const track = videoTrackOf(stream)
+  if (!usable(stream) || hidden() || photoStuck(track)) {
     stopStream(stream)
     return
   }
   releaseParkedCamera()
   listen()
   const timer = setTimeout(releaseParkedCamera, CAMERA_IDLE_MS)
-  parked = { stream, key: openedWith.get(stream) ?? keyOf(cameraConstraints()), timer }
+  const entry: Parked = { stream, key: openedWith.get(stream) ?? keyOf(cameraConstraints()), timer }
+  parked = entry
+  const pending = photoPending(track)
+  if (!pending) return
+  // A photo is still being taken (Done straight after a Bulk shot, Cancel
+  // mid-photo): kept only if it lands, and lands cleanly, soon.
+  const check = () => {
+    if (parked === entry && !photoClear(stream)) releaseParkedCamera()
+  }
+  const settleTimer = setTimeout(check, PHOTO_SETTLE_MS)
+  void pending.then(() => {
+    clearTimeout(settleTimer)
+    check()
+  })
 }
 
 /** Stop the parked stream now, if there is one. */

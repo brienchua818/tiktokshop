@@ -11,6 +11,7 @@ import {
   type Rotation,
 } from './still'
 import { recordPush } from '../offline/pushlog'
+import { jamsSession, markPhotoStuck, photoInFlight as inFlight } from './photoSession'
 
 /**
  * The shutter: a real photo where the browser can take one, else the
@@ -119,19 +120,22 @@ interface StillState {
  * usable photos (until it is brought up again).
  */
 const stills = new WeakMap<MediaStreamTrack, StillState | null>()
-/**
- * A takePhoto is in progress on the camera: settles when the camera's own
- * call does, not when the shutter stops waiting for it. Safari before
- * mid-2026 rejects a second takePhoto while one is pending, and that would
- * count against a camera that was only slow. Kept per TRACK, not per
- * ImageCapture, so it holds across renewStill: a warm camera can still have
- * the previous shot's photo in flight when the next shot starts.
+/*
+ * inFlight (capture/photoSession.ts): a takePhoto is in progress on the
+ * camera, settling when the camera's own call does, not when the shutter
+ * stops waiting for it. Safari before mid-2026 rejects a second takePhoto
+ * while one is pending, and that would count against a camera that was only
+ * slow. Kept per TRACK, not per ImageCapture, so it holds across renewStill,
+ * and shared with the warm camera, which does not keep a stream whose photo
+ * has not settled.
  */
-const inFlight = new WeakMap<MediaStreamTrack, Promise<void>>()
+
+/** What timeout() rejects with, told apart from the promise's own rejection. */
+const TIMED_OUT = new Error('timeout')
 
 function timeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('timeout')), ms)
+    const t = setTimeout(() => reject(TIMED_OUT), ms)
     p.then(
       (v) => {
         clearTimeout(t)
@@ -358,6 +362,10 @@ export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STIL
       else if (firstError) noteProblem(`takePhoto failed once, retry worked (${errorName(firstError)})`)
     },
     (e: unknown) => {
+      // WebKit's "Internal error": its capture session holds a photo that
+      // never completed. Only a new session clears that, so this stream is
+      // stopped rather than kept warm (capture/warmCamera.ts).
+      if (jamsSession(e)) markPhotoStuck(track)
       free()
       stillFailed(track, `takePhoto failed (${errorName(e)})`)
     },
@@ -369,8 +377,12 @@ export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STIL
       return null
     }
     return blob
-  } catch {
+  } catch (e: unknown) {
     gaveUp = true
+    // Abandoned at the timeout: the camera may never finish it, and a
+    // session holding it refuses every later photo. Not kept warm, whatever
+    // happens next. (A refusal was dealt with above.)
+    if (e === TIMED_OUT) markPhotoStuck(track)
     return null
   }
 }

@@ -44,7 +44,8 @@ vi.mock('../capture/still', async (orig) => ({
 }))
 vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
 import { useCamera } from './useCamera'
-import { CAMERA_IDLE_MS, hasParkedCamera, releaseParkedCamera } from '../capture/warmCamera'
+import { CAMERA_IDLE_MS, PHOTO_SETTLE_MS, hasParkedCamera, releaseParkedCamera } from '../capture/warmCamera'
+import { STILL_TIMEOUT_MS } from '../capture/shot'
 
 function fakeStream() {
   const track = { stop: vi.fn() }
@@ -372,6 +373,150 @@ describe('useCamera', () => {
         await act(async () => root.unmount())
       } finally {
         delete (globalThis as { ImageCapture?: unknown }).ImageCapture
+      }
+    })
+  })
+
+  // 7 Dec, after c83a12d: "takePhoto failed (UnknownError: Internal error)"
+  // then "camera given up", only since the warm camera. WebKit refuses every
+  // takePhoto on a capture session that still holds an unfinished photo; a
+  // new ImageCapture on the same track does not help, only a new session.
+  describe('a capture session jammed by an unfinished photo is not kept warm (7 Dec)', () => {
+    function liveStream() {
+      const track = { stop: vi.fn(), readyState: 'live', muted: false }
+      return { stream: { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream, track }
+    }
+    /** Models WebKit: once a track's session is jammed, every takePhoto on it is refused. */
+    function webkitCamera(firstPhoto: 'never' | 'internal-error') {
+      const jammed = new Set<unknown>()
+      const calls: unknown[] = []
+      let first = true
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>, track: unknown) {
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = () => {
+          calls.push(track)
+          if (jammed.has(track)) return Promise.reject(new DOMException('Internal error', 'UnknownError'))
+          if (first) {
+            first = false
+            jammed.add(track)
+            return firstPhoto === 'never' ? new Promise<Blob>(() => {}) : Promise.reject(new DOMException('Internal error', 'UnknownError'))
+          }
+          return Promise.resolve(new Blob(['photo']))
+        }
+      }
+      return { calls }
+    }
+    async function mountSingle() {
+      const got: string[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera(async (b) => { got.push(await b.text()) })
+        return out.h.live ? <video ref={out.h.videoRef} /> : null
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      return { out, root, got }
+    }
+    beforeEach(() => {
+      wait.mockResolvedValue(undefined)
+      grab.mockReset().mockImplementation(() => ({ width: 1080, height: 1080 }))
+      enc.mockReset().mockImplementation(async () => new Blob(['from-frame']))
+    })
+    afterEach(() => {
+      delete (globalThis as { ImageCapture?: unknown }).ImageCapture
+    })
+
+    it('takePhoto refused with UnknownError: this shot uses the frame, the stream is stopped, and the next shot opens a new camera and gets a full photo', async () => {
+      const cam = webkitCamera('internal-error')
+      const a = liveStream()
+      const b = liveStream()
+      open.mockResolvedValueOnce(a.stream).mockResolvedValueOnce(b.stream)
+      const { out, root, got } = await mountSingle()
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(got).toEqual(['from-frame'])
+      expect(a.track.stop).toHaveBeenCalled()
+      expect(hasParkedCamera()).toBe(false)
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(got).toEqual(['from-frame', 'from-photo'])
+      expect(cam.calls.at(-1)).toBe(b.track)
+      // And the healthy camera is kept warm again.
+      expect(hasParkedCamera()).toBe(true)
+      expect(b.track.stop).not.toHaveBeenCalled()
+      await act(async () => root.unmount())
+    })
+
+    it('a photo that never comes: abandoned at the timeout, the stream is stopped, and the next shot gets a new camera and a full photo', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        webkitCamera('never')
+        const a = liveStream()
+        const b = liveStream()
+        open.mockResolvedValueOnce(a.stream).mockResolvedValueOnce(b.stream)
+        const { out, root, got } = await mountSingle()
+        await act(async () => { await out.h!.start() })
+        let shot!: Promise<void>
+        await act(async () => { shot = out.h!.shoot() })
+        await act(async () => { await vi.advanceTimersByTimeAsync(STILL_TIMEOUT_MS + 1000); await shot })
+        expect(got).toEqual(['from-frame'])
+        expect(a.track.stop).toHaveBeenCalled()
+        expect(hasParkedCamera()).toBe(false)
+        await act(async () => { await out.h!.start() })
+        let next!: Promise<void>
+        await act(async () => { next = out.h!.shoot() })
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); await next })
+        expect(open).toHaveBeenCalledTimes(2)
+        expect(got).toEqual(['from-frame', 'from-photo'])
+        await act(async () => root.unmount())
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('Done with a Bulk photo still in flight: kept if it lands in time, stopped if it never does', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const finishers: ((b: Blob) => void)[] = []
+        ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+          this.getPhotoCapabilities = async () => ({})
+          this.takePhoto = () => new Promise<Blob>((r) => finishers.push(r))
+        }
+        const a = liveStream()
+        const b = liveStream()
+        open.mockResolvedValueOnce(a.stream).mockResolvedValueOnce(b.stream)
+        const out: { h: Hook | null } = { h: null }
+        function Probe() {
+          out.h = useCamera(() => {}, { continuous: true })
+          return <video ref={out.h.videoRef} />
+        }
+        const root = createRoot(document.createElement('div'))
+        await act(async () => root.render(<Probe />))
+        await act(async () => { await out.h!.start() })
+        await act(async () => { void out.h!.shoot(); await vi.advanceTimersByTimeAsync(0) })
+        expect(finishers).toHaveLength(1)
+        await act(async () => out.h!.stop())
+        expect(hasParkedCamera()).toBe(true)
+        // Lands in time: still warm.
+        await act(async () => { finishers[0]!(new Blob(['photo'])); await vi.advanceTimersByTimeAsync(PHOTO_SETTLE_MS) })
+        expect(hasParkedCamera()).toBe(true)
+        expect(a.track.stop).not.toHaveBeenCalled()
+
+        await act(async () => { await out.h!.start() })
+        expect(open).toHaveBeenCalledTimes(1)
+        await act(async () => { void out.h!.shoot(); await vi.advanceTimersByTimeAsync(0) })
+        expect(finishers).toHaveLength(2)
+        await act(async () => out.h!.stop())
+        // Never lands: stopped once the settle time is up.
+        await act(async () => { await vi.advanceTimersByTimeAsync(PHOTO_SETTLE_MS) })
+        expect(a.track.stop).toHaveBeenCalled()
+        expect(hasParkedCamera()).toBe(false)
+        await act(async () => { await out.h!.start() })
+        expect(open).toHaveBeenCalledTimes(2)
+        await act(async () => root.unmount())
+      } finally {
+        vi.useRealTimers()
       }
     })
   })

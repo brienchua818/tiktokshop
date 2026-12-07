@@ -38,7 +38,9 @@ const RING_MS = 900
  *     Cancel, Done or leaving the screen parks the stream (capture/
  *     warmCamera.ts) and the next start takes it back. Parked streams are
  *     stopped after a few idle minutes, when the page is hidden, and when
- *     the listing screens are left.
+ *     the listing screens are left, and never kept when its camera may hold
+ *     an unfinished photo (WebKit then refuses every later photo on it:
+ *     "Internal error", 7 Dec), so the next shot opens a new one.
  *
  * And the shutter takes a real photo, not a copy of the preview (Brien, 6 Dec:
  * "the photos all come out hazy"): ImageCapture.takePhoto() where the browser

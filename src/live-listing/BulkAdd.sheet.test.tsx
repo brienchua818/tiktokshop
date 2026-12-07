@@ -179,14 +179,17 @@ describe('Bulk Add in the listing sheet', () => {
     await openBulk(el)
     await pick(2)
     await fill()
-    await act(async () => type(byPlaceholder(sheet()!, '50'), '2'))
+    await act(async () => {
+      for (const q of sheet()!.querySelectorAll<HTMLInputElement>('input[aria-label^="Qty for"]')) type(q, '2')
+    })
     await act(async () => listButton().click())
     await flush()
     expect(sheet()).toBeUndefined()
     await openBulk(el)
     expect(byPlaceholder(sheet()!, 'e.g. Reactive Glaze Bowl').value).toBe('Brass Tray')
     expect(byPlaceholder(sheet()!, '18.90').value).toBe('1200')
-    expect(byPlaceholder(sheet()!, '50').value).toBe('2')
+    // Quantities belong to the photos, so the next batch starts each at 1.
+    expect(sheet()!.querySelector('input[aria-label^="Qty for"]')).toBeNull()
     expect(sheet()!.querySelectorAll('img')).toHaveLength(0)
   })
 

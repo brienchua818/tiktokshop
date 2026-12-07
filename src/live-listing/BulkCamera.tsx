@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useCamera } from './useCamera'
 import { ActionButton } from './PhotoBlock'
 import FocusTap from './FocusTap'
+import { useSkin } from '../lib/skin'
 
 /**
  * Studio Bulk Add's camera: the single listing's viewfinder, shooting a batch.
@@ -122,6 +123,7 @@ export default function BulkCamera({
   // Backgrounded: useCamera stopped the stream. The frame stays, with a tap
   // to start again, rather than vanishing from under the operator.
   const stopped = open && !camera.live && !camera.opening
+  const classic = useSkin() !== 'studio'
 
   return (
     <div className="space-y-2">
@@ -148,7 +150,29 @@ export default function BulkCamera({
       {/* A shot that failed after Done still says so. */}
       {!open && camera.error && <p className="text-xs text-bad">{camera.error}</p>}
 
-      {open && (
+      {open && classic && (
+        <ClassicViewfinder
+          camera={camera}
+          frame={frame}
+          strip={strip}
+          stopped={stopped}
+          flash={flash > 0}
+          next={identifierAt(taken)}
+          taken={taken}
+          count={count}
+          thumbs={thumbs}
+          blurryId={blurryId}
+          blurryInBatch={blurryInBatch}
+          disabled={disabled}
+          onDone={done}
+          onChoose={onChoose}
+          onFallback={onFallback}
+          onShutter={shutter}
+          onRemove={onRemove}
+        />
+      )}
+
+      {open && !classic && (
         <div className="space-y-2" data-testid="bulk-viewfinder">
           {/* Capped by height too (bulk-camera-square, index.css): in a
               phone held sideways the sheet is ~330 px tall, and Take sits
@@ -271,6 +295,156 @@ export default function BulkCamera({
             </p>
           )}
         </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Classic's viewfinder (Brien, 7 Dec: "Apply all to classic view too"): the
+ * same camera, shutter and batch as Studio's, drawn as Classic's single
+ * listing draws its camera — the square on the left, rounded-xl, and its
+ * buttons beside it on the right under the thumb, Classic's own bordered
+ * ActionButtons rather than pills laid over the picture. Take sits at the
+ * top of that column, where the single listing's Take is, so it is in view
+ * whatever the batch below it grows to. The square is capped by the
+ * screen's height (bulk-camera-classic, index.css) for a phone on its side.
+ */
+function ClassicViewfinder({
+  camera,
+  frame,
+  strip,
+  stopped,
+  flash,
+  next,
+  taken,
+  count,
+  thumbs,
+  blurryId,
+  blurryInBatch,
+  disabled,
+  onDone,
+  onChoose,
+  onFallback,
+  onShutter,
+  onRemove,
+}: {
+  camera: ReturnType<typeof useCamera>
+  frame: RefObject<HTMLDivElement | null>
+  strip: RefObject<HTMLDivElement | null>
+  stopped: boolean
+  flash: boolean
+  next: string
+  taken: number
+  count: number
+  thumbs: readonly { id: number; url: string }[]
+  blurryId: number | null
+  blurryInBatch: boolean
+  disabled: boolean
+  onDone: () => void
+  onChoose: () => void
+  onFallback: () => void
+  onShutter: () => void
+  onRemove?: (id: number) => void
+}) {
+  return (
+    <div className="space-y-2" data-testid="bulk-viewfinder">
+      <div ref={frame} className="flex items-start gap-2.5">
+        <div className="bulk-camera-classic relative flex-1 min-w-0 aspect-square overflow-hidden rounded-xl bg-black">
+          {camera.live && (
+            <video
+              ref={camera.videoRef}
+              playsInline
+              muted
+              autoPlay
+              className="absolute inset-0 w-full h-full object-cover bg-black"
+            />
+          )}
+          {/* Tap to focus: Chrome on Android only, nothing on iOS. */}
+          <FocusTap camera={camera} ring={40} />
+          {(camera.opening || (camera.live && !camera.ready)) && (
+            <span className="absolute inset-0 flex items-center justify-center text-xs text-white/80">Starting…</span>
+          )}
+          {stopped && !camera.error && (
+            <button
+              onClick={() => void camera.start()}
+              className="absolute inset-0 flex items-center justify-center p-3 text-center text-xs text-white/80"
+            >
+              Camera paused. Tap to start it again.
+            </button>
+          )}
+          {flash && <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-fg/40" />}
+          {/* The SKU the next shot becomes, as each Classic tile carries its own. */}
+          <span className="pointer-events-none absolute bottom-0 left-0 right-0 py-0.5 text-[11px] text-center bg-scrim text-identifier font-mono">
+            Next {next}
+          </span>
+        </div>
+
+        <div className="w-[7.5rem] sm:w-36 shrink-0 flex flex-col gap-2 [&>button]:min-h-13">
+          <ActionButton
+            onClick={onShutter}
+            disabled={!camera.live || !camera.ready || disabled}
+            tone="primary"
+            icon="camera"
+          >
+            Take
+          </ActionButton>
+          <ActionButton onClick={onChoose} tone="plain" icon="image" disabled={disabled}>
+            Photos
+          </ActionButton>
+          <ActionButton onClick={onDone} tone="plain" icon="check">
+            Done
+          </ActionButton>
+          <p role="status" className="text-xs text-muted text-center">
+            {taken} in batch
+          </p>
+        </div>
+      </div>
+
+      {/* A refusal, under the square rather than inside it: Classic's square is
+          too small for describeMediaError's instructions. */}
+      {stopped && camera.error && (
+        <div className="space-y-2">
+          <p className="text-xs text-bad">{camera.error}</p>
+          <button onClick={onFallback} className="min-h-11 px-3 text-xs bg-chip2 text-fg rounded-lg">
+            Use the phone’s camera instead
+          </button>
+        </div>
+      )}
+
+      {/* The batch so far, newest at the right. Pictures only, nothing to tap. */}
+      {thumbs.length > 0 && (
+        <div ref={strip} className="flex gap-1.5 overflow-x-auto" aria-label={`${count} photos in this batch`}>
+          {thumbs.map(({ id, url }, i) => (
+            <img
+              key={url}
+              src={url}
+              alt=""
+              decoding="async"
+              data-blurry={id === blurryId ? 'true' : undefined}
+              className={`w-12 h-12 shrink-0 rounded-lg object-cover ${
+                id === blurryId ? 'ring-2 ring-warn' : i === thumbs.length - 1 ? 'ring-2 ring-accent' : ''
+              }`}
+            />
+          ))}
+        </div>
+      )}
+      {camera.live && camera.error && <p className="text-xs text-bad">{camera.error}</p>}
+      {camera.blurry && (
+        <p className="text-xs text-warn flex items-center gap-2 flex-wrap">
+          <span role="status">Last photo looks blurry.</span>
+          {blurryInBatch && onRemove && blurryId !== null ? (
+            <button
+              onClick={() => {
+                onRemove(blurryId)
+                camera.dismissBlurry()
+              }}
+              className="min-h-11 px-3 rounded-lg bg-chip2 text-fg text-xs"
+            >
+              Remove it
+            </button>
+          ) : null}
+        </p>
       )}
     </div>
   )

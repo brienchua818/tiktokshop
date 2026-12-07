@@ -3,8 +3,9 @@
  * Studio Bulk Add, per-photo quantity and the in-app camera (Brien, 5 Dec):
  * "We write the general description, then with every photo … the suffix and
  * also qty avail for that variant. Storage box w wheel: blue, qty 1; yellow,
- * qty 3; pink, qty 2". Each queued draft carries its own photo's quantity;
- * Classic keeps its one shared stock and its native camera input.
+ * qty 3; pink, qty 2". Each queued draft carries its own photo's quantity.
+ * Classic has the same since 7 Dec ("Apply all to classic view too"), in its
+ * own look, so the behaviour here runs in both styles.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
@@ -102,6 +103,11 @@ async function waitFor(fn: () => unknown) {
 }
 const strip = () => el.querySelector('[role="group"][aria-label^="Design words for"]')
 
+const LOOKS = ['studio', 'classic'] as const
+const NAME_LABEL = {
+  studio: 'Variant name — shared by every photo',
+  classic: 'Variant name — used for every photo',
+} as const
 const qty = (id: string) => el.querySelector<HTMLInputElement>(`input[aria-label="Qty for ${id}"]`)!
 
 const tracks: { stop: ReturnType<typeof vi.fn> }[] = []
@@ -154,13 +160,13 @@ describe('parseQty', () => {
   })
 })
 
-describe('Studio: a quantity per photo', () => {
+describe.each(LOOKS)('%s: a quantity per photo', (look) => {
   it('Storage box w wheel: blue 1, yellow 3, pink 2 reach the queue with their own stock', async () => {
-    setSkin('studio')
+    setSkin(look)
     await render({ initial: { name: 'Storage box w wheel', price: '12', stock: '7', cost: '' } })
     await pick(['a.jpg', 'b.jpg', 'c.jpg'])
     await waitFor(() => qty('BRI7'))
-    // No shared stock box in Studio.
+    // No shared stock box, in either style (Classic since 7 Dec).
     expect(el.querySelector('input[placeholder="50"]')).toBeNull()
     expect(el.textContent).not.toContain('Stock, each')
     // Every photo starts at 1, whatever the old shared stock was.
@@ -186,7 +192,7 @@ describe('Studio: a quantity per photo', () => {
   })
 
   it('refuses a quantity that is not a whole number from 1, and names the photo', async () => {
-    setSkin('studio')
+    setSkin(look)
     await render({ initial: { name: 'Tray', price: '12', stock: '1', cost: '' } })
     await pick(['a.jpg', 'b.jpg'])
     await waitFor(() => qty('BRI6'))
@@ -206,7 +212,7 @@ describe('Studio: a quantity per photo', () => {
   })
 
   it('the stepper stops at 1 and recovers from a bad value', async () => {
-    setSkin('studio')
+    setSkin(look)
     await render({ initial: { name: 'Tray', price: '12', stock: '1', cost: '' } })
     await pick(['a.jpg'])
     await waitFor(() => qty('BRI5'))
@@ -229,7 +235,7 @@ describe('Studio: a quantity per photo', () => {
   })
 
   it('a removed photo comes back with Undo keeping its quantity', async () => {
-    setSkin('studio')
+    setSkin(look)
     await render({ initial: { name: 'Tray', price: '12', stock: '1', cost: '' } })
     await pick(['a.jpg', 'b.jpg'])
     await waitFor(() => strip())
@@ -244,7 +250,7 @@ describe('Studio: a quantity per photo', () => {
   })
 
   it('still reports the shared stock it was given, so Classic gets it back', async () => {
-    setSkin('studio')
+    setSkin(look)
     const details: unknown[] = []
     await render({ initial: { name: 'Tray', price: '12', stock: '4', cost: '' }, onDetailsChange: (d) => details.push(d) })
     expect(details.at(-1)).toMatchObject({ name: 'Tray', price: '12', stock: '4' })
@@ -253,22 +259,23 @@ describe('Studio: a quantity per photo', () => {
     expect(details.at(-1)).toMatchObject({ name: '', price: '', stock: '4' })
   })
 
-  it('Studio asks for the general name before the camera and the photos', async () => {
-    setSkin('studio')
+  it('asks for the general name before the camera and the photos', async () => {
+    setSkin(look)
     fakeMedia('ok')
     await render()
+    const label = NAME_LABEL[look]
     const nameBox = await (async () => {
-      await waitFor(() => el.querySelector('[aria-label="Variant name — shared by every photo"]'))
-      return el.querySelector('[aria-label="Variant name — shared by every photo"]')!
+      await waitFor(() => el.querySelector(`[aria-label="${label}"]`))
+      return el.querySelector(`[aria-label="${label}"]`)!
     })()
     const take = btn('Take photo')!
     expect(nameBox.compareDocumentPosition(take) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
 
-describe('Studio: the in-app camera', () => {
+describe.each(LOOKS)('%s: the in-app camera', (look) => {
   it('opens inside the sheet, adds a tile per shot, stays open, and stops on Done', async () => {
-    setSkin('studio')
+    setSkin(look)
     fakeMedia('ok')
     await render({ initial: { name: 'Tray', price: '12', stock: '1', cost: '' } })
     const native = el.querySelector<HTMLInputElement>('[data-testid="bulk-camera-input"]')!
@@ -324,7 +331,7 @@ describe('Studio: the in-app camera', () => {
   })
 
   it('stops the camera when the app is backgrounded and when the sheet closes', async () => {
-    setSkin('studio')
+    setSkin(look)
     fakeMedia('ok')
     await render()
     await click('Take photo')
@@ -343,7 +350,7 @@ describe('Studio: the in-app camera', () => {
   })
 
   it('a refusal shows how to allow it and offers the phone camera', async () => {
-    setSkin('studio')
+    setSkin(look)
     fakeMedia('denied')
     await render()
     const native = el.querySelector<HTMLInputElement>('[data-testid="bulk-camera-input"]')!
@@ -356,7 +363,7 @@ describe('Studio: the in-app camera', () => {
   })
 
   it('with no in-app camera, Take photo opens the phone camera in the same tap', async () => {
-    setSkin('studio')
+    setSkin(look)
     fakeMedia('none')
     await render()
     const native = el.querySelector<HTMLInputElement>('[data-testid="bulk-camera-input"]')!
@@ -367,24 +374,47 @@ describe('Studio: the in-app camera', () => {
   })
 })
 
-describe('Classic Bulk Add is unchanged', () => {
-  it('one shared stock, the native camera input, no viewfinder and no per-photo qty', async () => {
+describe('Classic Bulk Add in its own look (7 Dec)', () => {
+  it('the viewfinder is Classic’s: square beside its buttons, Take on top, nothing laid over the picture', async () => {
     setSkin('classic')
     fakeMedia('ok')
     await render({ initial: { name: 'Tray', price: '12', stock: '3', cost: '' } })
-    const native = el.querySelector<HTMLInputElement>('[data-testid="bulk-camera-input"]')!
-    expect(native.getAttribute('capture')).toBe('environment')
-    const nativeClick = vi.spyOn(native, 'click').mockImplementation(() => {})
     await click('Take photo')
-    expect(nativeClick).toHaveBeenCalledTimes(1)
-    expect(navigator.mediaDevices!.getUserMedia).not.toHaveBeenCalled()
-    expect(el.querySelector('[data-testid="bulk-viewfinder"]')).toBeNull()
-    expect(el.querySelector<HTMLInputElement>('input[placeholder="50"]')!.value).toBe('3')
-    await pick(['a.jpg', 'b.jpg'])
-    expect(el.querySelector('input[aria-label^="Qty for"]')).toBeNull()
-    expect(design('BRI5').className).toContain('h-8')
-    await click(/^List 2/)
+    await flush()
+    const finder = el.querySelector('[data-testid="bulk-viewfinder"]')!
+    expect(finder).not.toBeNull()
+    expect(finder.querySelector('.bulk-camera-classic')!.className).toContain('rounded-xl')
+    expect(finder.innerHTML).not.toContain('rounded-[28px]')
+    // Classic's own ActionButtons (bordered, rounded-xl), in a column beside the square.
+    const take = [...finder.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Take')!
+    expect(take.className).toContain('rounded-xl')
+    expect(take.className).toContain('border')
+    const column = take.parentElement!
+    expect(column.previousElementSibling!.className).toContain('bulk-camera-classic')
+    expect([...column.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Take', 'Photos', 'Done'])
+    expect(finder.querySelector('.bulk-camera-classic button')).toBeNull()
+    expect(finder.textContent).toContain('Next BRI5')
+    expect(finder.querySelector('[role="status"]')!.textContent).toBe('0 in batch')
+  })
+
+  it('the gallery still picks several at once, each a row with its design, qty and remove, no Studio photo button', async () => {
+    setSkin('classic')
+    await render({ initial: { name: 'Tray', price: '12', stock: '3', cost: '' } })
+    expect(el.querySelector('input[type=file][multiple]')).not.toBeNull()
+    expect(el.querySelector('[data-testid="bulk-camera-input"]')!.getAttribute('capture')).toBe('environment')
+    await pick(['a.jpg', 'b.jpg', 'c.jpg'])
+    await waitFor(() => qty('BRI7'))
+    expect(el.querySelectorAll('[data-bulk-row]')).toHaveLength(3)
+    for (const r of el.querySelectorAll('[data-bulk-row]')) expect(r.className).toContain('border-line2')
+    expect(btn(/^Photo BRI5/)).toBeUndefined()
+    expect(btn('Remove photo BRI6')).toBeDefined()
+    expect(qty('BRI5').className).toContain('bg-sunken')
+    expect(qty('BRI5').className).toContain('rounded-lg')
+    await act(async () => type(design('BRI6'), 'blue'))
+    await click('One more for BRI6')
+    await click(/^List 3/)
     for (let i = 0; i < 5; i++) await flush()
-    expect(enqueue.mock.calls.map((c) => (c[0] as { stock: number }).stock)).toEqual([3, 3])
+    const drafts = enqueue.mock.calls.map((c) => c[0] as { variant_name: string; stock: number })
+    expect(drafts.map((d) => [d.variant_name, d.stock])).toEqual([['Tray', 1], ['Tray blue', 2], ['Tray', 1]])
   })
 })

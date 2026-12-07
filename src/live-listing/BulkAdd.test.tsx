@@ -111,12 +111,20 @@ describe('Bulk Add', () => {
     expect(button(el, /^Close$/)).toBeDefined()
   })
 
-  it('defaults stock to 1, still editable', async () => {
+  it('each photo’s quantity starts at 1, still editable, and there is no shared stock (Classic, 7 Dec)', async () => {
     const { el } = await render()
-    const stock = byPlaceholder(el, '50')!
-    expect(stock.value).toBe('1')
-    await act(async () => type(stock, '3'))
-    expect(stock.value).toBe('3')
+    expect(byPlaceholder(el, '50')).toBeNull()
+    await pick(el, ['a.jpg', 'b.jpg'])
+    const qty = el.querySelector<HTMLInputElement>('input[aria-label="Qty for BRI5"]')!
+    expect(qty.value).toBe('1')
+    await act(async () => type(qty, '3'))
+    expect(qty.value).toBe('3')
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="One more for BRI6"]')!.click())
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Qty for BRI6"]')!.value).toBe('2')
+    await fill(el)
+    await act(async () => listButton(el).click())
+    await flush()
+    expect((enqueue.mock.calls as unknown as [{ stock: number }][]).map((c) => c[0].stock)).toEqual([3, 2])
   })
 
   it('labels List with the count and the range, en dash', async () => {
@@ -127,13 +135,16 @@ describe('Bulk Add', () => {
 
   it('says why List is greyed out, but not "add a photo" over an empty grid', async () => {
     const { el } = await render()
-    await act(async () => type(byPlaceholder(el, '50')!, '0'))
     expect(listButton(el).disabled).toBe(true)
-    const why = el.querySelector('ul[aria-label="Why List is not ready"]')!
+    let why = el.querySelector('ul[aria-label="Why List is not ready"]')!
     expect(why.textContent).toMatch(/Variant name is required/)
     expect(why.textContent).toMatch(/price/i)
-    expect(why.textContent).toMatch(/stock/i)
     expect(why.textContent).not.toMatch(/Add at least one photo/)
+    // A photo's quantity that is not a whole number from 1, named by its photo.
+    await pick(el, ['a.jpg'])
+    await act(async () => type(el.querySelector<HTMLInputElement>('input[aria-label="Qty for BRI5"]')!, '0'))
+    why = el.querySelector('ul[aria-label="Why List is not ready"]')!
+    expect(why.textContent).toMatch(/BRI5: Qty must be a whole number/)
   })
 
   it('shows a small copy in the grid and queues the full photo', async () => {
@@ -169,13 +180,22 @@ describe('Bulk Add', () => {
     expect(draft.bulk).toBe(true)
   })
 
-  it('frees a photo’s image when it is removed', async () => {
+  it('a removed photo can be put back with Undo; its image is freed once that Undo is gone', async () => {
     const { el } = await render()
     await pick(el, ['a.jpg', 'b.jpg'])
     const src = el.querySelector('img')!.getAttribute('src')
     await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove photo BRI5"]')!.click())
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith(src)
     expect(el.querySelectorAll('img')).toHaveLength(1)
+    // Kept while Undo can still bring it back.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(src)
+    await act(async () => button(el, /^Undo$/)!.click())
+    expect(el.querySelectorAll('img')).toHaveLength(2)
+    expect(el.querySelector('img')!.getAttribute('src')).toBe(src)
+    // Removed again, then another: the first Undo is replaced and its image freed.
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove photo BRI5"]')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove photo BRI5"]')!.click())
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(src)
+    expect(el.querySelectorAll('img')).toHaveLength(0)
   })
 
   it('shows reading progress, adds each photo as it is read, and blocks the pickers meanwhile', async () => {
@@ -330,7 +350,6 @@ describe('Bulk Add', () => {
     expect(el.querySelectorAll('img')).toHaveLength(0)
     expect(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!.value).toBe('Brass Tray')
     expect(byPlaceholder(el, '18.90')!.value).toBe('1200')
-    expect(byPlaceholder(el, '50')!.value).toBe('1')
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('300')
     expect(details.at(-1)).toMatchObject({ name: 'Brass Tray', price: '1200', stock: '1', cost: '300' })
   })
@@ -342,12 +361,10 @@ describe('Bulk Add', () => {
     })
     expect(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!.value).toBe('Brass Tray')
     expect(byPlaceholder(el, '18.90')!.value).toBe('1200')
-    expect(byPlaceholder(el, '50')!.value).toBe('2')
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('300')
     await act(async () => button(el, /^Clear details$/)!.click())
     expect(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!.value).toBe('')
     expect(byPlaceholder(el, '18.90')!.value).toBe('')
-    expect(byPlaceholder(el, '50')!.value).toBe('1')
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
   })
 

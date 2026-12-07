@@ -286,6 +286,9 @@ const DEVICES = [
   { name: 'iPad Pro 11 land', width: 1194, height: 834,  dpr: 2,   touch: true },
 ]
 
+/** Bulk Add's shared name: Studio's label, or Classic's. */
+const BULK_NAME = /^Variant name — (shared by|used for) every photo$/
+
 /** The screens, and how to get to each one. */
 const SCREENS = [
   { id: 'listing-picker', path: '/live-listing', setup: async () => {} },
@@ -358,10 +361,13 @@ const SCREENS = [
   {
     // Bulk Add with four photos picked and the shared name set (Studio, 5
     // Dec): the per-photo design strip, the tab chooser and the word chips,
-    // on a phone and on the iPad. The sheet is the surface swept.
+    // on a phone and on the iPad. The sheet is the surface swept. Classic
+    // too since 7 Dec (each photo its own row, design and qty), on the
+    // phone and the iPad both ways.
     id: 'listing-bulk',
     path: '/live-listing',
-    skins: ['studio'],
+    skins: ['studio', 'classic'],
+    classicDevices: ['iPhone 15', 'iPad Pro 11', 'iPad Pro 11 land'],
     setup: async (page) => {
       const row = page.locator('text=I12 Clearance Sale').first()
       if (await row.count()) await row.click()
@@ -389,19 +395,21 @@ const SCREENS = [
       }
       if (WORDPAD_ON) await page.locator('[aria-label^="Design words for"]').first().waitFor({ timeout: 5000 }).catch(() => {})
       else await page.waitForFunction(() => document.querySelectorAll('input[aria-label^="Design for"]').length >= 4, null, { timeout: 5000 }).catch(() => {})
-      const name = page.getByLabel('Variant name — shared by every photo')
+      // Studio's label, or Classic's.
+      const name = page.getByLabel(BULK_NAME)
       if (await name.count()) await name.fill('(40x40cm) Seat cushion')
       await page.waitForTimeout(300)
     },
   },
   {
-    // Bulk Add's in-app camera (Studio, 5 Dec): Chromium's fake camera, two
-    // shots, the viewfinder still open inside the sheet, and a quantity under
-    // each photo. Run in its own browser (fakeCamera) so no other screen's
-    // camera starts.
+    // Bulk Add's in-app camera (Studio, 5 Dec; Classic, 7 Dec): Chromium's
+    // fake camera, two shots, the viewfinder still open inside the sheet, and
+    // a quantity under each photo. Run in its own browser (fakeCamera) so no
+    // other screen's camera starts.
     id: 'listing-bulk-camera',
     path: '/live-listing',
-    skins: ['studio'],
+    skins: ['studio', 'classic'],
+    classicDevices: ['iPhone 15', 'iPad Pro 11', 'iPad Pro 11 land'],
     fakeCamera: true,
     setup: async (page) => {
       const row = page.locator('text=I12 Clearance Sale').first()
@@ -412,7 +420,7 @@ const SCREENS = [
       await page.waitForTimeout(300)
       // The general description first, as Brien writes it, then the shots:
       // the name sits above the camera, so Take stays in view (review, 5 Dec).
-      const name = page.getByLabel('Variant name — shared by every photo')
+      const name = page.getByLabel(BULK_NAME)
       if (await name.count()) await name.fill('Storage box w wheel')
       const take = page.getByRole('button', { name: 'Take photo', exact: true }).first()
       if (await take.count()) await take.click()
@@ -907,6 +915,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
     for (const screen of SCREENS) {
       if (ONLY && screen.id !== ONLY) continue
       if (screen.skins && !screen.skins.includes(skin)) continue
+      // A Classic sweep of a screen named for only some devices.
+      if (skin === 'classic' && screen.classicDevices && !screen.classicDevices.includes(device.name)) continue
       // The word pad's own screens, only while it is switched on.
       if (screen.wordpad && !WORDPAD_ON) continue
       const context = await (await browserFor(screen)).newContext({
@@ -1043,7 +1053,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           chips: document.querySelectorAll('[aria-label^="Design words for"] [aria-label="Words"] button').length,
         }))
         if (got.tiles !== 4) issues.push(`bulk add: expected 4 photos, found ${got.tiles}`)
-        if (WORDPAD_ON) {
+        if (WORDPAD_ON && skin === 'studio') {
           if (!got.strip) issues.push('bulk add: the design strip did not appear')
           else if (got.chips === 0) issues.push('bulk add: the design strip has no words')
         } else {
@@ -1113,6 +1123,27 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         })
         if (!got.finder) issues.push('bulk camera: the in-app viewfinder did not open')
         else {
+          // Classic draws it in Classic's look (7 Dec): its square beside its
+          // own bordered buttons, never Studio's pills laid over the picture.
+          if (skin === 'classic') {
+            const look = await page.evaluate(() => {
+              const finder = document.querySelector('[data-testid="bulk-viewfinder"]')
+              const square = finder?.querySelector('.bulk-camera-classic')
+              const take = [...(finder?.querySelectorAll('button') ?? [])].find((x) => x.textContent?.trim() === 'Take')
+              const sr = square?.getBoundingClientRect()
+              const tr = take?.getBoundingClientRect()
+              return {
+                square: !!square,
+                studio: !!finder?.querySelector('.bulk-camera-square, .rounded-\\[28px\\]'),
+                takeInSquare: !!(sr && tr && tr.left < sr.right && tr.top < sr.bottom && tr.bottom > sr.top),
+                takeBordered: !!take && getComputedStyle(take).borderTopWidth !== '0px',
+              }
+            })
+            if (!look.square) issues.push('bulk camera (classic): no Classic square in the viewfinder')
+            if (look.studio) issues.push('bulk camera (classic): Studio\'s viewfinder drawn in Classic')
+            if (look.takeInSquare) issues.push('bulk camera (classic): Take is laid over the picture, not beside it')
+            if (!look.takeBordered) issues.push('bulk camera (classic): Take is not Classic\'s bordered button')
+          }
           if (!got.playing) issues.push('bulk camera: the viewfinder shows no picture')
           if (got.width >= got.vw && got.height >= got.vh) issues.push(`bulk camera: viewfinder fills the screen (${got.width}x${got.height})`)
           if (got.qty !== 2) issues.push(`bulk camera: expected 2 photos with a quantity after two shots, found ${got.qty}`)
@@ -1877,6 +1908,104 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
       issues.slice(0, 16).forEach((i) => console.log(`       ${i}`))
     } else {
       console.log(`ok   ${label}: whole, one height, breakdown nets to the tile  (${seen.join(', ')})`)
+    }
+    await context.close()
+  }
+}
+
+/**
+ * Classic's net (7 Dec, "Apply all to classic view too"): Classic keeps its
+ * one-line totals, so there is no tile to fit; the figure is named Net sales,
+ * grouped and whole on every width from 320 px to the iPad turned sideways,
+ * and the gross-to-net card under it ends at that same figure, with no label
+ * or amount cut and no percentage broken across lines.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
+  for (const device of NET_DEVICES) {
+    const label = `net classic/${device.name}`
+    const issues = []
+    const seen = []
+    const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+    let reply = REPLIES.orderSummary
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = action === 'orderSummary' ? reply : REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok]) => {
+      localStorage.setItem('tikshop.session', tok)
+      localStorage.setItem('tikshop.shop', 'HZ')
+      localStorage.setItem('tikshop.theme', 'dark')
+      localStorage.setItem('tikshop.skin', 'classic')
+    }, [session])
+    const page = await context.newPage()
+    for (const [net, units] of NET_AMOUNTS) {
+      const at = moneyOf(net)
+      reply = {
+        ...REPLIES.orderSummary, total_revenue: net, total_units: units, total_orders: Math.max(0, Math.round(units * 0.9)),
+        totals: totalsFor(net, units),
+      }
+      try {
+        await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
+        await page.waitForTimeout(400)
+        const got = await page.evaluate(() => {
+          const fig = document.querySelector('[data-net-total]')
+          if (!fig) return null
+          const line = fig.parentElement
+          const fr = fig.getBoundingClientRect()
+          const lr = line.getBoundingClientRect()
+          const card = document.querySelector('section[aria-label="Gross to net sales"]')
+          const rows = card ? [...card.querySelectorAll('[data-row]')].map((r) => ({
+            key: r.getAttribute('data-row'),
+            cells: [...r.querySelectorAll('dt, dd')].map((c) => ({ text: c.textContent, cut: c.scrollWidth > c.clientWidth + 1, right: c.getBoundingClientRect().right, lines: c.getClientRects().length })),
+            pctLines: [...r.querySelectorAll('dt > span')].map((p) => p.getClientRects().length),
+          })) : null
+          const cr = card?.getBoundingClientRect()
+          return {
+            shown: fig.textContent, lineText: line.textContent,
+            figCut: fig.scrollWidth > fig.clientWidth + 1 || fr.right > document.documentElement.clientWidth + 0.5 || fr.left < -0.5,
+            figLines: fig.getClientRects().length, lineLines: line.getClientRects().length,
+            figRight: fr.right, lineRight: lr.right, fontSize: parseFloat(getComputedStyle(fig).fontSize),
+            rows, cardRight: cr?.right ?? 0, cardRadius: card ? getComputedStyle(card).borderTopLeftRadius : '',
+            tiles: !!document.querySelector('.grid-cols-3, [data-sales-tile]'),
+            vw: document.documentElement.clientWidth, docScroll: document.documentElement.scrollWidth,
+          }
+        })
+        if (!got) { issues.push(`${at}: no Net sales figure in the totals line`); continue }
+        if (got.shown !== moneyOf(net)) issues.push(`${at}: the totals show "${got.shown}", not ${moneyOf(net)}`)
+        if (!/net sales$/i.test(got.lineText.trim())) issues.push(`${at}: the figure is not named Net sales ("${got.lineText}")`)
+        if (got.figCut) issues.push(`${at}: "${got.shown}" is cut off (right ${got.figRight.toFixed(1)}px in ${got.vw}px)`)
+        if (got.figLines > 1 || got.lineLines > 1) issues.push(`${at}: "${got.lineText}" breaks across lines`)
+        if (got.tiles) issues.push(`${at}: Studio's tiles are showing in Classic`)
+        if (got.docScroll > got.vw) issues.push(`${at}: the page scrolls sideways (${got.docScroll}px in ${got.vw}px)`)
+        if (net > 0) {
+          if (!got.rows) issues.push(`${at}: no gross-to-net breakdown`)
+          else {
+            const netRow = got.rows.find((r) => r.key === 'net')
+            if (!netRow || netRow.cells[2]?.text !== got.shown) issues.push(`${at}: the breakdown's Net is "${netRow?.cells[2]?.text}", the totals show "${got.shown}"`)
+            if (!got.rows.some((r) => r.key === 'gross')) issues.push(`${at}: the breakdown has no Gross line`)
+            for (const r of got.rows) for (const c of r.cells) {
+              if (c.cut) issues.push(`${at}: breakdown ${r.key} "${c.text}" is cut off`)
+              if (c.right > got.vw + 0.5) issues.push(`${at}: breakdown ${r.key} "${c.text}" runs past the screen edge`)
+            }
+            // The amount and units columns never wrap; a label may, honestly.
+            for (const r of got.rows) for (const c of r.cells.slice(1)) if (c.lines > 1) issues.push(`${at}: breakdown ${r.key} "${c.text}" breaks across lines`)
+            for (const r of got.rows) if (r.pctLines.some((n) => n > 1)) issues.push(`${at}: breakdown ${r.key}'s percentage breaks across lines`)
+            if (got.cardRight > got.vw + 0.5) issues.push(`${at}: the breakdown runs past the screen edge`)
+          }
+        }
+        seen.push(`${got.shown}@${got.fontSize}px`)
+        if (SHOTS && net === 29412.55) await page.screenshot({ path: `${OUT}/net-classic-${device.name.replace(/\s+/g, '-')}.png` })
+      } catch (e) {
+        issues.push(`${at}: could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+    }
+    if (issues.length) {
+      failures += issues.length
+      console.log(`FAIL ${label}`)
+      issues.slice(0, 16).forEach((i) => console.log(`       ${i}`))
+    } else {
+      console.log(`ok   ${label}: named, whole, breakdown nets to the figure  (${seen.join(', ')})`)
     }
     await context.close()
   }

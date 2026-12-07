@@ -246,12 +246,13 @@ describe('Orders in Studio', () => {
     expect(el.querySelector('a[href="u"]')!.textContent).toBe('Open the Excel file')
   })
 
-  it('Classic is unchanged: no eyebrow, the one-line totals', async () => {
+  it('Classic keeps its own look: no eyebrow, no tiles, the one-line totals (Orders.classic.test)', async () => {
     setSkin('classic')
     const el = await render()
     expect(el.textContent).not.toContain('Orders · HOUZE')
     expect(el.querySelector('h1')).toBeNull()
-    expect(el.textContent).toContain('$2394.55')
+    expect(el.querySelector('.grid-cols-3')).toBeNull()
+    expect(el.querySelector('[data-net-total]')!.textContent).toBe('$2,394.55')
   })
 })
 

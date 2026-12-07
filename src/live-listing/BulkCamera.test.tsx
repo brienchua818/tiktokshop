@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * Studio Bulk Add's camera, review fixes (5 Dec): Done while "Starting…"
+ * Bulk Add's camera (Studio 5 Dec, Classic 7 Dec), review fixes: Done while "Starting…"
  * leaves no camera running, a double tap on Take is one photo, "Next" and the
  * count move on at the tap, and the viewfinder has one set of controls.
  */
@@ -31,6 +31,7 @@ vi.mock('../capture/sharpness', async (orig) => ({
   blurOfBlob: async () => blur.next,
 }))
 import BulkCamera from './BulkCamera'
+import { setSkin } from '../lib/skin'
 
 function stream() {
   const track = { stop: vi.fn() }
@@ -88,7 +89,11 @@ async function openLive() {
   expect(button('Take')!.disabled).toBe(false)
 }
 
-describe('BulkCamera', () => {
+// The same camera in both styles (Classic since 7 Dec), drawn in each one's look.
+describe.each(['studio', 'classic'] as const)('BulkCamera (%s)', (look) => {
+  beforeEach(() => setSkin(look))
+  afterEach(() => setSkin('classic'))
+
   it('Done while the camera is starting: the stream that arrives later is stopped', async () => {
     await act(async () => button('Take photo')!.click())
     expect(el.textContent).toContain('Starting')
@@ -135,7 +140,8 @@ describe('BulkCamera', () => {
     expect(button('Close camera')).toBeUndefined()
     expect(button('Take photo')).toBeUndefined()
     expect(button('Done')).toBeDefined()
-    expect(el.querySelector('[data-testid="bulk-viewfinder"] .bulk-camera-square')).not.toBeNull()
+    // Capped by height in either look: Studio's square, Classic's beside its column.
+    expect(el.querySelector(`[data-testid="bulk-viewfinder"] .${look === 'studio' ? 'bulk-camera-square' : 'bulk-camera-classic'}`)).not.toBeNull()
     await act(async () => button('Done')!.click())
     expect(button('Take photo')).toBeDefined()
     expect(h.tracks[0]!.stop).toHaveBeenCalled()

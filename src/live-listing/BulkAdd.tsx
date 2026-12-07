@@ -45,7 +45,7 @@ export function parseQty(qty: string): number {
   return /^\d+$/.test(t) ? Number(t) : Number.NaN
 }
 
-/** What a per-photo quantity must be, in the row's own word (Studio). */
+/** What a per-photo quantity must be, in the row's own word. */
 export const QTY_RULE = `Qty must be a whole number from ${STOCK_MIN} to ${STOCK_MAX.toLocaleString('en-US')}.`
 
 /** How many recent shots the camera's strip shows. */
@@ -62,9 +62,9 @@ export interface BulkDetails {
   name: string
   price: string
   /**
-   * Classic's shared stock. Studio asks per photo instead (Brien, 5 Dec) and
-   * carries this through untouched, so details saved by either skin load in
-   * the other.
+   * The shared stock Classic used to ask for. Both styles now ask per photo
+   * (Studio 5 Dec, Classic 7 Dec) and carry this through untouched, so
+   * details saved by an older build still load.
    */
   stock: string
   cost: string
@@ -94,8 +94,8 @@ interface BulkPhoto {
   /** Optional words that tell this piece from the others, e.g. "peacock". */
   design: string
   /**
-   * Studio: how many of this one are available, as typed (Brien, 5 Dec:
-   * "blue, qty 1; yellow, qty 3"). Classic uses the shared stock instead.
+   * How many of this one are available, as typed (Brien, 5 Dec: "blue, qty
+   * 1; yellow, qty 3"). Studio first; Classic too since 7 Dec.
    */
   qty: string
 }
@@ -184,8 +184,9 @@ export default function BulkAdd({
   const [name, setName] = useState(initial?.name ?? '')
   const [price, setPrice] = useState(initial?.price ?? '')
   const unitCost = useCost()
-  // One-piece items are the common case now (India, 29 Nov). Still editable.
-  const [stock, setStock] = useState(initial?.stock ?? '1')
+  // The old shared stock, carried through for details saved by an older
+  // build. Each photo's own quantity starts at 1 (one-piece items, India).
+  const [stock] = useState(initial?.stock ?? '1')
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState<{ done: number; total: number } | null>(null)
   const [progress, setProgress] = useState('')
@@ -297,10 +298,10 @@ export default function BulkAdd({
       name.trim() && photo.design.trim()
         ? validateVariantName(full, nameMax).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
         : []
-    // Studio: this photo's own quantity, checked as the shared stock was.
-    // Worded for the box it is about: it says Qty, and Studio has no Stock.
+    // This photo's own quantity, checked as the shared stock was. Worded for
+    // the box it is about: it says Qty, and neither style has a Stock box now.
     const qtyProblems: Violation[] =
-      studio && validateStock(parseQty(photo.qty)).length > 0
+      validateStock(parseQty(photo.qty)).length > 0
         ? [{ field: 'stock', message: `${identifier}: ${QTY_RULE}` }]
         : []
     return { identifier, words, full, valueName, problems: tileProblems, qtyProblems }
@@ -420,15 +421,6 @@ export default function BulkAdd({
     [setStripUndo],
   )
 
-  function removePhoto(id: number) {
-    const gone = photosRef.current.find((p) => p.id === id)
-    if (gone) {
-      URL.revokeObjectURL(gone.url)
-      urls.current = urls.current.filter((u) => u !== gone.url)
-    }
-    setPhotos((prev) => prev.filter((p) => p.id !== id))
-  }
-
   // Stable, so a tile that did not change is not drawn again (60 photos).
   const setDesign = useCallback((id: number, design: string) => {
     setPhotos((prev) => prev.map((p) => (p.id === id ? { ...p, design } : p)))
@@ -483,9 +475,8 @@ export default function BulkAdd({
   function clearDetails() {
     setName('')
     setPrice('')
-    // Studio has no shared stock to clear: Classic's, carried through
-    // untouched, is not Studio's to reset.
-    if (!studio) setStock('1')
+    // No shared stock to clear: each photo has its own quantity, and the old
+    // shared figure is carried through untouched.
     // The currency is kept, as on the single form.
     unitCost.setCost('')
   }
@@ -496,8 +487,8 @@ export default function BulkAdd({
     ...tiles.flatMap((t) => t.problems),
     ...validatePrice(price),
     ...(costSupported ? validateCost(unitCost.cost) : []),
-    // Studio asks each photo for its own quantity; Classic shares one stock.
-    ...(studio ? tiles.flatMap((t) => t.qtyProblems) : validateStock(Number.parseInt(stock, 10))),
+    // Each photo has its own quantity, in both styles.
+    ...tiles.flatMap((t) => t.qtyProblems),
     ...(photos.length === 0 ? [{ field: 'photos', message: 'Add at least one photo.' }] : []),
   ]
   // Every reason List is greyed out, beside it. The empty grid is left out:
@@ -607,8 +598,8 @@ export default function BulkAdd({
             variant_name: words,
             price,
             ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
-            // Studio: this photo's own quantity (Brien, 5 Dec). Classic: the shared stock.
-            stock: studio ? parseQty(photo.qty) : Number.parseInt(stock, 10),
+            // This photo's own quantity (Brien, 5 Dec; Classic too since 7 Dec).
+            stock: parseQty(photo.qty),
             weight_kg: DEFAULT_WEIGHT_KG,
             dimensions: { ...DEFAULT_DIMENSIONS },
             include_dims_in_title: false,
@@ -746,41 +737,39 @@ export default function BulkAdd({
         </Suspense>
       )}
 
+      {/* Classic: the name first too (7 Dec), in Classic's own box, so it is
+          written before the shots and never below the growing list. */}
+      {!studio && (
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-muted">Variant name — used for every photo</label>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Reactive Glaze Bowl"
+            aria-label="Variant name — used for every photo"
+            className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
+          />
+        </div>
+      )}
+
       {/* Two buttons, because one picker cannot be both. A multi-select
           picker on Android often skips the camera altogether, so "Choose
           photos" never offered one (Brien, 29 Nov). "Take photo" opens the
-          camera straight away (`capture`) and adds one shot each time, so a
-          batch can be shot, picked, or both. */}
-      {studio ? (
-        <BulkCamera
-          onShot={addShot}
-          onChoose={() => fileRef.current?.click()}
-          onFallback={() => shootRef.current?.click()}
-          count={photos.length}
-          thumbs={photos.slice(-CAMERA_THUMBS).map((p) => ({ id: p.id, url: p.url }))}
-          onRemove={(id) => stripRemove(id)}
-          identifierAt={idAt}
-          onOpenChange={setCameraOpen}
-          disabled={pickDisabled}
-        />
-      ) : (
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            onClick={() => shootRef.current?.click()}
-            disabled={pickDisabled}
-            className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
-          >
-            Take photo
-          </button>
-          <button
-            onClick={() => fileRef.current?.click()}
-            disabled={pickDisabled}
-            className="min-h-11 text-xs px-3 py-2 bg-chip2 hover:bg-chip2 text-fg rounded-lg transition-colors disabled:opacity-40"
-          >
-            Choose photos
-          </button>
-        </div>
-      )}
+          in-app camera inside the sheet (Studio 5 Dec, Classic 7 Dec), which
+          stays open for the whole batch; the phone's own camera (`capture`)
+          is the fallback where there is no in-app one. A batch can be shot,
+          picked, or both. */}
+      <BulkCamera
+        onShot={addShot}
+        onChoose={() => fileRef.current?.click()}
+        onFallback={() => shootRef.current?.click()}
+        count={photos.length}
+        thumbs={photos.slice(-CAMERA_THUMBS).map((p) => ({ id: p.id, url: p.url }))}
+        onRemove={(id) => stripRemove(id)}
+        identifierAt={idAt}
+        onOpenChange={setCameraOpen}
+        disabled={pickDisabled}
+      />
       <input
         ref={shootRef}
         type="file"
@@ -824,7 +813,7 @@ export default function BulkAdd({
             {/* One flat keyed list: the strip keeps key "strip" as it moves
                 between rows, so React moves it rather than remounting it. */}
             {photos.flatMap((photo, index) => [
-                <StudioTile
+                <PhotoRow
                   key={photo.id}
                   photo={photo}
                   identifier={tiles[index]!.identifier}
@@ -867,6 +856,46 @@ export default function BulkAdd({
         )
       })()}
 
+      {photos.length > 0 && !studio && (
+        // Classic (7 Dec): one row per photo, its design and its quantity
+        // beside it, as Studio. One across on the iPad too: its sheet is
+        // ~650 px, and two across pushed the Qty stepper out of the row
+        // (audit, 7 Dec). Every control 44 px.
+        <div className="grid grid-cols-1 gap-2">
+          {photos.map((photo, index) => (
+            <PhotoRow
+              key={photo.id}
+              classic
+              photo={photo}
+              identifier={tiles[index]!.identifier}
+              active={false}
+              flagged={tiles[index]!.problems.length > 0}
+              qtyFlagged={tiles[index]!.qtyProblems.length > 0}
+              busy={busy}
+              onActivate={activate}
+              onDesign={setDesign}
+              onQty={setQty}
+              onEnter={enterNext}
+              onRemove={stripRemove}
+            />
+          ))}
+        </div>
+      )}
+
+      {!studio && stripUndo?.kind === 'photo' && (
+        <div role="status" className="flex items-center gap-2">
+          <p className="flex-1 min-w-0 text-xs text-muted">Photo removed.</p>
+          <button
+            type="button"
+            onClick={stripUndoNow}
+            disabled={busy}
+            className="min-h-11 px-3 rounded-lg border border-line text-xs text-fg2 disabled:opacity-40"
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
       {studio && !WORDPAD_ON && stripUndo?.kind === 'photo' && (
         <div role="status" className="flex items-center gap-2 px-1.5">
           <p className="flex-1 min-w-0 text-xs text-muted">Photo removed.</p>
@@ -881,74 +910,12 @@ export default function BulkAdd({
         </div>
       )}
 
-      {photos.length > 0 && !studio && (
-        // Three across on a phone, so the design box under each is wide
-        // enough to type in at 320 px.
-        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-          {photos.map((photo, index) => {
-            const tile = tiles[index]!
-            const flagged = tile.problems.length > 0
-            return (
-              <div key={photo.id} className="flex flex-col gap-1 min-w-0">
-                <div className="relative">
-                  <img
-                    src={photo.url}
-                    alt=""
-                    decoding="async"
-                    className={`w-full aspect-square object-cover rounded-lg ${flagged ? 'ring-2 ring-warn' : ''}`}
-                  />
-                  {/* The identifier each photo will get, so the mapping is visible
-                      before committing a dozen SKUs. */}
-                  <span className="absolute bottom-0 left-0 right-0 text-[10px] text-center bg-scrim text-identifier font-mono rounded-b-lg">
-                    {tile.identifier}
-                  </span>
-                  <button
-                    onClick={() => removePhoto(photo.id)}
-                    disabled={busy}
-                    className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-scrim text-fg2 hover:text-bad text-xs leading-none"
-                    aria-label={`Remove photo ${tile.identifier}`}
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
-                {/* What tells this piece from the others, added to its name.
-                    Optional: the identifier already makes every name unique. */}
-                <input
-                  value={photo.design}
-                  onChange={(e) => setDesign(photo.id, e.target.value)}
-                  disabled={busy}
-                  placeholder="design (optional)"
-                  aria-label={`Design for ${tile.identifier}`}
-                  aria-invalid={flagged || undefined}
-                  className={`w-full min-w-0 h-8 bg-sunken border rounded-md px-1.5 text-[11px] text-fg outline-none focus:border-accent ${
-                    flagged ? 'border-warn-line text-warn' : 'border-line'
-                  }`}
-                />
-              </div>
-            )
-          })}
-        </div>
-      )}
-
       {overflow && (
         <p className="text-xs text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2">
           Only {Math.max(0, roomLeft!)} fit on this listing. The other{' '}
           {photos.length - Math.max(0, roomLeft!)} will wait in the queue until you tap “Start continuation
           listing” there.
         </p>
-      )}
-
-      {!studio && (
-        <div className="flex flex-col gap-1">
-          <label className="text-xs text-muted">Variant name — used for every photo</label>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Reactive Glaze Bowl"
-            aria-label="Variant name — used for every photo"
-            className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
-          />
-        </div>
       )}
 
       <div className="grid grid-cols-2 gap-2">
@@ -962,19 +929,7 @@ export default function BulkAdd({
             className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </div>
-        {/* Studio asks each photo for its quantity, under its photo. */}
-        {!studio && (
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-muted">Stock, each</label>
-            <input
-              inputMode="numeric"
-              value={stock}
-              onChange={(e) => setStock(e.target.value)}
-              placeholder="50"
-              className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
-            />
-          </div>
-        )}
+        {/* No shared stock: each photo asks for its own quantity, beside it. */}
       </div>
 
       {costSupported && (
@@ -1039,14 +994,19 @@ export default function BulkAdd({
 }
 
 /**
- * One photo in Studio's list: the photo, then its design and its quantity
- * beside it — "BRI7 · blue · Qty [−] 1 [+]" (Brien, 5 Dec). The photo is the
- * button that makes it the one being named; the design box still takes typing
- * (same name and placeholder as Classic's). Every control is 44 px, the
- * touch floor, on a 320 px phone and in the iPad's sheet alike. Memoised, so
- * a word tapped for one photo draws that photo again, not sixty.
+ * One photo in the list: the photo, then its design and its quantity beside
+ * it — "BRI7 · blue · Qty [−] 1 [+]" (Brien, 5 Dec). Every control is 44 px,
+ * the touch floor, on a 320 px phone and in the iPad's sheet alike. Memoised,
+ * so a word tapped for one photo draws that photo again, not sixty.
+ *
+ * Studio: the photo is the button that makes it the one being named.
+ * Classic (7 Dec, "Apply all to classic view too"): the same row in Classic's
+ * own look — a bordered rounded-xl card, rounded-lg boxes on Classic's sunken
+ * fill at its text-sm — and the photo is only a picture, since Classic has no
+ * design strip to aim. One component, so the two cannot drift.
  */
-const StudioTile = memo(function StudioTile({
+const PhotoRow = memo(function PhotoRow({
+  classic = false,
   photo,
   identifier,
   active,
@@ -1059,6 +1019,8 @@ const StudioTile = memo(function StudioTile({
   onEnter,
   onRemove,
 }: {
+  /** Classic's look; Studio's when false. */
+  classic?: boolean
   photo: BulkPhoto
   identifier: string
   active: boolean
@@ -1083,12 +1045,29 @@ const StudioTile = memo(function StudioTile({
     }
     onQty(photo.id, String(Math.min(STOCK_MAX, Math.max(STOCK_MIN, n + by))))
   }
+  // Classic's boxes: its sunken fill, rounded-lg and text-sm, as its other fields.
+  const box = classic ? 'h-11 bg-sunken rounded-lg text-sm' : 'h-11 bg-surface rounded-md text-base'
+  const stepCls = classic
+    ? 'w-11 h-11 shrink-0 rounded-lg bg-chip2 text-fg text-base leading-none disabled:opacity-40'
+    : 'w-11 h-11 shrink-0 rounded-md bg-chip2 text-fg text-lg leading-none disabled:opacity-40'
   return (
     <div
-      className={`flex gap-2 min-w-0 rounded-xl p-1.5 ${active ? 'bg-sunken' : ''}`}
+      className={
+        classic
+          ? 'flex gap-2 min-w-0 rounded-xl border border-line2 p-1.5'
+          : `flex gap-2 min-w-0 rounded-xl p-1.5 ${active ? 'bg-sunken' : ''}`
+      }
       data-bulk-row={photo.id}
     >
       <div className="relative w-[4.5rem] sm:w-24 shrink-0 self-start">
+        {classic ? (
+          <img
+            src={photo.url}
+            alt=""
+            decoding="async"
+            className={`w-full aspect-square object-cover rounded-lg ${flagged || qtyFlagged ? 'ring-2 ring-warn' : ''}`}
+          />
+        ) : (
         <button
           type="button"
           onClick={() => onActivate(photo.id)}
@@ -1098,6 +1077,7 @@ const StudioTile = memo(function StudioTile({
         >
           <img src={photo.url} alt="" decoding="async" className="w-full aspect-square object-cover rounded-lg" />
         </button>
+        )}
         <span className="pointer-events-none absolute bottom-0 left-0 right-0 text-[10px] text-center bg-scrim text-identifier font-mono rounded-b-lg">
           {identifier}
         </span>
@@ -1122,7 +1102,7 @@ const StudioTile = memo(function StudioTile({
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
-            className={`w-full min-w-0 h-11 bg-surface border rounded-md px-2 text-base text-fg outline-none focus:border-accent ${
+            className={`w-full min-w-0 ${box} border px-2 text-fg outline-none focus:border-accent ${
               flagged ? 'border-warn-line text-warn' : 'border-line'
             }`}
           />
@@ -1134,7 +1114,7 @@ const StudioTile = memo(function StudioTile({
               onClick={() => onRemove(photo.id)}
               disabled={busy}
               aria-label={`Remove photo ${identifier}`}
-              className="w-11 h-11 shrink-0 rounded-md flex items-center justify-center text-muted hover:text-bad disabled:opacity-40"
+              className={`w-11 h-11 shrink-0 ${classic ? 'rounded-lg' : 'rounded-md'} flex items-center justify-center text-muted hover:text-bad disabled:opacity-40`}
             >
               <Icon name="close" size={16} />
             </button>
@@ -1147,7 +1127,7 @@ const StudioTile = memo(function StudioTile({
             onClick={() => step(-1)}
             disabled={busy || (Number.isFinite(n) && n <= STOCK_MIN)}
             aria-label={`One fewer for ${identifier}`}
-            className="w-11 h-11 shrink-0 rounded-md bg-chip2 text-fg text-lg leading-none disabled:opacity-40"
+            className={stepCls}
           >
             −
           </button>
@@ -1162,7 +1142,7 @@ const StudioTile = memo(function StudioTile({
             aria-invalid={qtyFlagged || undefined}
             data-bulk-qty={photo.id}
             autoComplete="off"
-            className={`w-0 flex-1 min-w-11 max-w-20 h-11 bg-surface border rounded-md px-1 text-base text-center text-fg outline-none focus:border-accent ${
+            className={`w-0 flex-1 min-w-11 max-w-20 ${box} border px-1 text-center text-fg outline-none focus:border-accent ${
               qtyFlagged ? 'border-warn-line text-warn' : 'border-line'
             }`}
           />
@@ -1171,7 +1151,7 @@ const StudioTile = memo(function StudioTile({
             onClick={() => step(1)}
             disabled={busy || (Number.isFinite(n) && n >= STOCK_MAX)}
             aria-label={`One more for ${identifier}`}
-            className="w-11 h-11 shrink-0 rounded-md bg-chip2 text-fg text-lg leading-none disabled:opacity-40"
+            className={stepCls}
           >
             +
           </button>

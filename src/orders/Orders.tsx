@@ -751,6 +751,7 @@ export default function Orders({ shop }: { shop: Shop }) {
     )
   }
 
+  const classicBreakdown = salesBreakdown(summary)
   return (
     <div className="space-y-2.5">
       {/*
@@ -789,8 +790,14 @@ export default function Orders({ shop }: { shop: Shop }) {
           <span className="text-fg2">
             <span className="font-semibold text-fg">{summary.total_units}</span> items
           </span>
-          <span className="font-semibold text-fg font-mono">
-            ${summary.total_revenue.toFixed(2)}
+          {/* Net: kept sales, after cancellations and refunds (total_revenue =
+              sold_value), as Studio's tile. Grouped and whole, never cut: on
+              a 320 px phone the line wraps before the amount does. */}
+          <span className="text-fg2 whitespace-nowrap">
+            <span data-net-total className="font-semibold text-fg font-mono">
+              {money(summary.total_revenue)}
+            </span>{' '}
+            net sales
           </span>
           <span className="flex-1" />
           {/* When the last read failed, the numbers beside it are from an
@@ -809,6 +816,8 @@ export default function Orders({ shop }: { shop: Shop }) {
       {offsetNote && (
         <p className="text-xs text-muted px-0.5 -mt-1">Times are Singapore time ({offsetNote})</p>
       )}
+      {/* Gross to net, as Studio has it under its tiles (6 Dec; Classic 7 Dec). */}
+      {classicBreakdown && <SalesBreakdownCard breakdown={classicBreakdown} classic />}
 
       {(error || readError) && (
         <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-4 py-2">
@@ -855,7 +864,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                 <p className="break-words">{exported.name}</p>
                 <p className="text-ok/70">
                   {exported.listings} listing{exported.listings === 1 ? '' : 's'} ·{' '}
-                  {exported.units} units · ${exported.revenue.toFixed(2)}
+                  {exported.units} units · {money(exported.revenue)}
                   {exported.folder ? ` · in ${exported.folder}` : ''}
                 </p>
                 {/* Said here so nobody has to open the file to learn a photo
@@ -939,7 +948,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                     <p className="text-sm text-fg font-medium truncate flex-1">
                       {l.product_name || l.listing_id}
                     </p>
-                    <p className="text-sm text-fg shrink-0">${l.revenue.toFixed(2)}</p>
+                    <p className="text-sm text-fg shrink-0">{money(l.revenue)}</p>
                   </div>
                   <p className="text-xs text-faint mt-0.5">
                     {/* "sold" not "units", to match the table below it. The
@@ -949,6 +958,8 @@ export default function Orders({ shop }: { shop: Shop }) {
                         the figure is lower than what was called out on air. */}
                     {l.units} sold · {l.order_count} order
                     {l.order_count === 1 ? '' : 's'}
+                    {/* What was ordered, when some of it did not stay sold (as Studio). */}
+                    {grossHint(l) && <span> · {grossHint(l)}</span>}
                     {/* Shown rather than hidden: a factory asking why the number
                         is lower than what was called out on air deserves this. */}
                     {l.unsold_units > 0 && (
@@ -976,7 +987,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                     {!detail ? (
                       <p className="text-xs text-faint">Loading variations…</p>
                     ) : (
-                      <VariationTable detail={detail} />
+                      <VariationTable detail={detail} grouped />
                     )}
                   </div>
                 )}
@@ -1172,9 +1183,13 @@ function Tick({ on }: { on: boolean }) {
  * `salesBreakdown`; this only draws it. One row per line, label left and
  * amount right, so it reads down like a receipt on a 320 px phone.
  */
-function SalesBreakdownCard({ breakdown }: { breakdown: Breakdown }) {
+function SalesBreakdownCard({ breakdown, classic = false }: { breakdown: Breakdown; classic?: boolean }) {
   return (
-    <section aria-label="Gross to net sales" className="bg-raised border border-line2 rounded-[20px] px-3.5 py-3">
+    <section
+      aria-label="Gross to net sales"
+      // Classic: its own card (rounded-xl, as its listing cards); the rows are the same.
+      className={classic ? 'bg-raised border border-line2 rounded-xl px-3 py-2.5' : 'bg-raised border border-line2 rounded-[20px] px-3.5 py-3'}
+    >
       <dl className="md:max-w-md grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1.5 items-baseline text-[13px]">
         {breakdown.rows.map((r) => {
           const total = r.key === 'gross' || r.key === 'net'
@@ -1296,7 +1311,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  * purchase order, and "A7 × 14" is. Scrolls inside its own container so a
  * long run cannot push the page sideways on a phone.
  */
-function VariationTable({ detail }: { detail: ListingOrders }) {
+function VariationTable({ detail, grouped = false }: { detail: ListingOrders; grouped?: boolean }) {
+  // Classic groups thousands ("$2,394.55") as its totals do; Studio's
+  // drill-down is left exactly as it was.
+  const amount = (n: number) => (grouped ? money(n) : `$${n.toFixed(2)}`)
   return (
     <div className="space-y-2">
       <div className="overflow-x-auto -mx-1 px-1">
@@ -1341,15 +1359,14 @@ function VariationTable({ detail }: { detail: ListingOrders }) {
                     <span className="text-warn/70"> · {bucketText(tallyOf(v))}</span>
                   )}
                 </td>
-                <td className="py-1.5 text-right text-fg2">${v.revenue.toFixed(2)}</td>
+                <td className={`py-1.5 text-right text-fg2${grouped ? ' whitespace-nowrap' : ''}`}>{amount(v.revenue)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <p className="text-xs text-faint">
-        {detail.total_units} units across {detail.order_count} orders · $
-        {detail.total_revenue.toFixed(2)}
+        {detail.total_units} units across {detail.order_count} orders · {amount(detail.total_revenue)}
         {tallyOf(detail.totals).ordered_units > tallyOf(detail.totals).sold_units && (
           // No longer explaining a notation — the cells say it themselves. This
           // says the one thing the cells cannot: that the buckets never overlap,

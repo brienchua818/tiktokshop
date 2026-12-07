@@ -922,6 +922,13 @@ html.wp-open .wp-sheet-spacer {
   width: min(100%, 26rem, max(12rem, 85dvh - 3rem));
 }
 
+/* Classic's Bulk Add viewfinder (7 Dec): the square beside its buttons, as
+   Classic's single listing has it. Capped by the screen's height too, so on
+   a phone held sideways the whole square is in view with Take beside it. */
+.bulk-camera-classic {
+  max-width: min(26rem, max(8rem, 80dvh - 6rem));
+}
+
 /* ===========================================================================
    Studio iPad: the Listing screen on a landscape iPad on a stand beside the
    camera, as in the iPad design (1194 x 834, 30 Nov).

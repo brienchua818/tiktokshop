@@ -80,7 +80,8 @@ describe('Bulk Add cost', () => {
     await act(async () => {
       type(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!, 'Bowl')
       type(byPlaceholder(el, '18.90')!, '9.90')
-      type(byPlaceholder(el, '50')!, '3')
+      // Each photo's own quantity (Classic too since 7 Dec).
+      for (const q of el.querySelectorAll<HTMLInputElement>('input[aria-label^="Qty for"]')) type(q, '3')
       type(byPlaceholder(el, 'Cost each')!, '4.50')
     })
     const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ —/.test(b.textContent?.trim() || ''))!
@@ -91,6 +92,7 @@ describe('Bulk Add cost', () => {
     expect(onSaved).toHaveBeenLastCalledWith(2, false, { partial: false })
     const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
     expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['4.50', 'SGD'], ['4.50', 'SGD']])
+    expect((enqueue.mock.calls as unknown as [{ stock: number }][]).map((c) => c[0].stock)).toEqual([3, 3])
     // Open again for the next batch: the cost is still there.
     await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('4.50')
@@ -110,7 +112,6 @@ describe('Bulk Add cost', () => {
     await act(async () => {
       type(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!, 'Bowl')
       type(byPlaceholder(el, '18.90')!, '9.90')
-      type(byPlaceholder(el, '50')!, '3')
     })
     const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ —/.test(b.textContent?.trim() || ''))!
     await act(async () => save.click())

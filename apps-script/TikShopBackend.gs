@@ -4602,6 +4602,44 @@ function assertUniqueCombos_(skus) {
 }
 
 /**
+ * One SKU TikTok returned, restated for a partial_edit exactly as it is: its
+ * id, seller_sku, price, stock in its warehouse, and every sales attribute
+ * (the value by id when it has one, its photo). Shared by a removal and the
+ * one-off rename (OneOff.gs), so both send every SKU they keep the same way.
+ */
+function restatedSku_(sku, multi) {
+  var attribute = sku.attributeId ? { id: sku.attributeId }
+                                  : { name: sku.attributeName || VARIANT_ATTRIBUTE_NAME };
+  if (sku.valueId) attribute.value_id = sku.valueId; else attribute.value_name = sku.valueName;
+  if (sku.skuImgUri) attribute.sku_img = { uri: sku.skuImgUri };
+  return {
+    id: sku.id,
+    seller_sku: sku.sellerSku || undefined,
+    price: { amount: sku.priceAmount, currency: CURRENCY },
+    inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
+    sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
+  };
+}
+
+/**
+ * A variation of ours TikTok did not return (pendingToCarry_), restated by id
+ * and by name in the first SKU's attribute and warehouse.
+ */
+function restatedKept_(keep, first, multi) {
+  var attribute = first.attributeId ? { id: first.attributeId }
+                                    : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
+  attribute.value_name = keep.valueName;
+  if (keep.skuImgUri) attribute.sku_img = { uri: keep.skuImgUri };
+  return {
+    id: keep.id, seller_sku: keep.sellerSku || undefined,
+    price: { amount: keep.priceAmount, currency: CURRENCY },
+    inventory: [{ warehouse_id: first.warehouseId, quantity: keep.quantity }],
+    // Pushed by this app, so given the first SKU's other values then too.
+    sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
+  };
+}
+
+/**
  * The payload that removes exactly one variation.
  *
  * TikTok deletes any SKU absent from a partial_edit payload. That is the
@@ -4637,34 +4675,11 @@ function buildRemovePayload_(snapshot, alsoKeep, removeId) {
   var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'remove a variation from');
 
   var first = remaining[0] || snapshot.skus[0];
-  var warehouseId = first.warehouseId;
-  var skus = remaining.map(function (sku) {
-    var attribute = sku.attributeId ? { id: sku.attributeId }
-                                    : { name: sku.attributeName || VARIANT_ATTRIBUTE_NAME };
-    if (sku.valueId) attribute.value_id = sku.valueId; else attribute.value_name = sku.valueName;
-    if (sku.skuImgUri) attribute.sku_img = { uri: sku.skuImgUri };
-    return {
-      id: sku.id,
-      seller_sku: sku.sellerSku || undefined,
-      price: { amount: sku.priceAmount, currency: CURRENCY },
-      inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
-      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
-    };
-  });
+  var skus = remaining.map(function (sku) { return restatedSku_(sku, multi); });
 
   (alsoKeep || []).forEach(function (keep) {
     if (!keep.id || String(keep.id) === String(removeId)) return;
-    var attribute = first.attributeId ? { id: first.attributeId }
-                                      : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
-    attribute.value_name = keep.valueName;
-    if (keep.skuImgUri) attribute.sku_img = { uri: keep.skuImgUri };
-    skus.push({
-      id: keep.id, seller_sku: keep.sellerSku || undefined,
-      price: { amount: keep.priceAmount, currency: CURRENCY },
-      inventory: [{ warehouse_id: warehouseId, quantity: keep.quantity }],
-      // Pushed by this app, so given the first SKU's other values then too.
-      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
-    });
+    skus.push(restatedKept_(keep, first, multi));
   });
   if (multi) assertUniqueCombos_(skus);
 
@@ -7711,7 +7726,9 @@ function attachCostTotals_(listings, items, refunds, costsFor) {
       units += t.sold_units;
       var sku = String(r.seller_sku || '') || bySkuId[String(r.sku_id || '')] ||
         identifierFromVariation_(r.variation);
-      var c = costs[sku];
+      // A variation renamed since it sold (JP6 -> F6, 7 Dec) sold under its
+      // old seller_sku; its cost is on record under the new one, found by id.
+      var c = costs[sku] || costs[bySkuId[String(r.sku_id || '')] || ''];
       if (!c) return;
       costed += t.sold_units;
       var cur = c.currency === 'USD' ? 'USD' : 'SGD';
@@ -8105,6 +8122,41 @@ function describeResolution_(c) {
 }
 
 /**
+ * TikTok sku id -> the identifier our row holds for it NOW.
+ *
+ * An order line keeps the seller_sku it was sold under. When a variation's
+ * code is changed after it sold (JP6 -> F6 on the India marble listing,
+ * 7 Dec), the export would print the old code and find no cost or photo for
+ * it, because both are on record under the new one. Only pushed and removed
+ * rows, and an id two rows hold under different identifiers names neither.
+ */
+function currentIdentifiers_(rows) {
+  var out = {};
+  var clash = {};
+  (rows || []).forEach(function (r) {
+    var st = String(r.status);
+    if (st !== 'pushed' && st !== 'removed') return;
+    var id = String(r.tiktok_sku_id || '');
+    var ident = String(r.identifier || '');
+    if (!id || !ident) return;
+    if (out[id] && out[id] !== ident) clash[id] = true;
+    else out[id] = ident;
+  });
+  Object.keys(clash).forEach(function (id) { delete out[id]; });
+  return out;
+}
+
+/** A variation's export row under its current identifier; `sold_as` keeps the old one. */
+function withCurrentIdentifier_(v, current) {
+  var now = v.sku_id ? current[String(v.sku_id)] : '';
+  if (now && now !== String(v.seller_sku || '')) {
+    if (v.seller_sku) v.sold_as = String(v.seller_sku);
+    v.seller_sku = now;
+  }
+  return v;
+}
+
+/**
  * The line items behind one listing's total, inside the same window.
  *
  * Grouped by variation, because that is what a factory is being asked to
@@ -8470,8 +8522,9 @@ function listingOrders_(listingId, fromDate, fromTime, toDate, toTime) {
   var grouped = variationSales_(listingId, fromEpoch, toEpoch);
   var items = grouped.items;
   var byVariation = grouped.byVariation;
+  var current = currentIdentifiers_(listSkus_(listingId));
   var rows = Object.keys(byVariation).map(function (k) {
-    return roundTally_(byVariation[k]);
+    return withCurrentIdentifier_(roundTally_(byVariation[k]), current);
   }).sort(function (a, b) {
     // Identifier order, so the export reads in the order the stream ran.
     return String(a.seller_sku).localeCompare(String(b.seller_sku), 'en', { numeric: true });
@@ -12987,22 +13040,59 @@ function wordPadModel_() {
  *
  * Rules
  * -----
- * - ONE_OFF_JOB names the job. A run records its id in the one Script
- *   Property ONE_OFF_DONE BEFORE doing anything, so a job runs at most once,
- *   even if it dies half way (prices are absolute, so a fresh id re-runs it
- *   safely). Set ONE_OFF_JOB to null when nothing is pending.
- * - Everything it finds or does goes to the Log tab (actor 'one-off'), where
- *   it can be read without the editor.
- * - mode 'preview' only reads TikTok. mode 'apply' sends prices, and only if
- *   every SKU on both listings matched exactly one price-list item.
+ * - ONE_OFF_JOB names the job, and its `kind` says which: 'manuPrices' (done,
+ *   kept dormant below) or 'renamePrefix'. A run records its id in the one
+ *   Script Property ONE_OFF_DONE BEFORE doing anything, so a job runs at most
+ *   once, even if it dies half way. A fresh id runs it again. Set ONE_OFF_JOB
+ *   to null when nothing is pending.
+ * - Everything it finds or does goes to the Log tab (actor 'one-off', action
+ *   the job id), where it can be read without the editor.
+ * - mode 'preview' only reads TikTok and the Sheet. mode 'apply' writes, and
+ *   only when the preview's checks all pass on a fresh read.
  * - It never throws into the deploy trigger.
  */
 
-// Nothing pending. Last job: manu-prices-2026-12-07-apply-1 (7 Dec 2026),
-// 60 of 60 Manu furniture prices confirmed live; see the Log tab.
-var ONE_OFF_JOB = null;
+/**
+ * Rename the JP codes on the India marble listing to F (Brien, 7 Dec, during
+ * the stream): the variations were listed under the wrong prefix. JP3 and
+ * JP6-JP15 are live on TikTok; JP1 and JP2 were removed on 4 Dec and live
+ * only in the SKUs tab, renamed there so a restore brings them back as F.
+ * Preview first: read the Log, then ship the same job with a new id and
+ * mode 'apply'.
+ */
+var ONE_OFF_JOB = {
+  kind: 'renamePrefix',
+  id: 'rename-jp-f-2026-12-07-preview-1',
+  mode: 'preview',
+  shop: 'HZ',
+  listingId: '1738746918218598382',
+  // A guard against the wrong listing id: the product's title must contain it.
+  titleHas: 'Marble Tableware_INDIA Live Stream',
+  from: 'JP',
+  to: 'F',
+  // TikTok sku id -> the number the code carries. Live on TikTok, 'pushed' in the SKUs tab.
+  targets: {
+    '1738807751418284014': 3,
+    '1738980679530416110': 6,
+    '1738980737334937582': 7,
+    '1738980805323425774': 8,
+    '1738980783207188462': 9,
+    '1738980877105203182': 10,
+    '1738980839352338414': 11,
+    '1738980867558705134': 12,
+    '1738980981254686702': 13,
+    '1738980946939316206': 14,
+    '1738980891964573678': 15
+  },
+  // Removed from this listing (SKUs tab 'removed', not on TikTok): sheet only.
+  removed: [1, 2]
+};
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 
+// ── kind 'manuPrices' (dormant) ─────────────────────────────────────────
+// Last run: manu-prices-2026-12-07-apply-1 (7 Dec 2026), 60 of 60 Manu
+// furniture prices confirmed live; see the Log tab. To run it again: a job
+// { kind: 'manuPrices', id: <new id>, mode: 'preview' | 'apply', prices }.
 var MANU_SHOP = 'HZ';
 var MANU_LISTINGS = [
   { id: '1738480419958392814', name: '(J) Mr Bigg | Manu' },
@@ -13195,10 +13285,28 @@ function manuApply_(plan, jobId) {
   });
 }
 
+/** The dormant Manu price job, as it ran on 7 Dec (kind 'manuPrices'). */
+function manuJob_(job) {
+  if (job.mode !== 'apply') {
+    manuLogPlan_(manuPlan_(), job.id);
+    return { status: 'previewed' };
+  }
+  var plan = manuExplicitPlan_(job.prices || {});
+  manuLogPlan_(plan, job.id);
+  var blocking = manuBlocking_(plan);
+  if (blocking.length) {
+    logEvent_('one-off', job.id, MANU_SHOP, 'NOTHING SENT: ' + blocking.join(' / '), 'refused', 3000);
+    return { status: 'refused' };
+  }
+  manuApply_(plan, job.id);
+  return { status: 'applied' };
+}
+
 /** Called by autoDeployTick when the code is current. Never throws. */
-function runOneOffJob_() {
-  var job = ONE_OFF_JOB;
+function runOneOffJob_(jobOverride) {
+  var job = jobOverride || ONE_OFF_JOB;
   if (!job || !job.id) return { status: 'none' };
+  var shop = job.shop || MANU_SHOP;
   try {
     var props = PropertiesService.getScriptProperties();
     if (props.getProperty(ONE_OFF_PROP) === job.id) return { status: 'done' };
@@ -13206,25 +13314,397 @@ function runOneOffJob_() {
       // Re-read under the lock: two ticks must not both run it.
       if (props.getProperty(ONE_OFF_PROP) === job.id) return { status: 'done' };
       props.setProperty(ONE_OFF_PROP, job.id);
-      logEvent_('one-off', job.id, MANU_SHOP, 'started, mode ' + job.mode, 'start');
-      if (job.mode !== 'apply') {
-        manuLogPlan_(manuPlan_(), job.id);
-        return { status: 'previewed' };
-      }
-      var plan = manuExplicitPlan_(job.prices || {});
-      manuLogPlan_(plan, job.id);
-      var blocking = manuBlocking_(plan);
-      if (blocking.length) {
-        logEvent_('one-off', job.id, MANU_SHOP, 'NOTHING SENT: ' + blocking.join(' / '), 'refused', 3000);
-        return { status: 'refused' };
-      }
-      manuApply_(plan, job.id);
-      return { status: 'applied' };
+      logEvent_('one-off', job.id, shop, 'started, kind ' + (job.kind || '?') + ', mode ' + job.mode, 'start');
+      if (job.kind === 'manuPrices') return manuJob_(job);
+      if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
+      logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
+      return { status: 'refused' };
     });
   } catch (e) {
-    logEvent_('one-off', job.id, MANU_SHOP, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000);
+    try { logEvent_('one-off', job.id, shop, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000); } catch (ignored) { /* never throw */ }
     return { status: 'error' };
   }
+}
+
+// ── kind 'renamePrefix' ──────────────────────────────────────────────────
+//
+// Changes the code at the front of named variations on one live listing
+// (JP6 -> F6), keeping the numbers, and nothing else. TikTok has no "rename"
+// call: the only way is a partial_edit, and TikTok deletes any SKU missing
+// from one. So the edit restates the product exactly as a removal does
+// (restatedSku_, pricedFromLive_, pendingToCarry_, salesShape_, Product.gs):
+// every SKU by id, at its LIVE price and stock, with its photo and every
+// attribute, and on the targets only value_name and seller_sku differ. The
+// plan proves that by comparing the payload with the plain restatement
+// before anything is sent.
+
+/** Does `text` start with the code, followed by a space or nothing? */
+function startsWithCode_(text, code) {
+  var t = String(text || '');
+  return t === code || t.indexOf(code + ' ') === 0;
+}
+
+/** `text` with the whole-word code swapped, or unchanged if it has none. */
+function swapCode_(text, oldCode, newCode) {
+  return String(text || '').replace(new RegExp('(^|[^A-Za-z0-9])' + oldCode + '(?![0-9])', 'g'), '$1' + newCode);
+}
+
+/**
+ * The rename edit: every SKU restated exactly as Product.gs restates it for a
+ * removal, and on each SKU in `renames` (sku id -> { valueName, sellerSku })
+ * the primary attribute's value sent by its new NAME (its value_id is the old
+ * value, and an id wins over a name, so sending it would keep the old name)
+ * and the new seller_sku. Throws, before anything is sent, if a SKU cannot be
+ * restated safely.
+ */
+function buildRenamePayload_(snapshot, alsoKeep, renames) {
+  if (!snapshot.skus.length) throw new Error('The listing has no variations.');
+  snapshot.skus.forEach(function (sku) {
+    if (!sku.id || !sku.warehouseId) {
+      throw new Error('TikTok returned a variation without an id or warehouse (' +
+        (sku.sellerSku || sku.valueName || '?') + '); editing could drop it.');
+    }
+  });
+  var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'rename variations on');
+  var first = snapshot.skus[0];
+  var inRead = {};
+  var skus = snapshot.skus.map(function (sku) {
+    inRead[String(sku.id)] = true;
+    var out = restatedSku_(sku, multi);
+    var r = renames[String(sku.id)];
+    if (r) {
+      var a = out.sales_attributes[0];
+      delete a.value_id;
+      a.value_name = r.valueName;
+      if (r.sellerSku) out.seller_sku = r.sellerSku;
+    }
+    return out;
+  });
+  (alsoKeep || []).forEach(function (keep) {
+    if (!keep.id || inRead[String(keep.id)]) return;
+    skus.push(restatedKept_(keep, first, multi));
+  });
+  Object.keys(renames).forEach(function (id) {
+    if (!inRead[id]) throw new Error('Variation ' + id + ' to rename is not in the read.');
+  });
+  var sellers = {};
+  skus.forEach(function (s) {
+    if (!s.seller_sku) return;
+    var k = String(s.seller_sku).toLowerCase();
+    if (sellers[k]) throw new Error('Two variations would carry seller_sku ' + s.seller_sku + '.');
+    sellers[k] = true;
+  });
+  if (multi) assertUniqueCombos_(skus);
+  var kept = {};
+  skus.forEach(function (s) { if (s.id) kept[String(s.id)] = true; });
+  snapshot.skus.forEach(function (sku) {
+    if (!kept[String(sku.id)]) throw new Error('Variation ' + (sku.sellerSku || sku.id) + ' would be deleted.');
+  });
+  return { skus: skus };
+}
+
+/**
+ * Read the listing and the SKUs tab and work out the whole rename. Sends
+ * nothing. `problems` empty means an apply may send `payload`.
+ */
+function renamePlan_(job) {
+  var from = String(job.from || '').toUpperCase();
+  var to = String(job.to || '').toUpperCase();
+  var listingId = String(job.listingId || '');
+  var plan = { problems: [], notes: [], targets: [], rows: [], payload: null, alsoKeep: [],
+               title: '', status: '', skuCount: 0, maxN: 0, versions: null };
+  var problem = function (m) { plan.problems.push(m); };
+  if (!from || !to || from === to || !listingId || !job.shop) { problem('The job is missing from, to, shop or listingId.'); return plan; }
+
+  var numbers = {};
+  Object.keys(job.targets || {}).forEach(function (id) { numbers[Number(job.targets[id])] = 'target'; });
+  (job.removed || []).forEach(function (n) { numbers[Number(n)] = 'removed'; });
+  Object.keys(numbers).forEach(function (n) { if (Number(n) > plan.maxN) plan.maxN = Number(n); });
+
+  var versions;
+  try { versions = productVersions_(job.shop, listingId); } catch (e) {
+    problem('Could not read the listing: ' + (e && e.message ? e.message : e));
+    return plan;
+  }
+  plan.versions = versions;
+  var pending = versions.pending;
+  var live = versions.buyable;
+  plan.title = pending.title;
+  plan.status = String(pending.status || '');
+  plan.skuCount = pending.skus.length;
+  if (job.titleHas && String(pending.title).indexOf(job.titleHas) < 0) {
+    problem('The title is "' + pending.title + '", not one containing "' + job.titleHas + '": wrong listing?');
+  }
+  if (!live) problem('No live version on TikTok.');
+  var underReview = byTikTokId_(pending.skus);
+  var buyable = live ? byTikTokId_(live.skus) : {};
+
+  // ── the targets on TikTok ──
+  var renames = {};
+  var newNames = {};
+  var newSellers = {};
+  Object.keys(job.targets || {}).forEach(function (id) {
+    var n = Number(job.targets[id]);
+    var oldCode = from + n;
+    var newCode = to + n;
+    var t = { skuId: id, n: n, oldCode: oldCode, newCode: newCode, name: '', sellerSku: '',
+              liveName: '', newName: '', newSellerSku: '', price: '', qty: '' };
+    plan.targets.push(t);
+    var p = underReview[id];
+    if (!p) { problem(oldCode + ' (sku ' + id + ') is not on the listing.'); return; }
+    var lv = buyable[id];
+    t.name = p.valueName; t.sellerSku = p.sellerSku; t.liveName = lv ? lv.valueName : '';
+    t.price = lv ? lv.priceAmount : p.priceAmount; t.qty = lv ? lv.quantity : p.quantity;
+    if (live && !lv) problem(oldCode + ' (sku ' + id + ') is not in the live version.');
+    if (startsWithCode_(p.valueName, newCode) || p.sellerSku === newCode) {
+      problem(oldCode + ' (sku ' + id + ') is already renamed: "' + p.valueName + '" [' + p.sellerSku + '].');
+      return;
+    }
+    if (!startsWithCode_(p.valueName, oldCode)) {
+      problem('sku ' + id + ' is "' + p.valueName + '", which does not start with "' + oldCode + ' ".');
+      return;
+    }
+    if (lv && !startsWithCode_(lv.valueName, oldCode)) {
+      problem('sku ' + id + ' is live as "' + lv.valueName + '", which does not start with "' + oldCode + ' ".');
+    }
+    if (p.sellerSku && String(p.sellerSku) !== oldCode) {
+      problem('sku ' + id + ' "' + p.valueName + '" has seller_sku "' + p.sellerSku + '", not ' + oldCode + '.');
+      return;
+    }
+    if ((p.inventories || []).length > 1) problem(oldCode + ' is stocked in more than one warehouse.');
+    if (!p.skuImgUri) problem(oldCode + ' has no variation photo (an edit would give it the main image).');
+    t.newName = newCode + String(p.valueName).slice(oldCode.length);
+    t.newSellerSku = p.sellerSku ? newCode : '';
+    if (!p.sellerSku) plan.notes.push(oldCode + ' has no seller_sku on TikTok; it is left blank.');
+    renames[id] = { valueName: t.newName, sellerSku: t.newSellerSku };
+    newNames[nameKey_(t.newName)] = oldCode;
+    if (t.newSellerSku) newSellers[t.newSellerSku.toLowerCase()] = oldCode;
+  });
+
+  // ── every other SKU: kept as it is, and nothing it holds may clash ──
+  pending.skus.forEach(function (s) {
+    if ((job.targets || {})[String(s.id)] !== undefined) return;
+    var label = '"' + s.valueName + '" [' + (s.sellerSku || '') + '] sku ' + s.id;
+    if (seqOf_(s.sellerSku, from) || seqOf_(String(s.valueName).split(' ')[0], from)) {
+      problem(label + ' carries a ' + from + ' code and is not a target.');
+    }
+    if (newNames[nameKey_(s.valueName)]) problem(label + ' already has the name ' + newNames[nameKey_(s.valueName)] + ' would get.');
+    if (s.sellerSku && newSellers[String(s.sellerSku).toLowerCase()]) problem(label + ' already has the seller_sku ' + newSellers[String(s.sellerSku).toLowerCase()] + ' would get.');
+    if ((s.inventories || []).length > 1) problem(label + ' is stocked in more than one warehouse.');
+    if (!s.skuImgUri) problem(label + ' has no variation photo (an edit would give it the main image).');
+  });
+
+  // ── the SKUs tab ──
+  var rows;
+  try { rows = listSkus_(listingId); } catch (e) { problem('Could not read the SKUs tab: ' + e); rows = []; }
+  var planned = {};
+  var rowFor = function (n, status, skuId) {
+    var oldCode = from + n;
+    var hits = rows.filter(function (r) { return String(r.identifier) === oldCode && String(r.status) === status; });
+    if (hits.length !== 1) { problem('SKUs tab: ' + hits.length + ' ' + status + ' rows for ' + oldCode + ' on this listing, not 1.'); return; }
+    var r = hits[0];
+    if (skuId && String(r.tiktok_sku_id) !== skuId) {
+      problem('SKUs tab: ' + oldCode + ' holds sku ' + r.tiktok_sku_id + ', not ' + skuId + '.');
+      return;
+    }
+    planned[String(r.sku_id)] = true;
+    var newCode = to + n;
+    plan.rows.push({
+      sku_id: String(r.sku_id), status: status, tiktokSkuId: String(r.tiktok_sku_id || ''),
+      identifier: oldCode, newIdentifier: newCode,
+      variant: String(r.variant || ''),
+      newVariant: startsWithCode_(r.variant, oldCode) ? newCode + String(r.variant).slice(oldCode.length) : String(r.variant || ''),
+      title: String(r.title || ''), newTitle: swapCode_(r.title, oldCode, newCode)
+    });
+  };
+  plan.targets.forEach(function (t) { rowFor(t.n, 'pushed', t.skuId); });
+  (job.removed || []).forEach(function (n) { rowFor(Number(n), 'removed', ''); });
+  rows.forEach(function (r) {
+    var ident = String(r.identifier || '');
+    if (!planned[String(r.sku_id)] && seqOf_(ident, from)) {
+      var st = String(r.status);
+      if (st === 'pushed' || st === 'removed') problem('SKUs tab: ' + ident + ' (' + st + ', row ' + r.sku_id + ') is not in the job.');
+      else plan.notes.push('SKUs tab: ' + ident + ' (' + st + ') is not on TikTok and is left as it is.');
+    }
+    var n = seqOf_(ident, to);
+    if (n && numbers[n]) problem('SKUs tab: ' + ident + ' already exists on this listing (' + r.status + ').');
+  });
+
+  // ── the payload, and proof that only the renames differ ──
+  if (!plan.problems.length || job.mode !== 'apply') {
+    try {
+      var priced = pricedFromLive_(pending, live);
+      plan.alsoKeep = pendingToCarry_(listingId, pending, null);
+      plan.payload = buildRenamePayload_(priced, plan.alsoKeep, renames);
+      var plain = buildRenamePayload_(priced, plan.alsoKeep, {});
+      var changed = 0;
+      plan.payload.skus.forEach(function (s, i) {
+        var a = JSON.stringify(s);
+        var b = JSON.stringify(plain.skus[i]);
+        if (a === b) return;
+        changed++;
+        var r = renames[String(s.id)];
+        if (!r) { problem('The payload changes ' + s.id + ', which is not a target. This is a bug.'); return; }
+        // Put the plain restatement's name, value id and seller_sku back: the rest must match.
+        var x = JSON.parse(a);
+        x.sales_attributes[0] = plain.skus[i].sales_attributes[0];
+        x.seller_sku = plain.skus[i].seller_sku;
+        if (JSON.stringify(x) !== b) problem('The payload changes more than the name of ' + s.id + '. This is a bug.');
+      });
+      if (changed !== Object.keys(renames).length) problem('The payload changes ' + changed + ' SKUs, not ' + Object.keys(renames).length + '.');
+    } catch (e) {
+      problem('Could not build the edit: ' + (e && e.message ? e.message : e));
+      plan.payload = null;
+    }
+  }
+  return plan;
+}
+
+/** Log rows describing a rename plan: one per target, one per Sheet row, then the verdict. */
+function renameLogPlan_(plan, job) {
+  var log = function (detail, result, max) { logEvent_('one-off', job.id, job.shop, detail, result, max || 1000); };
+  plan.targets.forEach(function (t) {
+    log(t.oldCode + ' -> ' + t.newCode + ' | sku ' + t.skuId + ' | now "' + t.name + '" [' + t.sellerSku + ']' +
+      (t.liveName && t.liveName !== t.name ? ' (live "' + t.liveName + '")' : '') +
+      ' | new "' + t.newName + '" [' + t.newSellerSku + '] | ' + t.price + ', ' + t.qty + ' in stock', 'plan');
+  });
+  plan.rows.forEach(function (r) {
+    log('SKUs row ' + r.sku_id + ' (' + r.status + ') ' + r.identifier + ' -> ' + r.newIdentifier +
+      ' | variant "' + r.variant + '" -> "' + r.newVariant + '"' +
+      (r.newTitle !== r.title ? ' | title "' + r.title + '" -> "' + r.newTitle + '"' : ''), 'plan');
+  });
+  plan.notes.forEach(function (n) { log(n, 'note'); });
+  if (plan.payload) {
+    var text = JSON.stringify(plan.payload);
+    log('Planned partial_edit: ' + plan.payload.skus.length + ' SKUs (' + plan.skuCount + ' read, ' +
+      plan.alsoKeep.length + ' carried from review), ' + text.length + ' bytes, ' +
+      plan.targets.filter(function (t) { return t.newName; }).length + ' renamed. Payload: ' + text, 'payload', 45000);
+  }
+  log(job.listingId + ' "' + plan.title + '" | ' + plan.status + ' | ' + plan.skuCount + ' SKUs | ' +
+    (plan.problems.length ? 'PROBLEMS: ' + plan.problems.join(' / ') : 'every check passed'),
+    plan.problems.length ? 'problems' : 'ok', 5000);
+}
+
+/** mode 'preview': read, log, send nothing. */
+function renamePreview_(job) {
+  renameLogPlan_(renamePlan_(job), job);
+  return { status: 'previewed' };
+}
+
+/** Raise a Script Property counter to at least `n`. Returns [before, after]. */
+function raiseCounter_(key, n) {
+  var props = PropertiesService.getScriptProperties();
+  var before = Number(props.getProperty(key) || 0);
+  var after = Math.max(before, n);
+  if (after !== before) props.setProperty(key, String(after));
+  return [before, after];
+}
+
+/**
+ * mode 'apply': plan again on a fresh read under the lock, refuse on any
+ * problem, send ONE partial_edit, read it back, then update the SKUs tab and
+ * the identifier counters. Never throws.
+ */
+function renameApply_(job) {
+  return withScriptLock_(30000, function () {
+    var log = function (detail, result, max) { logEvent_('one-off', job.id, job.shop, detail, result, max || 3000); };
+    var plan = renamePlan_(job);
+    renameLogPlan_(plan, job);
+    if (plan.problems.length || !plan.payload) {
+      log('NOTHING SENT: ' + (plan.problems.join(' / ') || 'no payload'), 'refused');
+      return { status: 'refused' };
+    }
+
+    var r;
+    try {
+      r = ttFetch_(job.shop, 'post', '/product/202509/products/' + job.listingId + '/partial_edit', {}, plan.payload);
+    } catch (e) {
+      r = { code: -1, message: String(e && e.message ? e.message : e) };
+    }
+    var accepted = r && r.code === 0;
+    log('TikTok answered ' + (r && r.code) + ' ' + ttReason_(r) + ' | ' + rawSlice_(r), accepted ? 'ok' : 'error');
+    if (!accepted && !ttTransient_(r)) {
+      log('TikTok REFUSED the edit. Nothing changed in the SKUs tab or the counters.', 'refused');
+      return { status: 'refused-by-tiktok' };
+    }
+
+    // Read back the version under review (where an edit shows at once) and the live one.
+    Utilities.sleep(PRICE_RECHECK_MS);
+    var after = null;
+    try { after = productVersions_(job.shop, job.listingId); } catch (e) {
+      log('Could not read the listing back: ' + (e && e.message ? e.message : e), 'error');
+    }
+    var now = after ? after.pending.skus : [];
+    var nowLive = after && after.buyable ? byTikTokId_(after.buyable.skus) : {};
+    var nowById = byTikTokId_(now);
+    var newIds = {};
+    var confirmed = 0;
+    plan.targets.forEach(function (t) {
+      var s = nowById[t.skuId];
+      if (!s) {
+        // The SKU may have come back under a new id: find it by its new code.
+        for (var i = 0; i < now.length; i++) {
+          if ((t.newSellerSku && now[i].sellerSku === t.newSellerSku) || nameKey_(now[i].valueName) === nameKey_(t.newName)) s = now[i];
+        }
+        if (s) newIds[t.skuId] = String(s.id);
+      }
+      var ok = !!s && String(s.valueName) === t.newName && String(s.sellerSku || '') === t.newSellerSku;
+      if (ok) confirmed++;
+      var lv = s ? nowLive[String(s.id)] : null;
+      log(t.oldCode + ' -> ' + t.newCode + ' | under review now: ' + (s ? '"' + s.valueName + '" [' + s.sellerSku + ']' : 'MISSING') +
+        ' | live: ' + (lv ? '"' + lv.valueName + '"' : 'not yet') +
+        ' | sku ' + t.skuId + (newIds[t.skuId] ? ' NEW ID ' + newIds[t.skuId] : ''),
+        ok ? 'ok' : 'NOT CONFIRMED', 1000);
+    });
+    var lost = [];
+    var renamedOther = [];
+    var targetIds = job.targets || {};
+    (plan.versions.pending.skus || []).forEach(function (s) {
+      if (targetIds[String(s.id)] !== undefined) return;
+      var n2 = nowById[String(s.id)];
+      if (!n2) lost.push('"' + s.valueName + '" sku ' + s.id);
+      else if (String(n2.valueName) !== String(s.valueName) || String(n2.sellerSku) !== String(s.sellerSku)) renamedOther.push('"' + s.valueName + '" is now "' + n2.valueName + '"');
+    });
+    log(confirmed + ' of ' + plan.targets.length + ' renames confirmed; ' + now.length + ' SKUs on the listing now (' +
+      plan.skuCount + ' before)' + (lost.length ? '. MISSING NOW: ' + lost.join('; ') : '') +
+      (renamedOther.length ? '. OTHERS CHANGED: ' + renamedOther.join('; ') : ''),
+      (confirmed === plan.targets.length && !lost.length && !renamedOther.length) ? 'ok' : 'error');
+
+    if (!accepted && confirmed !== plan.targets.length) {
+      log('TikTok gave no clear answer and the read-back does not show every rename. The SKUs tab ' +
+        'and the counters were NOT changed; run a new preview to see where it stands.', 'error');
+      return { status: 'unclear' };
+    }
+
+    // ── the app's own records ──
+    var patches = plan.rows.map(function (row) {
+      var patch = { sku_id: row.sku_id, identifier: row.newIdentifier, variant: row.newVariant };
+      if (row.newTitle !== row.title) patch.title = row.newTitle;
+      if (row.tiktokSkuId && newIds[row.tiktokSkuId]) patch.tiktok_sku_id = newIds[row.tiktokSkuId];
+      return patch;
+    });
+    var written = 0;
+    try { written = markSkus_(patches); } catch (e) {
+      log('SKUs tab NOT updated: ' + (e && e.message ? e.message : e) + '. TikTok has the new names; ' +
+        'the rows still say ' + String(job.from) + ' and pair by sku id meanwhile.', 'error');
+    }
+    log('SKUs tab: ' + written + ' of ' + patches.length + ' rows renamed (' +
+      plan.rows.map(function (x) { return x.identifier + '->' + x.newIdentifier; }).join(', ') + ')',
+      written === patches.length ? 'ok' : 'error');
+
+    // The next F on this listing is F<max+1>, and a JP typed by habit is
+    // JP<max+1>: never a number an old order already carries.
+    var key = function (p) { return 'SEQ_' + String(job.listingId) + '_' + String(p).toUpperCase(); };
+    try {
+      var toSeq = raiseCounter_(key(job.to), plan.maxN);
+      var fromSeq = raiseCounter_(key(job.from), plan.maxN);
+      log('Counters: ' + key(job.to) + ' ' + toSeq[0] + ' -> ' + toSeq[1] + ', ' + key(job.from) + ' ' +
+        fromSeq[0] + ' -> ' + fromSeq[1] + '. Next ' + job.to + ' on this listing: ' + job.to + (Math.max(toSeq[1], plan.maxN) + 1) + '.', 'ok');
+    } catch (e) {
+      log('Counters not raised: ' + e, 'error');
+    }
+    return { status: 'applied', confirmed: confirmed, written: written };
+  });
 }
 
 
@@ -14008,4 +14488,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '286ce3a-dirty 2026-12-07';
+var BACKEND_BUILD = 'c83a12d-dirty 2026-12-07';

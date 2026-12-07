@@ -8447,6 +8447,224 @@ const PRICE_CASES = [
     eq(st.cost_supported, true)
     eq(st.variants.filter((v) => !v.external).every((v) => typeof v.push_key === 'string'), true, 'every row of ours says which push recorded it')
   })
+
+  // ── one-off: rename a code prefix on a live listing (JP -> F, 7 Dec) ──
+
+  {
+    const run = gs.__lookup('runOneOffJob_')
+    const plainPayload = gs.__lookup('buildRenamePayload_')
+    const JP3 = { id: '9103', seller: 'JP3', name: 'JP3 Scented candles 3set of 4pcs each box', price: '25.00', qty: 2 }
+    const JP6 = { id: '9106', seller: 'JP6', name: 'JP6 Marble Cup Coaster (Dia: 10cm)', price: '8.00', qty: 1 }
+    const JP7 = { id: '9107', seller: 'JP7', name: 'JP7 Epoxy Coaster', price: '9.00', qty: 3 }
+    const ROWS_RN = [
+      ours({ sku_id: 's1', identifier: 'A1', tiktok_sku_id: '9001', price: '12.90', stock: 10, variant: 'A1 item' }),
+      ours({ sku_id: 'r1', identifier: 'JP1', variant: 'JP1 2 set Knock down 90L with free gift', status: 'removed', tiktok_sku_id: '8801', title: 'JP1-Knock down', removed_at: '2026-12-04T01:00:00Z' }),
+      ours({ sku_id: 'r2', identifier: 'JP2', variant: 'JP2 Squishies and clicker for Rahma', status: 'removed', tiktok_sku_id: '8802', removed_at: '2026-12-04T01:00:00Z' }),
+      ours({ sku_id: 'r3', identifier: 'JP3', variant: 'JP3 Scented candles 3set of 4pcs each box', tiktok_sku_id: '9103', title: 'Marble Tableware' }),
+      ours({ sku_id: 'r6', identifier: 'JP6', variant: 'JP6 Marble Cup Coaster (Dia: 10cm)', tiktok_sku_id: '9106' }),
+      ours({ sku_id: 'r7', identifier: 'JP7', variant: 'JP7 Epoxy Coaster', tiktok_sku_id: '9107' }),
+      // Another listing's removed JP1: never touched.
+      ours({ sku_id: 'o1', listing_id: 'P2', identifier: 'JP1', variant: 'JP1 Other thing', status: 'removed', tiktok_sku_id: '7701' }),
+    ]
+    const JOB = (o = {}) => Object.assign({
+      kind: 'renamePrefix', id: 'rn-' + Math.random(), mode: 'apply', shop: 'HZ', listingId: 'P1', titleHas: 'Stream',
+      from: 'JP', to: 'F', targets: { 9103: 3, 9106: 6, 9107: 7 }, removed: [1, 2],
+    }, o)
+    // TikTok as assumed: a SKU sent by id with a new value_name and seller_sku keeps its id and takes both.
+    const renameEdit = (body) => {
+      each(body, (x, sent) => {
+        const a = sent.sales_attributes[0]
+        if (a.value_name) x.name = a.value_name
+        if (sent.seller_sku !== undefined) x.seller = sent.seller_sku
+      })
+      return { code: 0, data: {} }
+    }
+    // JP6 sold out and was repriced live; the copy under review lags.
+    const rnSetup = (o = {}) => setup(Object.assign({
+      v2: [A1, SC, JP3, JP6, JP7],
+      v1: [Object.assign({}, A1, { price: '9.90' }), SC, JP3, Object.assign({}, JP6, { price: '7.00', qty: 0 }), JP7],
+      rows: ROWS_RN, onEdit: renameEdit,
+    }, o))
+    const edits = () => tt.writes.filter((w) => w.path.endsWith('/partial_edit'))
+    const rowOf = (id) => skuRows.find((r) => r[HEAD.indexOf('sku_id')] === id)
+    const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
+    const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
+
+    check('rename: the job left in OneOff.gs is the JP -> F preview, 11 targets, 2 removed rows', () => {
+      const job = gs.__lookup('ONE_OFF_JOB')
+      eq([job.kind, job.id, job.mode, job.shop, job.listingId, job.from, job.to],
+        ['renamePrefix', 'rename-jp-f-2026-12-07-preview-1', 'preview', 'HZ', '1738746918218598382', 'JP', 'F'])
+      eq(Object.keys(job.targets).length, 11)
+      eq(Object.values(job.targets).sort((a, b) => a - b), [3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+      eq(job.targets['1738807751418284014'], 3)
+      eq(job.targets['1738980891964573678'], 15)
+      eq(job.removed, [1, 2])
+    })
+
+    check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {
+      rnSetup()
+      const out = run(JOB({ mode: 'preview' }))
+      eq(out.status, 'previewed')
+      eq(tt.writes.length, 0, JSON.stringify(tt.writes.map((w) => w.path)))
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l.indexOf('JP6 -> F6 | sku 9106 | now "JP6 Marble Cup Coaster (Dia: 10cm)" [JP6]') === 0 &&
+        l.indexOf('new "F6 Marble Cup Coaster (Dia: 10cm)" [F6]') > 0), true, lines.join('\n'))
+      eq(lines.some((l) => /^Planned partial_edit: 5 SKUs \(5 read, 0 carried from review\), \d+ bytes, 3 renamed/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /every check passed$/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /^SKUs row r1 \(removed\) JP1 -> F1/.test(l)), true)
+      eq(field('r6', 'identifier'), 'JP6', 'the Sheet is not touched')
+      eq(authState.props.SEQ_P1_F, undefined)
+    })
+
+    check('rename apply: one partial_edit keeping every SKU, live prices and stock, photos; only the 3 renamed', () => {
+      rnSetup()
+      const out = run(JOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      eq(edits().length, 1)
+      const body = edits()[0].body
+      eq(body.skus.map((x) => x.id), ['9001', '9003', '9103', '9106', '9107'], 'every SKU, by id, none added')
+      const by = (id) => body.skus.find((x) => x.id === id)
+      eq(by('9001'), { id: '9001', seller_sku: 'A1', price: { amount: '9.90', currency: 'SGD' },
+        inventory: [{ warehouse_id: 'W1', quantity: 10 }],
+        sales_attributes: [{ id: '100089', value_id: 'v9001', sku_img: { uri: 'img9001' } }] }, 'kept as is, at its live price')
+      eq(by('9003'), { id: '9003', price: { amount: '7.50', currency: 'SGD' }, inventory: [{ warehouse_id: 'W1', quantity: 4 }],
+        sales_attributes: [{ id: '100089', value_id: 'v9003', sku_img: { uri: 'img9003' } }] }, 'Seller Center SKU, no seller_sku')
+      eq(by('9106'), { id: '9106', seller_sku: 'F6', price: { amount: '7.00', currency: 'SGD' },
+        inventory: [{ warehouse_id: 'W1', quantity: 0 }],
+        sales_attributes: [{ id: '100089', sku_img: { uri: 'img9106' }, value_name: 'F6 Marble Cup Coaster (Dia: 10cm)' }] },
+        'renamed by name, no old value_id; live price and the sold-out 0')
+      eq(by('9103').sales_attributes[0].value_name, 'F3 Scented candles 3set of 4pcs each box')
+      eq([by('9103').seller_sku, by('9107').seller_sku], ['F3', 'F7'])
+      // Against the plain restatement of the same read: only the targets differ, and only by name and seller_sku.
+      const v = gs.productVersions_('HZ', 'P1')
+      const plain = plainPayload(gs.pricedFromLive_(v.pending, v.buyable), [], {})
+      eq(plain.skus.length, body.skus.length)
+    })
+
+    check('rename apply: only the targets differ from a plain restatement, and only by name and seller_sku', () => {
+      rnSetup()
+      const before = gs.productVersions_('HZ', 'P1')
+      const plain = plainPayload(gs.pricedFromLive_(before.pending, before.buyable), [], {})
+      tt.writes = []
+      run(JOB())
+      const body = edits()[0].body
+      const diff = body.skus.filter((x, i) => JSON.stringify(x) !== JSON.stringify(plain.skus[i])).map((x) => x.id)
+      eq(diff, ['9103', '9106', '9107'])
+      body.skus.forEach((x, i) => {
+        const y = JSON.parse(JSON.stringify(x))
+        y.seller_sku = plain.skus[i].seller_sku
+        y.sales_attributes[0] = plain.skus[i].sales_attributes[0]
+        eq(y, plain.skus[i])
+      })
+    })
+
+    check('rename apply: the SKUs tab rows and the counters, nothing else', () => {
+      rnSetup()
+      run(JOB())
+      eq(['r1', 'r2', 'r3', 'r6', 'r7'].map((id) => field(id, 'identifier')), ['F1', 'F2', 'F3', 'F6', 'F7'])
+      eq(field('r6', 'variant'), 'F6 Marble Cup Coaster (Dia: 10cm)')
+      eq(field('r1', 'variant'), 'F1 2 set Knock down 90L with free gift')
+      eq(field('r2', 'variant'), 'F2 Squishies and clicker for Rahma')
+      eq(field('r1', 'title'), 'F1-Knock down', 'a title carrying the code')
+      eq(field('r3', 'title'), 'Marble Tableware', 'a title without it is left alone')
+      eq([field('r1', 'status'), field('r2', 'status'), field('r6', 'status')], ['removed', 'removed', 'pushed'])
+      eq(field('r6', 'tiktok_sku_id'), '9106', 'the SKU id is kept')
+      eq([field('o1', 'identifier'), field('o1', 'variant')], ['JP1', 'JP1 Other thing'], 'another listing untouched')
+      eq(field('s1', 'identifier'), 'A1')
+      eq([authState.props.SEQ_P1_F, authState.props.SEQ_P1_JP], ['7', '7'])
+      eq(gs.reserveIdentifier_('P1', 'F').identifier, 'F8', 'the next F follows the renamed ones')
+      eq(gs.reserveIdentifier_('P1', 'JP').identifier, 'JP8', 'a JP typed by habit never reuses an old number')
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => /^3 of 3 renames confirmed; 5 SKUs on the listing now \(5 before\)$/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /^JP6 -> F6 \| under review now: "F6 Marble Cup Coaster \(Dia: 10cm\)" \[F6\]/.test(l)), true)
+      eq(lines.some((l) => /^SKUs tab: 5 of 5 rows renamed/.test(l)), true)
+    })
+
+    check('rename apply runs once: the same id again does nothing', () => {
+      rnSetup()
+      const job = JOB()
+      run(job)
+      tt.writes = []
+      eq(run(job).status, 'done')
+      eq(tt.writes.length, 0)
+    })
+
+    const refusedCleanly = (o, jobO, re) => {
+      rnSetup(o)
+      const out = run(JOB(jobO))
+      eq(out.status, 'refused', JSON.stringify(out))
+      eq(edits().length, 0, 'nothing sent')
+      eq(field('r6', 'identifier'), 'JP6', 'the Sheet is not touched')
+      eq(authState.props.SEQ_P1_F, undefined)
+      const last = oneOffLog().map((r) => r[4]).filter((l) => /^NOTHING SENT/.test(l))
+      eq(last.length, 1)
+      eq(re.test(last[0]), true, last[0])
+    }
+
+    check('rename apply refuses when a target is missing from the listing', () => {
+      refusedCleanly({ v2: [A1, SC, JP3, JP6], v1: [A1, SC, JP3, JP6] }, {}, /JP7 \(sku 9107\) is not on the listing/)
+    })
+
+    check('rename apply refuses when a target is already renamed', () => {
+      const done6 = Object.assign({}, JP6, { seller: 'F6', name: 'F6 Marble Cup Coaster (Dia: 10cm)' })
+      refusedCleanly({ v2: [A1, SC, JP3, done6, JP7], v1: [A1, SC, JP3, done6, JP7] }, {}, /JP6 \(sku 9106\) is already renamed/)
+    })
+
+    check('rename apply refuses when a target is live but its name no longer starts with its code', () => {
+      const odd = Object.assign({}, JP7, { name: 'JP17 Epoxy Coaster' })
+      refusedCleanly({ v2: [A1, SC, JP3, JP6, odd], v1: [A1, SC, JP3, JP6, odd] }, {}, /does not start with "JP7 "/)
+    })
+
+    check('rename apply refuses when another SKU carries a JP code, or already has a new code', () => {
+      const JP9 = { id: '9109', seller: 'JP9', name: 'JP9 Plate', price: '5.00', qty: 1 }
+      refusedCleanly({ v2: [A1, SC, JP3, JP6, JP7, JP9], v1: [A1, SC, JP3, JP6, JP7, JP9] }, {}, /carries a JP code and is not a target/)
+      const F6 = { id: '9206', seller: 'F6', name: 'F6 Bowl', price: '5.00', qty: 1 }
+      refusedCleanly({ v2: [A1, SC, JP3, JP6, JP7, F6], v1: [A1, SC, JP3, JP6, JP7, F6] }, {}, /already has the seller_sku JP6 would get/)
+    })
+
+    check('rename apply refuses when the SKUs tab already has a new code, or the wrong listing is named', () => {
+      refusedCleanly({ rows: ROWS_RN.concat([ours({ sku_id: 'x', identifier: 'F2', status: 'failed' })]) }, {}, /F2 already exists on this listing/)
+      refusedCleanly({}, { titleHas: 'Manu' }, /wrong listing\?/)
+    })
+
+    check('rename apply: TikTok refusing the edit changes nothing of ours', () => {
+      rnSetup({ onEdit: () => ({ code: 12052251, message: 'A value for sale attribute is already in use' }) })
+      const out = run(JOB())
+      eq(out.status, 'refused-by-tiktok')
+      eq(edits().length, 1)
+      eq(field('r6', 'identifier'), 'JP6')
+      eq(authState.props.SEQ_P1_F, undefined)
+    })
+
+    check('rename apply: TikTok giving SKU 9106 a new id is logged and the row follows it', () => {
+      rnSetup({ onEdit: (body) => {
+        renameEdit(body)
+        ;[tt.v1, tt.v2].forEach((v) => v.skus.forEach((x) => { if (x.id === '9106') x.id = '9996' }))
+        return { code: 0, data: {} }
+      } })
+      run(JOB())
+      eq(field('r6', 'tiktok_sku_id'), '9996')
+      eq(oneOffLog().some((r) => /sku 9106 NEW ID 9996/.test(r[4])), true)
+    })
+
+    check('rename: an order sold as JP6 is exported and costed as F6, by its TikTok id', () => {
+      const cur = gs.__lookup('currentIdentifiers_')([
+        { status: 'pushed', tiktok_sku_id: '9106', identifier: 'F6' },
+        { status: 'removed', tiktok_sku_id: '8801', identifier: 'F1' },
+        { status: 'pushed', tiktok_sku_id: '5', identifier: 'A5' }, { status: 'removed', tiktok_sku_id: '5', identifier: 'B5' },
+        { status: 'failed', tiktok_sku_id: '6', identifier: 'C6' },
+      ])
+      eq(cur, { 9106: 'F6', 8801: 'F1' }, 'an id two identifiers hold names neither; a failed row names none')
+      const relabel = gs.__lookup('withCurrentIdentifier_')
+      eq(relabel({ sku_id: '9106', seller_sku: 'JP6' }, cur), { sku_id: '9106', seller_sku: 'F6', sold_as: 'JP6' })
+      eq(relabel({ sku_id: '5', seller_sku: 'A5' }, cur), { sku_id: '5', seller_sku: 'A5' })
+      const listings = [{ listing_id: 'P1' }]
+      gs.attachCostTotals_(listings, [
+        { order_id: 'o1', listing_id: 'P1', seller_sku: 'JP6', sku_id: '9106', sale_price: '8', status: 'DELIVERED', quantity: 2 },
+      ], {}, () => ({ costs: { F6: { cost: 3, currency: 'SGD' } }, rows: [{ tiktok_sku_id: '9106', identifier: 'F6' }] }))
+      eq(listings[0].cost_total, { amount: 6, currency: 'SGD', costed_units: 2, units: 2 })
+    })
+  }
 }
 
 

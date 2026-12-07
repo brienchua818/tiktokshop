@@ -1595,6 +1595,44 @@ function assertUniqueCombos_(skus) {
 }
 
 /**
+ * One SKU TikTok returned, restated for a partial_edit exactly as it is: its
+ * id, seller_sku, price, stock in its warehouse, and every sales attribute
+ * (the value by id when it has one, its photo). Shared by a removal and the
+ * one-off rename (OneOff.gs), so both send every SKU they keep the same way.
+ */
+function restatedSku_(sku, multi) {
+  var attribute = sku.attributeId ? { id: sku.attributeId }
+                                  : { name: sku.attributeName || VARIANT_ATTRIBUTE_NAME };
+  if (sku.valueId) attribute.value_id = sku.valueId; else attribute.value_name = sku.valueName;
+  if (sku.skuImgUri) attribute.sku_img = { uri: sku.skuImgUri };
+  return {
+    id: sku.id,
+    seller_sku: sku.sellerSku || undefined,
+    price: { amount: sku.priceAmount, currency: CURRENCY },
+    inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
+    sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
+  };
+}
+
+/**
+ * A variation of ours TikTok did not return (pendingToCarry_), restated by id
+ * and by name in the first SKU's attribute and warehouse.
+ */
+function restatedKept_(keep, first, multi) {
+  var attribute = first.attributeId ? { id: first.attributeId }
+                                    : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
+  attribute.value_name = keep.valueName;
+  if (keep.skuImgUri) attribute.sku_img = { uri: keep.skuImgUri };
+  return {
+    id: keep.id, seller_sku: keep.sellerSku || undefined,
+    price: { amount: keep.priceAmount, currency: CURRENCY },
+    inventory: [{ warehouse_id: first.warehouseId, quantity: keep.quantity }],
+    // Pushed by this app, so given the first SKU's other values then too.
+    sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
+  };
+}
+
+/**
  * The payload that removes exactly one variation.
  *
  * TikTok deletes any SKU absent from a partial_edit payload. That is the
@@ -1630,34 +1668,11 @@ function buildRemovePayload_(snapshot, alsoKeep, removeId) {
   var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'remove a variation from');
 
   var first = remaining[0] || snapshot.skus[0];
-  var warehouseId = first.warehouseId;
-  var skus = remaining.map(function (sku) {
-    var attribute = sku.attributeId ? { id: sku.attributeId }
-                                    : { name: sku.attributeName || VARIANT_ATTRIBUTE_NAME };
-    if (sku.valueId) attribute.value_id = sku.valueId; else attribute.value_name = sku.valueName;
-    if (sku.skuImgUri) attribute.sku_img = { uri: sku.skuImgUri };
-    return {
-      id: sku.id,
-      seller_sku: sku.sellerSku || undefined,
-      price: { amount: sku.priceAmount, currency: CURRENCY },
-      inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
-      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
-    };
-  });
+  var skus = remaining.map(function (sku) { return restatedSku_(sku, multi); });
 
   (alsoKeep || []).forEach(function (keep) {
     if (!keep.id || String(keep.id) === String(removeId)) return;
-    var attribute = first.attributeId ? { id: first.attributeId }
-                                      : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
-    attribute.value_name = keep.valueName;
-    if (keep.skuImgUri) attribute.sku_img = { uri: keep.skuImgUri };
-    skus.push({
-      id: keep.id, seller_sku: keep.sellerSku || undefined,
-      price: { amount: keep.priceAmount, currency: CURRENCY },
-      inventory: [{ warehouse_id: warehouseId, quantity: keep.quantity }],
-      // Pushed by this app, so given the first SKU's other values then too.
-      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
-    });
+    skus.push(restatedKept_(keep, first, multi));
   });
   if (multi) assertUniqueCombos_(skus);
 

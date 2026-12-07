@@ -499,7 +499,9 @@ function attachCostTotals_(listings, items, refunds, costsFor) {
       units += t.sold_units;
       var sku = String(r.seller_sku || '') || bySkuId[String(r.sku_id || '')] ||
         identifierFromVariation_(r.variation);
-      var c = costs[sku];
+      // A variation renamed since it sold (JP6 -> F6, 7 Dec) sold under its
+      // old seller_sku; its cost is on record under the new one, found by id.
+      var c = costs[sku] || costs[bySkuId[String(r.sku_id || '')] || ''];
       if (!c) return;
       costed += t.sold_units;
       var cur = c.currency === 'USD' ? 'USD' : 'SGD';
@@ -893,6 +895,41 @@ function describeResolution_(c) {
 }
 
 /**
+ * TikTok sku id -> the identifier our row holds for it NOW.
+ *
+ * An order line keeps the seller_sku it was sold under. When a variation's
+ * code is changed after it sold (JP6 -> F6 on the India marble listing,
+ * 7 Dec), the export would print the old code and find no cost or photo for
+ * it, because both are on record under the new one. Only pushed and removed
+ * rows, and an id two rows hold under different identifiers names neither.
+ */
+function currentIdentifiers_(rows) {
+  var out = {};
+  var clash = {};
+  (rows || []).forEach(function (r) {
+    var st = String(r.status);
+    if (st !== 'pushed' && st !== 'removed') return;
+    var id = String(r.tiktok_sku_id || '');
+    var ident = String(r.identifier || '');
+    if (!id || !ident) return;
+    if (out[id] && out[id] !== ident) clash[id] = true;
+    else out[id] = ident;
+  });
+  Object.keys(clash).forEach(function (id) { delete out[id]; });
+  return out;
+}
+
+/** A variation's export row under its current identifier; `sold_as` keeps the old one. */
+function withCurrentIdentifier_(v, current) {
+  var now = v.sku_id ? current[String(v.sku_id)] : '';
+  if (now && now !== String(v.seller_sku || '')) {
+    if (v.seller_sku) v.sold_as = String(v.seller_sku);
+    v.seller_sku = now;
+  }
+  return v;
+}
+
+/**
  * The line items behind one listing's total, inside the same window.
  *
  * Grouped by variation, because that is what a factory is being asked to
@@ -1258,8 +1295,9 @@ function listingOrders_(listingId, fromDate, fromTime, toDate, toTime) {
   var grouped = variationSales_(listingId, fromEpoch, toEpoch);
   var items = grouped.items;
   var byVariation = grouped.byVariation;
+  var current = currentIdentifiers_(listSkus_(listingId));
   var rows = Object.keys(byVariation).map(function (k) {
-    return roundTally_(byVariation[k]);
+    return withCurrentIdentifier_(roundTally_(byVariation[k]), current);
   }).sort(function (a, b) {
     // Identifier order, so the export reads in the order the stream ran.
     return String(a.seller_sku).localeCompare(String(b.seller_sku), 'en', { numeric: true });

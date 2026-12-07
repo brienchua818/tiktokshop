@@ -379,15 +379,44 @@ describe('Bulk Add', () => {
   })
 
   it('flags a design that makes its name too long, and holds List', async () => {
-    const { el } = await render()
+    const { el } = await render({ nameMax: 80 })
+    await pick(el, ['a.jpg', 'b.jpg'])
+    await fill(el)
+    const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI5"]')!
+    await act(async () => type(design, 'hand-beaten with peacock and lotus inlay, gold rim and a matching stand'))
+    expect(design.getAttribute('aria-invalid')).toBe('true')
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!.getAttribute('aria-invalid')).toBeNull()
+    expect(el.textContent).toMatch(/BRI5: Variant name must be at most 80 characters/)
+    expect(listButton(el).disabled).toBe(true)
+  })
+
+  it('holds a design to the shop\'s learned 50 when TikTok refused longer names', async () => {
+    const { el } = await render({ nameMax: 50 })
     await pick(el, ['a.jpg', 'b.jpg'])
     await fill(el)
     const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI5"]')!
     await act(async () => type(design, 'hand-beaten with peacock and lotus inlay'))
     expect(design.getAttribute('aria-invalid')).toBe('true')
-    expect(el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!.getAttribute('aria-invalid')).toBeNull()
     expect(el.textContent).toMatch(/BRI5: Variant name must be at most 50 characters/)
-    expect(listButton(el).disabled).toBe(true)
+    expect(el.textContent).toMatch(/\/50 max/)
+  })
+
+  it('with no stated name length, counts to the proven 50, never a guessed 80', async () => {
+    const { el } = await render()
+    await pick(el, ['a.jpg'])
+    await fill(el, 'Hand beaten brass tray with peacock and lotus inlay')
+    expect(el.querySelector('[data-testid="buyer-sees-note"]')?.textContent).toMatch(/^Buyers will see: “BRI5 Hand beaten/)
+    expect(el.textContent).toMatch(/\/50 max/)
+  })
+
+  it('says what buyers will see when the shared name will be shortened, and only then', async () => {
+    const { el } = await render({ nameMax: 80 })
+    await pick(el, ['a.jpg'])
+    await fill(el, 'Brass Tray')
+    expect(el.querySelector('[data-testid="buyer-sees-note"]')).toBeNull()
+    await fill(el, 'Hand beaten brass tray with peacock and lotus inlay, gold rim and a matching stand')
+    expect(el.querySelector('[data-testid="buyer-sees-note"]')?.textContent).toMatch(/^Buyers will see: “BRI5 Hand beaten/)
+    expect(el.textContent).toMatch(/\/80 max/)
   })
 
   it('warns, without blocking, when the batch is more than the listing has room for', async () => {

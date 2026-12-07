@@ -215,14 +215,27 @@ export interface PushResult {
   deduplicated?: boolean
   /** Where the photo was filed in Drive, under the creator's name. */
   photo_url?: string
+  /**
+   * True when `variant_name` (what buyers see) is shorter than what was typed:
+   * past the shop's limit, or TikTok refused the longer name and the backend
+   * retried at 50 (6 Dec). Absent from an older backend.
+   */
+  name_truncated?: boolean
+  /** The name length the backend sent at for this push. */
+  name_max?: number
 }
 
 /** One product on TikTok, as the stream picker shows it. */
 export interface TikTokProduct {
   listing_id: string
   product_name: string
-  /** Variations already on it — how full it is against Singapore's cap of 100. */
+  /** Variations already on it — how full it is against the shop's cap. */
   sku_count: number
+  /**
+   * This shop's cap: 150 tried, or what TikTok taught the backend (6 Dec).
+   * Absent from an older backend: MAX_SKUS_PROVEN then, as it was.
+   */
+  max_skus?: number
   status: string
   image: string
 }
@@ -349,7 +362,13 @@ export interface ListingState {
    * backend, which would drop a cost without a word, so no cost box then.
    */
   cost_supported?: boolean
+  /** This shop's variation cap (150 tried, or learned from TikTok's refusal). */
   max_skus: number
+  /**
+   * This shop's value-name length (80 tried, 50 once TikTok refused longer).
+   * Absent from an older backend, which clips at 50.
+   */
+  value_name_max?: number
   variants: LiveVariant[]
   checked_at: string
   /**

@@ -122,6 +122,21 @@ export function money(n: number): string {
 }
 
 /**
+ * "$29,412": the whole dollars of the amount, cents dropped (never rounded
+ * up), for a tile too narrow for cents at a readable size (Orders, 6 Dec).
+ * Truncated so the tile can never claim more than the exact figure beside it:
+ * rounding showed $29,412.55 as "$29,413" and $9,999,999.99 as "$10,000,000".
+ * Never the only place the figure is shown: the exact one is the title and
+ * the accessible name.
+ */
+export function wholeMoney(n: number): string {
+  // Through whole cents first, so 0.1 + 0.2 style noise (29412.999999…) is not
+  // truncated a dollar short of what money() shows.
+  const v = Math.trunc(Math.round((Number.isFinite(n) ? n : 0) * 100) / 100)
+  return `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-SG', { maximumFractionDigits: 0 })}`
+}
+
+/**
  * "$1.4k": short enough for a 320 px header or a tile a third of a phone
  * wide. Never the only place the figure is shown: the exact one goes in a
  * title and the accessible name beside it.

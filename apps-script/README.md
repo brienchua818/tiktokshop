@@ -162,7 +162,7 @@ from an error:
 
 | HTTP | `code` | What it means | What to do |
 | --- | --- | --- | --- |
-| 409 | `LISTING_FULL` | The listing holds 100 variations, TikTok's Singapore limit | Offer to start a continuation listing; do not retry as-is |
+| 409 | `LISTING_FULL` | The listing is at its cap: `max_skus` on the answer (150 tried, or the figure TikTok taught the backend for this shop, `LEARNED_LIMITS`) | Offer to start a continuation listing; do not retry as-is |
 | 409 | `LISTING_BUSY` | Another write holds the script lock | Retry in a second or two; nothing was lost |
 | 422 | — | TikTok refused the SKU, with its own wording | Show the message; **do not** retry — each attempt costs daily allowance |
 

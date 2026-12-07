@@ -9,7 +9,12 @@ import {
   validateWeight,
   validateVariantName,
   variantValueName,
+  buyerSeesNote,
   continuationTitle,
+  MAX_SKUS_PER_PRODUCT,
+  MAX_SKUS_PROVEN,
+  VALUE_NAME_MAX,
+  VALUE_NAME_PROVEN,
   cleanPrefix,
   validatePrefix,
   TITLE_MIN,
@@ -210,7 +215,14 @@ describe('validateVariantName', () => {
     // Asserted, not counted by eye — an earlier version of this test was
     // wrong about its own fixture.
     expect(name).toHaveLength(51)
-    expect(validateVariantName(name)[0]!.message).toMatch(/at most 50 characters — this is 51/)
+    // At the proven 50 (a shop TikTok refused longer names on)…
+    expect(validateVariantName(name, 50)[0]!.message).toMatch(/at most 50 characters — this is 51/)
+    // …and at the 80 tried by default since 6 Dec.
+    expect(validateVariantName(name)).toEqual([])
+    const n81 = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim And Saucer Set AB'
+    expect(n81).toHaveLength(81)
+    expect(validateVariantName(n81.slice(0, 80))).toEqual([])
+    expect(validateVariantName(n81)[0]!.message).toMatch(/at most 80 characters — this is 81/)
   })
 
   it('requires something', () => {
@@ -256,6 +268,39 @@ describe('variantValueName', () => {
     // does not once "A123 " is in front of it. Truncation keeps it legal.
     const long = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate'
     expect(validateVariantName(variantValueName('A123', long))).toEqual([])
+    expect(validateVariantName(variantValueName('A123', long, 50), 50)).toEqual([])
+    expect(validateVariantName(variantValueName('A123', long.repeat(2)))).toEqual([])
+  })
+
+  it('tries 80 and keeps 50 as the proven fallback; 150 variations tried, 100 proven', () => {
+    expect([VALUE_NAME_MAX, VALUE_NAME_PROVEN, MAX_SKUS_PER_PRODUCT, MAX_SKUS_PROVEN]).toEqual([80, 50, 150, 100])
+  })
+
+  it('clips at the shop\'s limit when one is given', () => {
+    const long = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim'
+    expect(variantValueName('A7', long)).toBe(`A7 ${long}`)
+    expect(variantValueName('A7', long, 50)).toBe('A7 Hand Thrown Reactive Glaze Stoneware Dinner')
+    expect(variantValueName('A7', 'x'.repeat(200)).length).toBe(80)
+  })
+})
+
+describe('buyerSeesNote — a name is never shortened silently', () => {
+  it('is null when the whole name fits', () => {
+    expect(buyerSeesNote('A7', 'Blue Reactive Glaze Mug')).toBeNull()
+    expect(buyerSeesNote('A7', '')).toBeNull()
+    expect(buyerSeesNote('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim')).toBeNull()
+  })
+
+  it('says what buyers will see when the name is clipped', () => {
+    const long = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim'
+    expect(buyerSeesNote('A7', long, 50)).toBe('Buyers will see: “A7 Hand Thrown Reactive Glaze Stoneware Dinner”')
+    expect(buyerSeesNote('A7', `${long} And Matching Saucer In Gift Box`)).toBe(
+      'Buyers will see: “A7 Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim And Matching”',
+    )
+  })
+
+  it('does not call tidied spaces a shortening', () => {
+    expect(buyerSeesNote('A7', '  Blue   Mug ')).toBeNull()
   })
 })
 

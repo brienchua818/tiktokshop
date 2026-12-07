@@ -37,7 +37,7 @@ import {
   soldOut,
   splitRows,
 } from './reconcile'
-import { MAX_SKUS_PER_PRODUCT, validateCost, validatePrice, type CostCurrency } from '../lib/tiktok-rules'
+import { MAX_SKUS_PROVEN, validateCost, validatePrice, type CostCurrency } from '../lib/tiktok-rules'
 import CostField, { rememberedCostCurrency } from './CostField'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
@@ -569,6 +569,18 @@ export default function DraftQueue({
   // Parked because the listing filled up, rather than because the SKU is bad.
   const full = allStuck.filter((d) => d.error?.includes(LISTING_FULL_MARKER))
   const stuck = allStuck.filter((d) => !d.error?.includes(LISTING_FULL_MARKER))
+  // The cap the backend said it filled at ("full at N variations": 150 tried,
+  // or the figure TikTok taught it), so the banner never claims a number the
+  // listing did not stop at.
+  const fullAt = (() => {
+    for (const d of full) {
+      const m = /full at (\d+) variations/.exec(d.error ?? '')
+      if (m) return Number(m[1])
+    }
+    // Older wording carries no "full at N": the documented figure, never the
+    // 150 this app only tries.
+    return MAX_SKUS_PROVEN
+  })()
 
   /**
    * Move every SKU waiting on the full listing into one new continuation
@@ -663,6 +675,13 @@ export default function DraftQueue({
         {/* TikTok's own rejection text, verbatim. A generic "failed" is what
             makes an app impossible to recover from mid-broadcast. */}
         {error && <p className="text-[11px] text-bad">{error}</p>}
+        {/* The backend shortened the name after it was typed (TikTok refused
+            the longer one and it went at 50): said here, never silently. */}
+        {draft.name_shortened_to && (
+          <p className="text-[11px] text-warn break-words" data-testid="name-shortened">
+            Buyers see: “{draft.name_shortened_to}” (shortened to {draft.name_shortened_to.length} characters)
+          </p>
+        )}
         {/* Only on a SKU that has stopped trying by itself. Offering it on one
             still counting down invites a second copy of something in flight. */}
         {stuckHere && (
@@ -871,15 +890,16 @@ export default function DraftQueue({
         </p>
       )}
 
-      {/* A full listing is not a fault — Singapore allows 100 variations per
-          product, so a long factory run simply outgrows one. It gets its own
+      {/* A full listing is not a fault — a product caps out (150 tried, 100
+          documented, or what TikTok refused above), so a long factory run
+          simply outgrows one. It gets its own
           banner and its own action, well away from the failure banner, so
           nobody reads "could not be listed" and assumes something broke. */}
       {full.length > 0 && (
         <div className="text-xs bg-warn-tint border border-warn-line rounded-lg px-3 py-2.5 space-y-2">
           <p className="text-warn">
-            This listing is full at {MAX_SKUS_PER_PRODUCT} variations — TikTok's limit for
-            Singapore. {full.length} SKU{full.length === 1 ? '' : 's'} waiting.
+            This listing is full at {fullAt} variations. {full.length} SKU{full.length === 1 ? '' : 's'}{' '}
+            waiting.
           </p>
           <button
             onClick={() => void continueInNewListing()}

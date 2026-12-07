@@ -7,9 +7,10 @@ import {
   validatePrice,
   validateStock,
   variantValueName,
+  buyerSeesNote,
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
-  VALUE_NAME_MAX,
+  VALUE_NAME_PROVEN,
   STOCK_MIN,
   STOCK_MAX,
   type CostCurrency,
@@ -141,9 +142,12 @@ export default function BulkAdd({
   heldSeq,
   onStateChange,
   earlier,
+  nameMax = VALUE_NAME_PROVEN,
 }: {
   shop: Shop
   listing: Listing
+  /** This shop's value-name length (listingState.value_name_max). */
+  nameMax?: number
   /** The next free identifier, e.g. "A5". Subsequent SKUs continue from it. */
   startIdentifier: string
   /** The backend says it stores costs. Without it, no cost box. */
@@ -275,8 +279,8 @@ export default function BulkAdd({
   // Preview against the first identifier: if the shared name is too long it
   // will be too long for every photo, so it is worth seeing before adding
   // twelve. Clipped as before — every tile loses the same words.
-  const sampleValueName = variantValueName(idAt(0), name)
-  const variantProblems = name ? validateVariantName(sampleValueName) : []
+  const sampleValueName = variantValueName(idAt(0), name, nameMax)
+  const variantProblems = name ? validateVariantName(sampleValueName, nameMax) : []
 
   // Each photo's own name. A design is checked unclipped: it is the only
   // thing telling two pieces apart, and clipping it off would list two
@@ -288,10 +292,10 @@ export default function BulkAdd({
     // 5 Dec). TikTok's name was right either way; the record was not.
     const words = `${name} ${photo.design}`.replace(/\s+/g, ' ').trim()
     const full = words ? `${identifier} ${words}` : identifier
-    const valueName = variantValueName(identifier, words)
+    const valueName = variantValueName(identifier, words, nameMax)
     const tileProblems: Violation[] =
       name.trim() && photo.design.trim()
-        ? validateVariantName(full).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
+        ? validateVariantName(full, nameMax).map((p) => ({ ...p, message: `${identifier}: ${p.message}` }))
         : []
     // Studio: this photo's own quantity, checked as the shared stock was.
     // Worded for the box it is about: it says Qty, and Studio has no Stock.
@@ -313,6 +317,12 @@ export default function BulkAdd({
       : longest.valueName
     : sampleValueName
   const shownProblems = longest && longest.problems.length > 0 ? longest.problems : variantProblems
+  // Never a silent clip: the shared name that will be shortened says to what.
+  const shownNote = longest
+    ? longest.problems.length === 0 && longest.valueName !== longest.full
+      ? `Buyers will see: “${longest.valueName}”`
+      : null
+    : buyerSeesNote(idAt(0), name, nameMax)
 
   /**
    * One square JPEG into the batch: a small copy for the tile, the full one
@@ -729,6 +739,7 @@ export default function BulkAdd({
             earlier={earlier ?? NO_EARLIER}
             label="Variant name — shared by every photo"
             checkDuplicate={false}
+            nameMax={nameMax}
             labelClassName="flex flex-col gap-1 text-xs text-muted"
             inputClassName="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-base text-fg outline-none focus:border-accent"
           />
@@ -934,6 +945,7 @@ export default function BulkAdd({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Reactive Glaze Bowl"
+            aria-label="Variant name — used for every photo"
             className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
           />
         </div>
@@ -980,9 +992,14 @@ export default function BulkAdd({
 
       <div className="bg-sunken rounded-lg px-3 py-2">
         <p className="text-xs text-faint mb-0.5">
-          Buyer sees, {longest ? 'longest of them' : 'first of them'} — {shownValueName.length}/{VALUE_NAME_MAX} max
+          Buyer sees, {longest ? 'longest of them' : 'first of them'} — {shownValueName.length}/{nameMax} max
         </p>
         <p className="text-sm font-mono text-fg break-words no-inflate">{shownValueName}</p>
+        {shownNote && (
+          <p className="text-xs text-warn mt-1 break-words" data-testid="buyer-sees-note">
+            {shownNote}
+          </p>
+        )}
         {shownProblems.map((p) => (
           <p key={p.message} className="text-xs text-warn mt-1">
             {p.message}

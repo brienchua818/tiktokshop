@@ -6,7 +6,7 @@
  * returns as it was. While it is off, in Studio:
  *
  *   - the single listing's variant name and Bulk Add's shared name are plain
- *     text boxes (keyboard only), with the same 50-character preview and
+ *     text boxes (keyboard only), with the same character preview and
  *     checks; no Word pad / Keys toggle, no next-word, "Same as" or Shorten
  *     chips, no long-press menu, no Customise screen;
  *   - Bulk Add has no word strip: each photo keeps its own suffix box, Qty

@@ -121,6 +121,13 @@ describe('afterAttempt', () => {
     expect(dueForPush([next], NOW + 1_000_000)).toEqual([])
   })
 
+  it('keeps what buyers see when the backend shortened the name, and nothing when it did not', () => {
+    const shortened = afterAttempt(draft(), { ok: true, tiktokProductId: 'p1', nameShortenedTo: 'A7 Hand thrown' }, NOW)
+    expect(shortened.name_shortened_to).toBe('A7 Hand thrown')
+    const whole = afterAttempt(draft(), { ok: true, tiktokProductId: 'p1', nameShortenedTo: null }, NOW)
+    expect('name_shortened_to' in whole).toBe(false)
+  })
+
   it('schedules a retry for a retryable failure', () => {
     const next = afterAttempt(
       draft(),

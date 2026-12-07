@@ -28,6 +28,8 @@
  *   node tools/ui-audit.mjs           every device
  *   node tools/ui-audit.mjs --shots   and write screenshots to dist/ui-audit
  *   node tools/ui-audit.mjs --rotation-only   only the iPad rotation check
+ *   AUDIT_PORT=4179 node tools/ui-audit.mjs   serve on another port (default 4178)
+ *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -67,8 +69,8 @@ const server = http.createServer((req, res) => {
   res.setHeader('content-type', TYPES[path.extname(file)] ?? 'application/octet-stream')
   res.end(fs.readFileSync(file))
 })
-// AUDIT_PORT=<n>: another port, so two audits (two worktrees) can run at once.
-const PORT = Number(process.env.AUDIT_PORT) || 4178
+// AUDIT_PORT (or UI_AUDIT_PORT): another port, so two worktrees can audit at once.
+const PORT = Number(process.env.AUDIT_PORT || process.env.UI_AUDIT_PORT) || 4178
 await new Promise((r) => server.listen(PORT, r))
 
 /** A session token the app will accept: base64url payload, 12 hours out. */
@@ -96,6 +98,34 @@ const variant = (over = {}) => ({
 })
 
 /** The backend, as far as the app can tell. Keyed by `?action=`. */
+/**
+ * A window's totals as the backend sends them (summary.totals, Orders.gs
+ * addLine_), built in whole cents so gross minus every bucket is exactly net:
+ * realistic shares of gross for cancelled (part never paid), refunded, return
+ * pending, on hold and unknown. Used by the sweep's fixture and by the
+ * net-sales check's magnitudes.
+ */
+function totalsFor(net, netUnits) {
+  const n = Math.round(net * 100)
+  const gross = Math.round(n / 0.866)
+  const share = (f) => Math.round(gross * f)
+  const c = { cancelled: share(0.073), unpaid: share(0.009), refunded: share(0.036), at_risk: share(0.015), held: share(0.008) }
+  const unknown = gross - n - c.cancelled - c.refunded - c.at_risk - c.held
+  const u = (f) => Math.round(netUnits * f)
+  const units = { cancelled: u(0.085), unpaid: u(0.011), refunded: u(0.04), at_risk: u(0.017), held: u(0.008), unknown: u(0.004) }
+  const ordered = netUnits + units.cancelled + units.refunded + units.at_risk + units.held + units.unknown
+  return {
+    ordered_units: ordered, ordered_value: gross / 100,
+    sold_units: netUnits, sold_value: n / 100,
+    cancelled_units: units.cancelled, cancelled_value: c.cancelled / 100,
+    unpaid_units: units.unpaid, unpaid_value: c.unpaid / 100,
+    refunded_units: units.refunded, refunded_value: c.refunded / 100,
+    at_risk_units: units.at_risk, at_risk_value: c.at_risk / 100,
+    held_units: units.held, held_value: c.held / 100,
+    unknown_units: units.unknown, unknown_value: unknown / 100,
+  }
+}
+
 const REPLIES = {
   ping: { ok: true, time: '2026-09-07T04:00:00Z' },
   whoami: {
@@ -135,8 +165,10 @@ const REPLIES = {
   },
   orderSummary: {
     from: '2026-09-04 00:00', to: '2026-09-07 23:59', total_orders: 50, total_units: 59, total_revenue: 2394.05,
+    // Gross to net (6 Dec), so the sweep draws and clicks the breakdown too.
+    totals: totalsFor(2394.05, 59),
     listings: [
-      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, latest_order_sgt: '2026-09-04 14:48' },
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48' },
       { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-09-04 15:22' },
     ],
   },
@@ -1531,6 +1563,326 @@ if (!ROTATION_ONLY) {
 }
 
 /**
+ * A name that will be shortened says so (owner, 6 Dec: names tried at 80).
+ *
+ * Three backends, as listingState states them: an OLDER one (no max_skus or
+ * value_name_max, clips at 50: the state while the app is deployed and the
+ * backend not yet pasted), a shop TikTok held to 50 / 100, and the new one at
+ * 150 / 80. In both styles, on the narrowest phone, a common one and the iPad
+ * both ways round: a short name shows no note; a 61-character one shows
+ * "Buyers will see: …" exactly when the stated length is 50; a 95-character
+ * one always does, inside the screen and without a sideways scroll; and the
+ * listing's counter reads `/<stated cap>` (100 when none is stated). One Bulk
+ * Add pass per backend checks its shared-name note too. --shots saves each.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'names')) {
+  const MID = 'Hand thrown reactive glaze stoneware dinner plate gold'       // "L13 " + this = 58
+  const LONG = 'Hand thrown reactive glaze stoneware dinner plate with gold rim and matching saucer in a box'
+  const BACKENDS = [
+    { id: 'older', state: { max_skus: undefined, value_name_max: undefined }, cap: 100, name: 50 },
+    { id: 'held50', state: { max_skus: 100, value_name_max: 50 }, cap: 100, name: 50 },
+    { id: 'new', state: { max_skus: 150, value_name_max: 80 }, cap: 150, name: 80 },
+  ]
+  const DEVICES = [
+    { name: 'iPhone SE', width: 320, height: 640, phone: true },
+    { name: 'iPhone 15', width: 393, height: 852, phone: true },
+    { name: 'iPad Air portrait', width: 820, height: 1180, phone: false },
+    { name: 'iPad Air landscape', width: 1180, height: 820, phone: false },
+  ]
+  const noteOf = (page) => page.evaluate(() => {
+    const notes = [...document.querySelectorAll('[data-testid="buyer-sees-note"]')]
+      .filter((n) => n.getBoundingClientRect().width > 0)
+    const note = notes[0] || null
+    const r = note ? note.getBoundingClientRect() : null
+    return {
+      text: note ? note.textContent : null,
+      inside: r ? r.left >= 0 && r.right <= window.innerWidth + 0.5 : false,
+      sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+      body: document.body.innerText,
+    }
+  })
+  const open = async (look, device, backend) => {
+    const context = await browser.newContext({
+      viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: true, isMobile: device.phone,
+    })
+    const state = { ...REPLIES.listingState, ...backend.state }
+    for (const k of Object.keys(backend.state)) if (backend.state[k] === undefined) delete state[k]
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = action === 'listingState' ? state : REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok, s]) => {
+      localStorage.setItem('tikshop.session', tok)
+      localStorage.setItem('tikshop.shop', 'HZ')
+      localStorage.setItem('tikshop.skin', s)
+    }, [session, look])
+    const page = await context.newPage()
+    await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+    const row = page.locator('text=I12 Clearance Sale').first()
+    if (await row.count()) await row.click()
+    // The counter changes once the listing read answers.
+    await page.waitForFunction(() => /\b3\/\d+\b/.test(document.body.innerText), null, { timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(300)
+    return { context, page }
+  }
+  const report = (label, issues, okText) => {
+    if (issues.length) {
+      failures++
+      console.log(`FAIL ${label}: ${issues.join('; ')}`)
+    } else {
+      console.log(`ok   ${label}: ${okText}`)
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    for (const look of ['classic', 'studio']) {
+      for (const device of DEVICES) {
+        const label = `names ${backend.id} ${look}/${device.name}`
+        const issues = []
+        const { context, page } = await open(look, device, backend)
+        try {
+          const field = page.locator('input[aria-label="Variant name"]').first()
+          if (!(await field.count())) {
+            issues.push('no Variant name field')
+          } else {
+            await field.fill('Blue tray')
+            await page.waitForTimeout(150)
+            if ((await noteOf(page)).text) issues.push('a note on a name that fits')
+            await field.fill(MID)
+            await page.waitForTimeout(150)
+            const mid = await noteOf(page)
+            if (backend.name === 50 && !mid.text) issues.push(`no note on a 58-character name at /50`)
+            if (backend.name === 80 && mid.text) issues.push(`a note on a 58-character name at /80 (${mid.text})`)
+            await field.fill(LONG)
+            await page.waitForTimeout(150)
+            const seen = await noteOf(page)
+            if (SHOTS) await page.screenshot({ path: `${OUT}/names-${backend.id}-${look}-${device.name.replace(/\s+/g, '-')}.png` })
+            if (!seen.text || !/^Buyers will see: “[A-Z]+\d+ Hand thrown/.test(seen.text)) issues.push(`no "Buyers will see" note (${seen.text})`)
+            else if (!seen.inside) issues.push('the note runs off the screen')
+            if (seen.sideways) issues.push('the page scrolls sideways')
+            if (!new RegExp(`\\b3/${backend.cap}\\b`).test(seen.body)) issues.push(`the listing counter does not read 3/${backend.cap}`)
+            if (!new RegExp(`/${backend.name}\\b`).test(seen.body)) issues.push(`the name counter does not read /${backend.name}`)
+          }
+        } catch (e) {
+          issues.push(String(e && e.message ? e.message : e))
+        }
+        await context.close()
+        report(label, issues, `counter /${backend.cap}, names /${backend.name}; the note shows exactly when the name is shortened, and fits`)
+      }
+
+      // Bulk Add's shared name, on a common phone.
+      const device = DEVICES[1]
+      const label = `names ${backend.id} ${look}/${device.name} Bulk Add`
+      const issues = []
+      const { context, page } = await open(look, device, backend)
+      try {
+        const bulk = page.getByRole('button', { name: 'Bulk add', exact: true }).first()
+        if (await bulk.count()) await bulk.click()
+        await page.waitForTimeout(300)
+        const png = await page.evaluate(() => {
+          const c = document.createElement('canvas')
+          c.width = 64
+          c.height = 64
+          const x = c.getContext('2d')
+          x.fillStyle = '#b5651d'
+          x.fillRect(0, 0, 64, 64)
+          return c.toDataURL('image/png').split(',')[1]
+        })
+        const input = page.locator('input[type=file][multiple]').first()
+        if (await input.count()) await input.setInputFiles([{ name: 'n.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') }])
+        await page.waitForTimeout(400)
+        // Studio's label, or Classic's.
+        const name = page.locator('input[aria-label="Variant name — shared by every photo"], input[aria-label="Variant name — used for every photo"]').first()
+        if (!(await name.count())) {
+          issues.push('no shared name field')
+        } else {
+          await name.fill('Blue tray')
+          await page.waitForTimeout(150)
+          if ((await noteOf(page)).text) issues.push('a note on a name that fits')
+          await name.fill(LONG)
+          await page.waitForTimeout(200)
+          const seen = await noteOf(page)
+          if (SHOTS) await page.screenshot({ path: `${OUT}/names-${backend.id}-${look}-bulk.png` })
+          if (!seen.text || !/^Buyers will see: “/.test(seen.text)) issues.push(`no "Buyers will see" note (${seen.text})`)
+          else if (!seen.inside) issues.push('the note runs off the screen')
+          if (seen.sideways) issues.push('the page scrolls sideways')
+          if (!new RegExp(`/${backend.name} max`).test(seen.body)) issues.push(`Bulk Add does not count to /${backend.name}`)
+        }
+      } catch (e) {
+        issues.push(String(e && e.message ? e.message : e))
+      }
+      await context.close()
+      report(label, issues, `the shared name says what buyers will see, counted to /${backend.name}`)
+    }
+  }
+}
+
+/**
+ * Net sales on the Orders tiles, and gross to net under them (Brien, 6 Dec).
+ *
+ * His iPhone 15 showed Sales as "$29.…": the compact figure did not fit a
+ * third of the row, and the sweep did not catch it because its fixture was
+ * $2,394 and a truncated figure is not a spilled one. So this loads Studio
+ * Orders at every magnitude from $0 to $9,999,999.99 on the widths people use
+ * and checks, on the real layout: the Net sales figure is whole (nothing
+ * clipped or ellipsed, the box's scrollWidth within its clientWidth), it is
+ * the real amount (whole dollars or exact, never "k"), the three tiles are
+ * one height and stay that height whatever the amount, a tap shows the cents
+ * where they were left off and they fit too, and the breakdown renders with
+ * a Net line equal to the tile, no label cut off.
+ */
+const NET_DEVICES = [
+  { name: 'Phone 320', width: 320, height: 568 },
+  { name: 'iPhone SE', width: 375, height: 667 },
+  { name: 'iPhone 15', width: 393, height: 852 },
+  { name: 'Pixel 7', width: 412, height: 915 },
+  { name: 'iPad mini', width: 744, height: 1133 },
+  { name: 'iPad Pro 11', width: 834, height: 1194 },
+  { name: 'iPad Pro 11 land', width: 1194, height: 834 },
+]
+const NET_AMOUNTS = [[0, 0], [9.79, 1], [2394.05, 59], [29412.55, 356], [999999.99, 8120], [9999999.99, 81200]]
+const moneyOf = (n) => `$${n.toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const wholeOf = (n) => `$${Math.trunc(n).toLocaleString('en-SG', { maximumFractionDigits: 0 })}`
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'net')) {
+  for (const device of NET_DEVICES) {
+    const label = `net studio/${device.name}`
+    const issues = []
+    const seen = []
+    let tileH = null
+    const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+    let reply = REPLIES.orderSummary
+    await context.route('**script.google.com/**', (route) => {
+      const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+      const body = action === 'orderSummary' ? reply : REPLIES[action]
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+    })
+    await context.addInitScript(([tok]) => {
+      localStorage.setItem('tikshop.session', tok)
+      localStorage.setItem('tikshop.shop', 'HZ')
+      localStorage.setItem('tikshop.theme', 'dark')
+      localStorage.setItem('tikshop.skin', 'studio')
+    }, [session])
+    const page = await context.newPage()
+    for (const [net, units] of NET_AMOUNTS) {
+      const at = moneyOf(net)
+      reply = {
+        ...REPLIES.orderSummary, total_revenue: net, total_units: units, total_orders: Math.max(0, Math.round(units * 0.9)),
+        totals: totalsFor(net, units),
+      }
+      try {
+        await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
+        await page.waitForTimeout(400)
+        const read = () => page.evaluate(() => {
+          const grid = document.querySelector('.grid-cols-3')
+          if (!grid) return null
+          const tiles = [...grid.children].map((t) => {
+            const box = t.querySelector('.fit-box')
+            const fig = t.querySelector('.fit-figure')
+            const shown = fig?.querySelector('[aria-hidden="true"]')?.textContent ?? fig?.textContent ?? ''
+            const tr = t.getBoundingClientRect()
+            const fr = fig?.getBoundingClientRect()
+            const cs = getComputedStyle(t)
+            return {
+              tag: t.tagName, sales: t.hasAttribute('data-sales-tile'), title: t.getAttribute('title'), shown, innerW: t.firstElementChild?.clientWidth ?? 0,
+              h: Math.round(tr.height * 10) / 10, boxH: box ? Math.round(box.getBoundingClientRect().height * 10) / 10 : 0,
+              boxScroll: box?.scrollWidth ?? 0, boxClient: box?.clientWidth ?? 0,
+              figRight: fr ? fr.right : 0, contentRight: tr.right - parseFloat(cs.paddingRight) - parseFloat(cs.borderRightWidth),
+              font: fig ? parseFloat(getComputedStyle(fig).fontSize) : 0,
+            }
+          })
+          const card = document.querySelector('section[aria-label="Gross to net sales"]')
+          const rows = card ? [...card.querySelectorAll('[data-row]')].map((r) => ({
+            key: r.getAttribute('data-row'),
+            cells: [...r.querySelectorAll('dt, dd')].map((c) => ({ text: c.textContent, cut: c.scrollWidth > c.clientWidth + 1, lines: Math.round(c.getBoundingClientRect().height / parseFloat(getComputedStyle(c).lineHeight || '18')) })),
+            // A percentage is one piece: one line box, never "6.4" / "%".
+            pctLines: [...r.querySelectorAll('dt > span')].map((p) => p.getClientRects().length),
+          })) : null
+          const cardBox = card?.getBoundingClientRect()
+          return { tiles, rows, cardRight: cardBox?.right ?? 0, vw: document.documentElement.clientWidth, docScroll: document.documentElement.scrollWidth }
+        })
+        const got = await read()
+        if (!got) { issues.push(`${at}: no tiles`); continue }
+        const sales = got.tiles.find((t) => t.sales)
+        if (!sales) { issues.push(`${at}: no Net sales tile`); continue }
+        const check = (s, when) => {
+          for (const t of got.tiles) if (t === s || !s) {
+            // Nothing clipped: the figure inside its box and the tile's content.
+            if (t.boxScroll > t.boxClient) issues.push(`${at}${when}: "${t.shown}" needs ${t.boxScroll}px, has ${t.boxClient}px (font ${t.font}px)`)
+            if (t.figRight > t.contentRight + 0.5) issues.push(`${at}${when}: "${t.shown}" ends at ${t.figRight.toFixed(1)}px, past the tile's content edge ${t.contentRight.toFixed(1)}px`)
+            if (/…|k$|M$/.test(t.shown)) issues.push(`${at}${when}: "${t.shown}" is not the real amount`)
+            // Readable at arm's length up to a big night ($99,999.99): 12 px at
+            // least as it opens, 10 px for the cents asked for with a tap (a
+            // 320 px phone gives "$29,412.55" 10.9 px). Beyond that the whole
+            // amount still shows, smaller (8 px at 320 px for $9,999,999.99).
+            const floor = net >= 100000 ? 8 : when ? 10 : 12
+            if (t.font < floor) issues.push(`${at}${when}: "${t.shown}" shrank to ${t.font}px (floor ${floor}px)`)
+          }
+        }
+        check(null, '')
+        if (sales.title !== moneyOf(net)) issues.push(`${at}: the tile's title is "${sales.title}", not ${moneyOf(net)}`)
+        if (sales.shown !== moneyOf(net) && sales.shown !== wholeOf(net)) issues.push(`${at}: the tile shows "${sales.shown}", neither ${moneyOf(net)} nor ${wholeOf(net)}`)
+        // Whole dollars are the exact figure with its cents cut, never rounded up past it.
+        if (!moneyOf(net).startsWith(sales.shown)) issues.push(`${at}: the tile's "${sales.shown}" is not the start of the exact ${moneyOf(net)}`)
+        const hs = new Set(got.tiles.map((t) => t.h))
+        if (hs.size !== 1) issues.push(`${at}: the three tiles are not one height: ${got.tiles.map((t) => t.h).join(', ')}px`)
+        const bs = new Set(got.tiles.map((t) => t.boxH))
+        if (bs.size !== 1) issues.push(`${at}: the figures' boxes are not one height: ${got.tiles.map((t) => t.boxH).join(', ')}px`)
+        if (tileH === null) tileH = sales.h
+        else if (Math.abs(sales.h - tileH) > 0.5) issues.push(`${at}: the tiles are ${sales.h}px tall, ${tileH}px at $0: the row jumps as the amount grows`)
+        if (got.docScroll > got.vw) issues.push(`${at}: the page scrolls sideways (${got.docScroll}px in ${got.vw}px)`)
+        // Gross to net: there whenever anything was ordered, ending at the tile's figure.
+        if (net > 0) {
+          if (!got.rows) issues.push(`${at}: no gross-to-net breakdown`)
+          else {
+            const netRow = got.rows.find((r) => r.key === 'net')
+            if (!netRow || netRow.cells[2]?.text !== moneyOf(net)) issues.push(`${at}: the breakdown's Net is "${netRow?.cells[2]?.text}", not ${moneyOf(net)}`)
+            if (!got.rows.some((r) => r.key === 'gross')) issues.push(`${at}: the breakdown has no Gross line`)
+            for (const r of got.rows) for (const c of r.cells) if (c.cut) issues.push(`${at}: breakdown ${r.key} "${c.text}" is cut off`)
+            for (const r of got.rows) if (r.pctLines.some((n) => n > 1)) issues.push(`${at}: breakdown ${r.key}'s percentage breaks across lines`)
+            if (got.cardRight > got.vw) issues.push(`${at}: the breakdown runs past the screen edge`)
+          }
+        }
+        // Whole dollars: the tile is a button, and a tap shows cents that fit too.
+        if (sales.tag === 'BUTTON') {
+          await page.locator('[data-sales-tile]').click()
+          await page.waitForTimeout(150)
+          const after = await read()
+          const s2 = after.tiles.find((t) => t.sales)
+          if (s2.shown !== moneyOf(net)) issues.push(`${at}: a tap on Net sales shows "${s2.shown}", not ${moneyOf(net)}`)
+          got.tiles = after.tiles
+          check(s2, ' after the tap')
+          if (Math.abs(s2.h - tileH) > 0.5) issues.push(`${at}: the tap changed the tile's height (${tileH}px to ${s2.h}px)`)
+          seen.push(`${wholeOf(net)}→${s2.shown}@${s2.font.toFixed(1)}px/${sales.innerW}w`)
+        } else {
+          seen.push(`${sales.shown}@${sales.font.toFixed(1)}px`)
+        }
+        if (SHOTS && net === 29412.55) {
+          const shot = `${OUT}/net-${device.name.replace(/\s+/g, '-')}`
+          // The tap above left the cents showing: that picture, then the one as it opens.
+          if (sales.tag === 'BUTTON') {
+            await page.screenshot({ path: `${shot}-cents.png` })
+            await page.locator('[data-sales-tile]').click()
+            await page.waitForTimeout(150)
+          }
+          await page.screenshot({ path: `${shot}.png` })
+        }
+      } catch (e) {
+        issues.push(`${at}: could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+    }
+    if (issues.length) {
+      failures += issues.length
+      console.log(`FAIL ${label}`)
+      issues.slice(0, 16).forEach((i) => console.log(`       ${i}`))
+    } else {
+      console.log(`ok   ${label}: whole, one height, breakdown nets to the tile  (${seen.join(', ')})`)
+    }
+    await context.close()
+  }
+}
+
+/**
  * The cost, edited after listing (Brien, 6 Dec), in both styles, on a phone
  * and an iPad. The sweep above clicks the sheet's controls; this proves the
  * editor is there with the cost on record, that a corrected figure leaves as
@@ -1632,6 +1984,192 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         issues.forEach((i) => console.log(`       ${i}`))
       } else {
         console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
+      }
+      await context.close()
+    }
+  }
+}
+
+/**
+ * "Same", the Variant name box's repeat button (Brien, 6 Dec), in both looks
+ * on a phone and an iPad. Before anything is saved it offers the newest
+ * variation on the listing (B15's "Showroom Floor Lamp" in the fixtures);
+ * after one save, the name just saved. A tap fills the box and nothing else:
+ * no draft, no price or stock, the cursor at the end, and the box exactly as
+ * tall as it was ("without using even more screen space").
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
+  const SAVED = '220x270cm - Quilt'
+  for (const look of ['studio', 'classic']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+      const label = `repeat ${look}/${device.name}`
+      const issues = []
+      const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+      await context.route('**script.google.com/**', (route) => {
+        const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+        const body = REPLIES[action]
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+      })
+      await context.addInitScript(([tok, s]) => {
+        localStorage.setItem('tikshop.session', tok)
+        localStorage.setItem('tikshop.shop', 'HZ')
+        localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+        localStorage.setItem('tikshop.skin', s)
+      }, [session, look])
+      const page = await context.newPage()
+      // The box, the button, and the block the box sits in (its label in
+      // Studio, its wrapper in Classic): what "no more space" is measured on.
+      const measure = () =>
+        page.evaluate(() => {
+          const input = document.querySelector('input[aria-label="Variant name"]')
+          if (!input) return null
+          const block = input.closest('label') ?? input.parentElement.parentElement
+          const b = document.querySelector('button[aria-label^="Repeat previous name"]')
+          const r = (el) => {
+            const x = el.getBoundingClientRect()
+            return { left: x.left, right: x.right, top: x.top, bottom: x.bottom, w: x.width, h: x.height }
+          }
+          const chip = b?.firstElementChild
+          return {
+            input: r(input),
+            block: r(block),
+            value: input.value,
+            padRight: parseFloat(getComputedStyle(input).paddingRight),
+            button: b ? { ...r(b), name: b.getAttribute('aria-label'), chip: r(chip) } : null,
+            focused: document.activeElement === input,
+            caret: input.selectionStart,
+            price: document.querySelector('input[aria-label="Price in Singapore dollars"]')?.value ?? null,
+            stock: document.querySelector('input[aria-label="Stock"]')?.value ?? null,
+            // Studio's "Same name as ..." row: must not appear for the name
+            // "Same" itself filled (it would push List under the thumb).
+            dupWarning: [...document.querySelectorAll('p')].some((p) => /^Same name as /.test(p.textContent?.trim() ?? '')),
+            listTop: (() => {
+              const l = [...document.querySelectorAll('button')].find((x) => /^List [A-Z]+\d+$/.test(x.textContent?.trim() ?? ''))
+              return l ? l.getBoundingClientRect().top : null
+            })(),
+          }
+        })
+      const drafts = () =>
+        page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              const req = indexedDB.open('tikshop')
+              req.onerror = () => resolve(-1)
+              req.onsuccess = () => {
+                const db = req.result
+                if (!db.objectStoreNames.contains('drafts')) return resolve(0)
+                const c = db.transaction('drafts').objectStore('drafts').count()
+                c.onsuccess = () => resolve(c.result)
+                c.onerror = () => resolve(-1)
+              }
+            }),
+        )
+      const inside = (m) =>
+        m.button &&
+        m.button.left >= m.input.left - 0.5 && m.button.right <= m.input.right + 0.5 &&
+        m.button.top >= m.input.top - 0.5 && m.button.bottom <= m.input.bottom + 0.5
+      try {
+        await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+        const row = page.locator('text=I12 Clearance Sale').first()
+        if (await row.count()) await row.click()
+        await page.waitForTimeout(800)
+
+        const first = await measure()
+        if (!first) throw new Error('no Variant name box')
+        if (first.button?.name !== 'Repeat previous name: Showroom Floor Lamp') {
+          issues.push(`before any save it offers ${JSON.stringify(first.button?.name ?? 'nothing')}, not the newest variation (B15 Showroom Floor Lamp)`)
+        }
+
+        // One save, as an operator makes it.
+        const png = await page.evaluate(() => {
+          const c = document.createElement('canvas')
+          c.width = 320
+          c.height = 320
+          const x = c.getContext('2d')
+          x.fillStyle = '#5a7d9a'
+          x.fillRect(0, 0, 320, 320)
+          return c.toDataURL('image/png').split(',')[1]
+        })
+        await page.locator('[data-testid="photo-library-input"]').first().setInputFiles({ name: 'quilt.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+        await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+        await page.locator('input[aria-label="Variant name"]').fill(SAVED)
+        await page.locator('input[aria-label="Price in Singapore dollars"]').fill('89')
+        await page.locator('input[aria-label="Stock"]').fill('3')
+        const list = page.getByRole('button', { name: /^List [A-Z]+\d+$/ }).first()
+        await list.waitFor({ timeout: 5000 })
+        await page.waitForFunction(() => {
+          const b = [...document.querySelectorAll('button')].find((x) => /^List [A-Z]+\d+$/.test(x.textContent?.trim() ?? ''))
+          return b && !b.disabled
+        }, null, { timeout: 8000 })
+        await list.click()
+        await page.waitForFunction(() => document.querySelector('input[aria-label="Variant name"]')?.value === '', null, { timeout: 8000 })
+        await page.waitForTimeout(500)
+        const savedDrafts = await drafts()
+        if (savedDrafts !== 1) issues.push(`the save left ${savedDrafts} drafts, expected 1`)
+
+        const shown = await measure()
+        if (!shown.button) issues.push('no "Same" button after a save')
+        else {
+          if (shown.button.name !== `Repeat previous name: ${SAVED}`) issues.push(`after a save it offers ${JSON.stringify(shown.button.name)}, not the name just saved`)
+          if (!inside(shown)) issues.push(`the button is not inside the box: button ${JSON.stringify(shown.button)}, box ${JSON.stringify(shown.input)}`)
+          if (shown.button.w < 43.5 || shown.button.h < 43.5) issues.push(`tap target ${Math.round(shown.button.w)}x${Math.round(shown.button.h)}, under 44x44`)
+          // Typed text ends at the padding; the visible chip must start after it.
+          const textEnd = shown.input.right - shown.padRight
+          if (shown.button.chip.left < textEnd - 0.5) issues.push(`the chip starts at ${Math.round(shown.button.chip.left)}px, over typed text ending at ${Math.round(textEnd)}px`)
+          if (shown.button.chip.left < 0 || shown.button.chip.right > device.width) issues.push('the chip is off screen')
+        }
+        if (SHOTS || process.env.REPEAT_SHOTS) {
+          const dir = process.env.REPEAT_SHOTS || OUT
+          fs.mkdirSync(dir, { recursive: true })
+          await page.locator('input[aria-label="Variant name"]').scrollIntoViewIfNeeded()
+          await page.screenshot({ path: `${dir}/repeat-${look}-${device.name.replace(/\s+/g, '-')}.png` })
+        }
+
+        // The tap, through the touch path a phone uses.
+        await page.locator('button[aria-label^="Repeat previous name"]').tap()
+        await page.waitForTimeout(400)
+        const after = await measure()
+        if (after.value !== SAVED) issues.push(`a tap left the box holding ${JSON.stringify(after.value)}, not ${JSON.stringify(SAVED)}`)
+        if (!after.focused) issues.push('after a tap the box does not have the focus')
+        if (after.caret !== SAVED.length) issues.push(`after a tap the cursor is at ${after.caret}, not at the end (${SAVED.length})`)
+        if (after.price !== '' || after.stock !== '') issues.push(`a tap changed price/stock to ${JSON.stringify([after.price, after.stock])}`)
+        if (after.button) issues.push('the button still shows when the box already holds its name')
+        if (after.padRight > 40) issues.push(`the box keeps ${after.padRight}px of right padding with no button`)
+        const afterDrafts = await drafts()
+        if (afterDrafts !== savedDrafts) issues.push(`a tap changed the drafts from ${savedDrafts} to ${afterDrafts}: it saved`)
+        // No more space: the box and its block are the same height with the
+        // button (just after the save) as without it (after the tap).
+        for (const [what, a, b] of [['box', shown.input.h, after.input.h], ['name block', shown.block.h, after.block.h], ['box', first.input.h, after.input.h]]) {
+          if (Math.abs(a - b) > 0.5) issues.push(`the ${what} is ${Math.round(a)}px tall with the button and ${Math.round(b)}px without`)
+        }
+        // Nothing below moves on a tap: no duplicate-name warning row for the
+        // name the button itself filled.
+        if (after.dupWarning) issues.push('a tap brought up the "Same name as" warning row')
+        if (shown.listTop !== null && after.listTop !== null && Math.abs(shown.listTop - after.listTop) > 0.5) {
+          issues.push(`a tap moved List from ${Math.round(shown.listTop)}px to ${Math.round(after.listTop)}px`)
+        }
+
+        // Adding a colour keeps it hidden, so a second tap cannot wipe the
+        // colour; and it is never offered over words of the operator's own.
+        await page.keyboard.type(' Blue')
+        await page.waitForTimeout(200)
+        const extended = await measure()
+        if (extended.value !== `${SAVED} Blue`) issues.push(`typing after a tap gave ${JSON.stringify(extended.value)}, not appended`)
+        if (extended.button) issues.push('the button came back after a colour was added: a second tap would wipe it')
+        if (extended.padRight > 40) issues.push(`the box took ${extended.padRight}px of right padding back while the colour was typed`)
+        await page.locator('input[aria-label="Variant name"]').fill('Red')
+        await page.waitForTimeout(200)
+        const own = await measure()
+        if (own.button) issues.push('the button is offered over words the operator typed ("Red"): a tap would replace them')
+      } catch (e) {
+        issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+      }
+      if (issues.length) {
+        failures += issues.length
+        console.log(`FAIL ${label}`)
+        issues.forEach((i) => console.log(`       ${i}`))
+      } else {
+        console.log(`ok   ${label}: offers the listing's newest, then the name just saved; a tap fills it, caret at the end, no save, no extra height, no warning row; hidden once a colour is added or over own words`)
       }
       await context.close()
     }

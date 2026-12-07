@@ -71,8 +71,18 @@ export function validatePrefix(raw: string): Violation[] {
   return []
 }
 
-/** Singapore caps a product at 100 SKUs; 300 is US/UK/EU/JP/BR/MX only. */
-export const MAX_SKUS_PER_PRODUCT = 100
+/**
+ * Variations per product, two numbers (owner's decision, 6 Dec: "Set it to 150").
+ *
+ * The docs give Singapore 100 (300 is US/UK/EU/JP/BR/MX only), and no listing
+ * here has ever gone past it, so the app now TRIES up to 150. If TikTok
+ * refuses a SKU past 100 for the count, the backend learns that shop's cap and
+ * says so on `listingState.max_skus` and on the 409; every counter reads that
+ * figure first and falls back to this. Mirrors Config.gs.
+ */
+export const MAX_SKUS_PER_PRODUCT = 150
+/** The documented, always-used figure. */
+export const MAX_SKUS_PROVEN = 100
 
 /** TikTok accepts at most three sales-attribute types per product. */
 export const MAX_SALES_ATTRIBUTE_TYPES = 3
@@ -95,8 +105,14 @@ export const VARIANT_ATTRIBUTE_NAME = 'Design'
 /** `sales_attributes.name`: max 20 characters. */
 export const ATTRIBUTE_NAME_MAX = 20
 
-/** `sales_attributes.value_name`: max 50 characters, unique within the attribute. */
-export const VALUE_NAME_MAX = 50
+/**
+ * `sales_attributes.value_name`, unique within the attribute: 80 tried (owner,
+ * 6 Dec), 50 proven. A shop TikTok refused at 80 is told 50 on
+ * `listingState.value_name_max`, and the backend retries such a push once at
+ * 50 itself. Mirrors Config.gs.
+ */
+export const VALUE_NAME_MAX = 80
+export const VALUE_NAME_PROVEN = 50
 
 /** Inventory quantity range per SKU. */
 export const STOCK_MIN = 1
@@ -264,24 +280,48 @@ export function isTitleValid(title: string): boolean {
  * identifier is the shared vocabulary of the whole broadcast, so burying it
  * would break the one interaction that matters.
  *
- * Truncated to TikTok's 50-character ceiling at a word boundary where one is
- * available, because a name cut mid-word looks like a bug to a buyer.
+ * Truncated to `max` (the shop's limit; VALUE_NAME_MAX by default) at a word
+ * boundary where one is available, because a name cut mid-word looks like a
+ * bug to a buyer. Never silently: `buyerSeesNote` says what buyers will see
+ * wherever a name is typed.
  */
-export function variantValueName(identifier: string, variantName: string): string {
+export function variantValueName(
+  identifier: string,
+  variantName: string,
+  max: number = VALUE_NAME_MAX,
+): string {
+  const limit = max > 0 ? max : VALUE_NAME_MAX
   const name = variantName.trim().replace(/\s+/g, ' ')
   const combined = name ? `${identifier} ${name}` : identifier
-  if (combined.length <= VALUE_NAME_MAX) return combined
+  if (combined.length <= limit) return combined
 
-  const clipped = combined.slice(0, VALUE_NAME_MAX)
+  const clipped = combined.slice(0, limit)
   const lastSpace = clipped.lastIndexOf(' ')
   // Only prefer the word boundary if it does not cost most of the name.
-  return lastSpace > VALUE_NAME_MAX * 0.6 ? clipped.slice(0, lastSpace) : clipped.trimEnd()
+  return lastSpace > limit * 0.6 ? clipped.slice(0, lastSpace) : clipped.trimEnd()
+}
+
+/**
+ * The short note shown under a name that will be shortened, or null when the
+ * whole name fits. "Buyers will see: “A7 Hand Thrown …”" — so a clip is never
+ * a surprise found later on TikTok.
+ */
+export function buyerSeesNote(
+  identifier: string,
+  variantName: string,
+  max: number = VALUE_NAME_MAX,
+): string | null {
+  const name = variantName.trim().replace(/\s+/g, ' ')
+  if (!name) return null
+  const full = `${identifier} ${name}`
+  const shown = variantValueName(identifier, variantName, max)
+  return shown === full ? null : `Buyers will see: “${shown}”`
 }
 
 /**
  * The title for a continuation listing.
  *
- * Singapore caps a product at 100 variations, so a long factory run spills
+ * A listing caps out (150 tried, 100 documented for Singapore), so a long factory run spills
  * into a second listing. That listing needs a product title, and the one thing
  * it must not need is for someone to invent one mid-broadcast — so it is
  * derived from the listing it continues.
@@ -311,22 +351,23 @@ export function continuationTitle(parentTitle: string): string {
  *
  *   - a title floors at 25 characters; a variant name has no minimum, so
  *     "Blue Mug" is perfectly valid and was being rejected;
- *   - a title caps at 255; a variant name caps at 50.
+ *   - a title caps at 255; a variant name caps at VALUE_NAME_MAX (80; 50 before 6 Dec).
  *
  * The character rules are shared, because TikTok polices them identically in
  * both places — 12052243 rejects Chinese in a sales-attribute name just as
  * 12052262 rejects it in a product name.
  */
-export function validateVariantName(raw: string): Violation[] {
+export function validateVariantName(raw: string, max: number = VALUE_NAME_MAX): Violation[] {
+  const limit = max > 0 ? max : VALUE_NAME_MAX
   const name = raw.trim()
   if (name.length === 0) {
     return [{ field: 'variant_name', message: 'Variant name is required.' }]
   }
-  if (name.length > VALUE_NAME_MAX) {
+  if (name.length > limit) {
     return [
       {
         field: 'variant_name',
-        message: `Variant name must be at most ${VALUE_NAME_MAX} characters — this is ${name.length}.`,
+        message: `Variant name must be at most ${limit} characters — this is ${name.length}.`,
       },
     ]
   }

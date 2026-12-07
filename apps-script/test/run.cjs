@@ -275,7 +275,10 @@ const sandbox = stubs + src + `
     // Ahead of India (29 Nov): transient TikTok answers, the early capacity
     // check and the photo archive after the edit.
     ttTransient_, failureDisposition_, mayBeFull_, refuseIfFull_, archivePhotos_,
-    rememberListingCount_, listingCountKey_, __resetPhotoFolderMemoAll: function () { PHOTO_FOLDER_MEMO_ = {} },
+    rememberListingCount_, listingCountKey_,
+    MAX_SKUS_PROVEN, VALUE_NAME_PROVEN, maxSkusFor_, valueNameMaxFor_, learnedLimits_, rememberLimit_,
+    ttSkuCapRefusal_, ttNameLengthRefusal_, fullValueName_, LEARNED_LIMITS_KEY, startNewListing_,
+    maxSkusForListing_, nameRetryWorthIt_, createKey_, __resetPhotoFolderMemoAll: function () { PHOTO_FOLDER_MEMO_ = {} },
     // The SKUs tab's real columns, copied before any test swaps them, so a
     // fake tab is laid out exactly as the code writes it.
     __SKU_HEADERS: HEADERS[TAB_SKUS].slice(),
@@ -336,21 +339,36 @@ console.log('\nvariantValueName_')
 check('leads with the identifier', () => eq(gs.variantValueName_('A7', 'Blue Mug'), 'A7 Blue Mug'))
 check('identifier alone when no name', () => eq(gs.variantValueName_('A7', ''), 'A7'))
 check('collapses whitespace', () => eq(gs.variantValueName_('A7', 'Blue   Glaze\n Mug'), 'A7 Blue Glaze Mug'))
-check('never exceeds 50 chars', () => {
-  const r = gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large')
+// Owner decision, 6 Dec: names are tried at 80 (VALUE_NAME_MAX) and fall back
+// to the proven 50 (VALUE_NAME_PROVEN). Each rule is pinned at both.
+check('the two name limits are 80 tried and 50 proven', () => eq([gs.VALUE_NAME_MAX, gs.VALUE_NAME_PROVEN], [80, 50]))
+check('never exceeds 50 chars at the proven limit', () => {
+  const r = gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large', 50)
   if (r.length > 50) throw new Error('length ' + r.length)
 })
+check('never exceeds 80 chars by default', () => {
+  const r = gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large With Gold Rim And Matching Saucer')
+  if (r.length > 80) throw new Error('length ' + r.length)
+})
+check('a 57-character name is sent whole now, not clipped', () =>
+  eq(gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large'),
+     'A7 Hand Thrown Reactive Glaze Stoneware Dinner Plate Large'))
 check('truncates at a word boundary', () =>
-  eq(gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate'),
+  eq(gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate', 50),
      'A7 Hand Thrown Reactive Glaze Stoneware Dinner'))
 check('keeps identifier when name overflows alone', () => {
-  const r = gs.variantValueName_('A7', 'x'.repeat(200))
+  const r = gs.variantValueName_('A7', 'x'.repeat(200), 50)
   if (!r.startsWith('A7 ') || r.length > 50) throw new Error(r)
+  const r80 = gs.variantValueName_('A7', 'x'.repeat(200))
+  if (!r80.startsWith('A7 ') || r80.length > 80) throw new Error(r80)
 })
 check('matches the TypeScript implementation exactly', () => {
-  // Same six cases the vitest suite asserts, so the two backends cannot drift.
+  // Same cases the vitest suite asserts, so the two backends cannot drift.
   eq(gs.variantValueName_('A7', 'Blue Reactive Glaze Mug'), 'A7 Blue Reactive Glaze Mug')
-  eq(gs.variantValueName_('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware').length, 50)
+  eq(gs.variantValueName_('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware', 50).length, 50)
+  eq(gs.variantValueName_('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware'),
+     'A7 Supercalifragilisticexpialidociousceramicdinnerplateware')
+  eq(gs.variantValueName_('A7', 'x'.repeat(100)).length, 80)
 })
 
 console.log('\nbuildAppendPayload_ — existing variations must survive')
@@ -431,9 +449,18 @@ check('sends only skus and category_version', () => {
 })
 
 console.log('\nbuildAppendPayload_ — refusals')
-check('refuses at the 100-variation ceiling', () => {
-  const skus = Array.from({length:100}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
+check('the two variation caps are 150 tried and 100 proven', () => eq([gs.MAX_SKUS_PER_PRODUCT, gs.MAX_SKUS_PROVEN], [150, 100]))
+check('refuses at the variation ceiling (150)', () => {
+  const skus = Array.from({length:150}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
   throws(() => gs.buildAppendPayload_({ productId:'P', title:'t', skus }, addition), /LISTING_FULL/)
+})
+check('100 existing no longer refuses: SKU 101 is sent', () => {
+  const skus = Array.from({length:100}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
+  eq(gs.buildAppendPayload_({ productId:'P', title:'t', skus }, addition).skus.length, 101)
+})
+check('refuses at a learned cap of 100, as it did before', () => {
+  const skus = Array.from({length:100}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
+  throws(() => gs.buildAppendPayload_({ productId:'P', title:'t', skus }, addition, [], { maxSkus: 100 }), /LISTING_FULL/)
 })
 check('refuses a product with no variations', () =>
   throws(() => gs.buildAppendPayload_({ productId:'P', title:'t', skus:[] }, addition), /no variations to extend/))
@@ -511,12 +538,22 @@ check('accepts exactly 50 characters', () => {
   const n = 'Hand Thrown Reactive Glaze Stoneware Dinner Plates'
   if (n.length !== 50) throw new Error('fixture is ' + n.length)
   eq(gs.validateVariantName_(n), '')
+  eq(gs.validateVariantName_(n, 50), '')
 })
-check('rejects 51 characters, and says by how much', () => {
+check('rejects 51 characters at the proven limit, and says by how much', () => {
   const n = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate A'
   if (n.length !== 51) throw new Error('fixture is ' + n.length)
-  if (!/at most 50 characters — this is 51/.test(gs.validateVariantName_(n))) {
-    throw new Error(gs.validateVariantName_(n))
+  if (!/at most 50 characters — this is 51/.test(gs.validateVariantName_(n, 50))) {
+    throw new Error(gs.validateVariantName_(n, 50))
+  }
+  eq(gs.validateVariantName_(n), '', '51 is fine at 80')
+})
+check('accepts exactly 80 characters and rejects 81 by default', () => {
+  const n80 = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim And Saucer Set A'.slice(0, 80)
+  eq(n80.length, 80)
+  eq(gs.validateVariantName_(n80), '')
+  if (!/at most 80 characters — this is 81/.test(gs.validateVariantName_(n80 + 'C'))) {
+    throw new Error(gs.validateVariantName_(n80 + 'C'))
   }
 })
 check('requires something', () => {
@@ -1107,13 +1144,19 @@ check('with nothing to carry forward the payload is unchanged', () => {
   eq(JSON.stringify(withNone), JSON.stringify(withUndef), 'omitting the argument must not differ')
 })
 
-check('a carried-forward variation counts against the 100 cap', () => {
+check('a carried-forward variation counts against the cap', () => {
   // Otherwise the cap is measured against a number smaller than what is being
-  // sent, and TikTok refuses the whole edit at 101.
+  // sent, and TikTok refuses the whole edit one past it.
   const many = []
   for (let i = 0; i < 99; i++) many.push(sku({ id: 'id' + i, sellerSku: 'A' + i, valueName: 'A' + i }))
   throws(
-    () => gs.buildAppendPayload_({ productId: 'p1', skus: many }, addition, [keep()]),
+    () => gs.buildAppendPayload_({ productId: 'p1', skus: many }, addition, [keep()], { maxSkus: 100 }),
+    /LISTING_FULL/,
+  )
+  const more = []
+  for (let i = 0; i < 149; i++) more.push(sku({ id: 'id' + i, sellerSku: 'A' + i, valueName: 'A' + i }))
+  throws(
+    () => gs.buildAppendPayload_({ productId: 'p1', skus: more }, addition, [keep()]),
     /LISTING_FULL/,
   )
 })
@@ -7874,9 +7917,14 @@ const PRICE_CASES = [
 
   // ── a full listing says so before anything is uploaded (29 Nov) ──
 
-  const hundred = () => Array.from({ length: 100 }, (_, i) => ({ id: String(8000 + i), seller: 'F' + i, price: '5.00', qty: 1 }))
+  const hundred = (n = 100) => Array.from({ length: n }, (_, i) => ({ id: String(8000 + i), seller: 'F' + i, price: '5.00', qty: 1 }))
+  // These pin the early full check at a cap of 100, which is now what a shop
+  // runs at once TikTok has refused SKU 101 (LEARNED_LIMITS). The same rules
+  // at the 150 tried by default are pinned after them.
+  const learn100 = () => { authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { max_skus: 100 } }) }
   check('a listing last seen at 100 answers LISTING_FULL with no upload and no Drive save', () => {
     setup({ v2: hundred(), rows: [] })
+    learn100()
     drive()
     gs.rememberListingCount_('P1', 100)
     let sent = []
@@ -7895,26 +7943,30 @@ const PRICE_CASES = [
 
   check('the first push to find it full remembers, so the next one reads first', () => {
     setup({ v2: hundred(), rows: [] })
+    learn100()
     gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
     let err = null
     try { gs.pushSku_(withPhoto('G2', 'push-f2'), user) } catch (e) { err = e }
     eq(err && err.code, 'LISTING_FULL')
-    eq(gs.mayBeFull_('P1'), true)
+    eq(err.maxSkus, 100, 'the learned cap rides on the answer (409 max_skus)')
+    eq(gs.mayBeFull_('P1', 100), true)
   })
 
   check('a listing remembered as full but now with room goes ahead, reading it once', () => {
     setup({ v2: hundred().slice(0, 99), rows: [] })
+    learn100()
     gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
     gs.rememberListingCount_('P1', 100)
     const out = gs.pushSku_(withPhoto('G3', 'push-f3'), user)
     eq(out.mode, 'variation_added')
     eq(tt.reads, 2, 'each version read once, not again by addVariation_')
-    eq(gs.mayBeFull_('P1'), true, 'now 100 again')
+    eq(gs.mayBeFull_('P1', 100), true, 'now 100 again')
   })
 
   check('a retry of the 100th is still a quiet repeat, not LISTING_FULL', () => {
     const v2 = hundred()
     setup({ v2, rows: [] })
+    learn100()
     gs.rememberListingCount_('P1', 100)
     const out = gs.pushSku_(withPhoto('F99', 'push-f4'), user)
     eq(out.deduplicated, true)
@@ -7923,6 +7975,463 @@ const PRICE_CASES = [
   check('a listing with room and no memory takes the one-round-trip path, as before', () => {
     setup()
     eq(gs.mayBeFull_('P1'), false)
+  })
+
+  check('at the 150 tried by default, 100 is not full and 150 is', () => {
+    setup({ v2: hundred(150), rows: [] })
+    gs.rememberListingCount_('P1', 100)
+    eq(gs.mayBeFull_('P1'), false, '101 is worth trying')
+    gs.rememberListingCount_('P1', 150)
+    eq(gs.mayBeFull_('P1'), true)
+    gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
+    let err = null
+    try { gs.pushSku_(withPhoto('G9', 'push-f9'), user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 150], err && err.message)
+    eq(/full at 150 variations/.test(err.message), true, err.message)
+    // Api.gs puts this cap on the 409, so the phone's banner says the right number.
+    eq(/max_skus: err\.maxSkus \|\| MAX_SKUS_PER_PRODUCT/.test(fs.readFileSync(path.join(DIR, 'Api.gs'), 'utf8')), true)
+  })
+
+  // ── the owner's 150 / 80 test (6 Dec): TikTok answers, we learn ────────
+  //
+  // No TikTok code for "too many SKUs" or "name too long" has ever been seen
+  // here, so these stub plausible wording. What is pinned is the behaviour:
+  // refused past 100 for the cap -> LISTING_FULL (draft and photo kept), the
+  // raw answer logged, the cap learned; anything else as before.
+
+  const SKU_CAP = { code: 12052999, message: 'The number of SKUs exceeds the limit' }
+  const NAME_LONG = { code: 12052998, message: 'The length of the sales attribute value name exceeds the maximum' }
+  // TikTok as it would behave if it took the edit: the new SKU appears.
+  const takes = (body) => {
+    const added = body.skus.find((x) => !x.id)
+    const id = String(9500 + tt.v2.skus.length)
+    tt.v2.skus.push({ id, seller: added.seller_sku, price: added.price.amount, qty: 1,
+      name: added.sales_attributes[0].value_name })
+    return { code: 0, data: { skus: [{ id, seller_sku: added.seller_sku }] } }
+  }
+  const capAt = (n, refusal) => (body) => (body.skus.length > n ? refusal : takes(body))
+  const push = (identifier, extra = {}) => {
+    try {
+      return { ok: gs.pushSku_(Object.assign({ shop_id: 'HZ', listing_id: 'P1', identifier, variant_name: 'Teal',
+        price: '10', stock: 1, tiktok_image_uri: 'img', idempotency_key: 'k-' + identifier }, extra), user) }
+    } catch (e) { return { err: e, code: gs.codeOf_(e), answer: gs.failureDisposition_('pushSku', e, gs.codeOf_(e)) } }
+  }
+  const logged = (re) => logRows.filter((r) => re.test(String(r[4])))
+  const edits = () => tt.writes.filter((w) => w.path.endsWith('/partial_edit'))
+
+  check('(a) TikTok refusing SKU 101 for the cap: LISTING_FULL at 100, logged raw, learned, nothing recorded', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, SKU_CAP) })
+    const out = push('A101')
+    eq([out.code, out.err && out.err.maxSkus, out.err && out.err.skuCount], ['LISTING_FULL', 100, 100], out.err && out.err.message)
+    eq(/full at 100 variations/.test(out.err.message), true, out.err.message)
+    eq(failedRows(), 0, 'not a failed draft')
+    eq(tt.appended.length, 0, 'no row of any kind')
+    const warnRow = logged(/^\[TS-PRD-44\] TikTok refused SKU 101 on P1: 12052999 The number of SKUs exceeds the limit \| raw \{/)
+    eq(warnRow.length, 1, JSON.stringify(logRows.map((r) => r[4])))
+    eq(logged(/^TikTok refused SKU 101 on P1 \(12052999\); this shop now stops at 100/).map((r) => [r[2], r[5]]),
+      [['limit_probe', 'limit_learned']])
+    const learned = gs.learnedLimits_().HZ
+    eq([learned.max_skus, learned.max_skus_code, learned.max_skus_on], [100, 12052999, 'P1'])
+    eq(gs.maxSkusFor_('HZ'), 100)
+    eq(gs.maxSkusFor_('PM'), 150, 'another shop is not capped by it')
+    eq(gs.mayBeFull_('P1', 100), true, 'the next push reads before it uploads')
+  })
+
+  check('(a) after learning, the next push with a photo is refused before any upload or edit', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, SKU_CAP) })
+    push('A101')
+    drive()
+    const before = edits().length
+    let uploads = 0
+    const inner = gs.__getUrlFetch()
+    gs.__setUrlFetch({
+      fetch: (u, o) => { if (u.indexOf('/images/upload') > 0) uploads++; return inner.fetch(u, o) },
+      fetchAll: (b) => { b.forEach((x) => { if (x.url.indexOf('/images/upload') > 0) uploads++ }); return inner.fetchAll(b) },
+    })
+    let err = null
+    try { gs.pushSku_(withPhoto('A102', 'k-a102'), user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100])
+    eq([uploads, edits().length - before, tt.events.filter((x) => x === 'drive').length], [0, 0, 0])
+  })
+
+  check('(a) the learned cap is what the phone is told: listingState max_skus', () => {
+    setup({ v2: hundred(), rows: [ours({ sku_id: 's0', identifier: 'F0', tiktok_sku_id: '8000', price: '5.00', stock: 1 })],
+      onEdit: capAt(100, SKU_CAP) })
+    eq(gs.listingState_('P1').max_skus, 150)
+    push('A101')
+    eq(gs.listingState_('P1').max_skus, 100)
+    eq(gs.listingState_('P1').value_name_max, 80)
+  })
+
+  check('(b) TikTok taking SKU 101 then 102: one limit_probe line per new high-water mark', () => {
+    setup({ v2: hundred(), rows: [], onEdit: takes })
+    const a = push('A101')
+    eq([a.ok && a.ok.variations_now, a.ok && a.ok.remaining], [101, 49], a.err && a.err.message)
+    eq(logged(/^A101 -> P1 \(101\/150\)$/).length, 1, JSON.stringify(logRows.map((r) => r[4])))
+    push('A102')
+    eq(logged(/^TikTok took the edit for SKU 10[12] on P1/).map((r) => [r[2], r[4], r[5]]),
+      [['limit_probe', 'TikTok took the edit for SKU 101 on P1 (awaiting TikTok review; not yet confirmed live)', 'ok'],
+       ['limit_probe', 'TikTok took the edit for SKU 102 on P1 (awaiting TikTok review; not yet confirmed live)', 'ok']])
+    eq(gs.learnedLimits_().HZ.accepted_skus, 102)
+    eq(gs.maxSkusFor_('HZ'), 150, 'acceptance never lowers the cap')
+  })
+
+  check('(b) a count already known to be accepted is not logged again', () => {
+    setup({ v2: hundred(), rows: [], onEdit: takes })
+    authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { accepted_skus: 120 } })
+    push('A101')
+    eq(logged(/^TikTok took the edit for SKU/).length, 0)
+  })
+
+  check('(c) an unrelated refusal at 101 stays final and recorded, is not learned, and is named (TS-PRD-45)', () => {
+    setup({ v2: hundred(), rows: [], onEdit: () => ({ code: 12052233, message: 'You haven\'t set the return warehouse' }) })
+    const out = push('A101')
+    eq([out.code, out.answer], ['TS-PRD-26', { retryable: false, status: 422 }])
+    eq(failedRows(), 1)
+    eq(gs.maxSkusFor_('HZ'), 150)
+    eq(logged(/^\[TS-PRD-45\] TikTok refused SKU 101 on P1 \(not recognised as a SKU limit; a code about the SKU itself, so final\): 12052233/).length, 1)
+  })
+
+  check('(d) limit-sounding wording at 80 SKUs is not the cap: final, as before', () => {
+    setup({ v2: hundred(80), rows: [], onEdit: () => SKU_CAP })
+    const out = push('A81')
+    eq([out.code, out.answer], ['TS-PRD-26', { retryable: false, status: 422 }])
+    eq([failedRows(), gs.maxSkusFor_('HZ'), logged(/TS-PRD-4[45]/).length], [1, 150, 0])
+  })
+
+  check('(e) a gateway error at 101 is still retryable, and teaches nothing', () => {
+    setup({ v2: hundred(), rows: [], onEdit: () => ({ __status: 503, __raw: '' }) })
+    const out = push('A101')
+    eq([out.code, out.answer], ['TS-PRD-26', { retryable: true, status: 500 }])
+    eq([failedRows(), gs.maxSkusFor_('HZ'), logged(/TS-PRD-4[45]/).length], [0, 150, 0])
+  })
+
+  check('the cap matcher: wording, codes and the 100 gate', () => {
+    const r = (code, message) => ({ code, message })
+    eq(gs.ttSkuCapRefusal_(r(1, 'The number of SKUs exceeds the limit'), 101), true)
+    // A bare "quantity" is how TikTok words stock (review, 6 Dec): not the cap.
+    eq(gs.ttSkuCapRefusal_(r(1, 'SKU quantity exceeds the maximum of 100'), 101), false)
+    eq(gs.ttSkuCapRefusal_(r(1, 'The quantity of SKUs exceeds the limit'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r(1, 'Too many sales attribute values'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r(1, 'Up to 100 variants are allowed'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r(1, ''), 101), false, 'no message is a guess: listing-only fallback, never stored')
+    eq(gs.ttSkuCapRefusal_(r(1, 'The number of SKUs exceeds the limit'), 100), false, 'never at or under 100')
+    eq(gs.ttSkuCapRefusal_(r(12052055, 'SKU quantity must be within allowed limits'), 101), false, 'stock, by code')
+    eq(gs.ttSkuCapRefusal_(r(1, 'Sales attribute value name length exceeds the maximum'), 101), false, 'a length problem')
+    eq(gs.ttSkuCapRefusal_(r(1, 'Product images are required'), 101), false)
+  })
+
+  const LONG = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim'   // "A9 " + this = 66
+  check('(f) a 66-character name refused for length: one retry at 50, stored as sent, learned, logged', () => {
+    setup({ onEdit: (body) => {
+      const added = body.skus.find((x) => !x.id)
+      return added.sales_attributes[0].value_name.length > 50 ? NAME_LONG : takes(body)
+    } })
+    const out = push('A9', { variant_name: LONG })
+    const sent = edits().map((w) => w.body.skus.find((x) => !x.id).sales_attributes[0].value_name)
+    eq(sent, ['A9 ' + LONG, 'A9 Hand Thrown Reactive Glaze Stoneware Dinner'], 'once at 80, once at 50')
+    eq([out.ok && out.ok.variant_name, out.ok && out.ok.name_truncated, out.ok && out.ok.name_max],
+      ['A9 Hand Thrown Reactive Glaze Stoneware Dinner', true, 50], out.err && out.err.message)
+    const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'A9')
+    eq(row[HEAD.indexOf('variant')], 'A9 Hand Thrown Reactive Glaze Stoneware Dinner')
+    eq(logged(/^\[TS-PRD-46\] TikTok refused a 66-character variant name on P1: 12052998 .*; retried at 50 and TikTok took it \| raw /).length, 1)
+    eq(logged(/^A9 -> P1 \(4\/150\) \(name shortened to 46: "A9 Hand Thrown/).length, 1, JSON.stringify(logRows.map((r) => r[4])))
+    eq(gs.learnedLimits_().HZ.value_name_max, 50)
+    eq(failedRows(), 0)
+    // The next push goes straight out at 50.
+    push('A10', { variant_name: LONG })
+    eq(edits().slice(2).map((w) => w.body.skus.find((x) => !x.id).sales_attributes[0].value_name.length), [47])
+  })
+
+  check('(f) the retry still refuses a name that clips onto an existing one (TS-PRD-14)', () => {
+    const clash = { id: '9008', seller: 'Z1', price: '5.00', qty: 1, name: 'A9 Hand Thrown Reactive Glaze Stoneware Dinner' }
+    setup({ v2: [A1, B2, SC, clash], onEdit: (body) => {
+      const added = body.skus.find((x) => !x.id)
+      return added.sales_attributes[0].value_name.length > 50 ? NAME_LONG : takes(body)
+    } })
+    const out = push('A9', { variant_name: LONG })
+    eq(out.code, 'TS-PRD-14', out.err && out.err.message)
+    eq(edits().length, 1, 'the clashing retry is never sent')
+  })
+
+  check('(f) a second refusal on the retry is final, as any refusal', () => {
+    setup({ onEdit: () => NAME_LONG })
+    const out = push('A9', { variant_name: LONG })
+    eq([out.code, edits().length, failedRows()], ['TS-PRD-26', 2, 1])
+  })
+
+  check('(g) a 66-character name TikTok takes is stored whole, with no retry, and logged once', () => {
+    setup({ onEdit: takes })
+    const out = push('A9', { variant_name: LONG })
+    eq([out.ok && out.ok.variant_name, out.ok && out.ok.name_truncated], ['A9 ' + LONG, false])
+    eq(edits().length, 1)
+    eq(tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'A9')[HEAD.indexOf('variant')], 'A9 ' + LONG)
+    eq(logged(/^TikTok accepted a 66-character variant name on P1/).length, 1)
+    eq(gs.valueNameMaxFor_('HZ'), 80)
+  })
+
+  check('a name past 80 is clipped, and the reply and the Log say so', () => {
+    setup({ onEdit: takes })
+    const out = push('A9', { variant_name: LONG + ' And Matching Saucer In Box' })
+    eq([out.ok.variant_name.length <= 80, out.ok.name_truncated], [true, true])
+    eq(logged(/\(name shortened to \d+:/).length, 1)
+  })
+
+  check('the name matcher: length wording only, and only past 50', () => {
+    eq(gs.ttNameLengthRefusal_(NAME_LONG, 'x'.repeat(60)), true)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'value_name is too long' }, 'x'.repeat(60)), true)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Attribute value cannot exceed 50 characters' }, 'x'.repeat(60)), true)
+    eq(gs.ttNameLengthRefusal_(NAME_LONG, 'x'.repeat(50)), false, 'not ours to retry at or under 50')
+    eq(gs.ttNameLengthRefusal_({ code: 12052262, message: 'Product name length must be 25-255 characters' }, 'x'.repeat(60)), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'You haven\'t set the return warehouse' }, 'x'.repeat(60)), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Too many sales attribute values, exceeds the maximum' }, 'x'.repeat(60)), false,
+      'the SKU count, not the name')
+  })
+
+  check('(h) a new listing whose long name fails the dry run is checked again at 50 before create, under its own key', () => {
+    setup()
+    authState.props.HZ_WAREHOUSE_ID = 'W1'
+    const sentBodies = []
+    const inner = gs.__getUrlFetch()
+    const route = (u, o) => {
+      const where = u.split('?')[0].replace(HOST, '')
+      const body = o && o.payload ? JSON.parse(o.payload) : null
+      if (where === '/product/202309/categories/recommend') return reply({ code: 0, data: { leaf_category_id: 'C1' } })
+      if (where === '/product/202309/categories/C1/attributes') return reply({ code: 0, data: { attributes: [] } })
+      if (where === '/product/202309/products/listing_check' || where === '/product/202309/products') {
+        sentBodies.push([where, body])
+        const name = body.skus[0].sales_attributes[0].value_name
+        if (where.endsWith('listing_check')) return reply(name.length > 50 ? NAME_LONG : { code: 0, data: {} })
+        return reply({ code: 0, data: { product_id: 'P9' } })
+      }
+      return inner.fetch(u, o)
+    }
+    gs.__setUrlFetch({ fetch: route, fetchAll: (b) => b.map((x) => route(x.url, x)) })
+    let out = null, err = null
+    try {
+      out = gs.pushSku_({ shop_id: 'HZ', identifier: 'A1', variant_name: LONG, title: 'Hand thrown stoneware livestream run',
+        price: '10', stock: 1, tiktok_image_uri: 'img', idempotency_key: 'k-new' }, user)
+    } catch (e) { err = e }
+    eq(err, null, err && err.message)
+    // One key, one body: the shorter body goes out under its own key.
+    eq(sentBodies.map(([w, b]) => [w.split('/').pop(), b.skus[0].sales_attributes[0].value_name.length, b.idempotency_key]),
+      [['listing_check', 66, 'k-new'], ['listing_check', 46, 'k-new-n50'], ['products', 46, 'k-new-n50']])
+    eq([out.mode, out.name_truncated, out.variant_name.length], ['listing_created', true, 46])
+    eq(gs.learnedLimits_().HZ.value_name_max, 50)
+  })
+
+  check('(i) restoring a variation onto a full listing answers LISTING_FULL, not TS-UNC-00', () => {
+    setup({ v2: hundred(), rows: [ours({ sku_id: 'r1', identifier: 'C5', status: 'removed', price: '5.00', stock: 2,
+      variant: 'C5 item', tiktok_image_uri: 'imgC5', removed_at: '2026-12-01T00:00:00Z' })] })
+    authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { max_skus: 100 } })
+    let err = null
+    try { gs.restoreVariation_('P1', 'C5', 2, user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100], err && err.message)
+  })
+
+  check('(i) a restore TikTok refuses for the cap past 100 is learned and answered LISTING_FULL', () => {
+    setup({ v2: hundred(), onEdit: capAt(100, SKU_CAP), rows: [ours({ sku_id: 'r1', identifier: 'C5', status: 'removed',
+      price: '5.00', stock: 2, variant: 'C5 item', tiktok_image_uri: 'imgC5', removed_at: '2026-12-01T00:00:00Z' })] })
+    let err = null
+    try { gs.restoreVariation_('P1', 'C5', 2, user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100], err && err.message)
+    eq(gs.maxSkusFor_('HZ'), 100)
+  })
+
+  check('(j) a Properties store that will not save never fails the push', () => {
+    setup({ v2: hundred(), rows: [], onEdit: takes })
+    const real = authState.props
+    authState.props = new Proxy(real, { set: (t, k, v) => { if (k === 'LEARNED_LIMITS') throw new Error('Service unavailable'); t[k] = v; return true } })
+    const out = push('A101')
+    authState.props = real
+    eq(out.ok && out.ok.variations_now, 101, out.err && out.err.message)
+    eq(logged(/^TikTok took the edit for SKU 101/).length, 1, 'still logged')
+  })
+
+  check('a broken LEARNED_LIMITS value reads as nothing learned', () => {
+    setup()
+    authState.props.LEARNED_LIMITS = '{not json'
+    eq([gs.maxSkusFor_('HZ'), gs.valueNameMaxFor_('HZ')], [150, 80])
+    authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { max_skus: 500, value_name_max: 'x' } })
+    eq([gs.maxSkusFor_('HZ'), gs.valueNameMaxFor_('HZ')], [150, 80], 'never above what we try')
+  })
+
+  // ── review fixes (6 Dec): never stranded, never a guess stored ─────────
+
+  const UNCLEAR = { code: 12052777, message: 'Product information is invalid' }
+  check('(k) an unclear refusal at 101 parks the draft as full on THIS listing only: logged raw, nothing stored', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, UNCLEAR) })
+    const out = push('A101')
+    eq([out.code, out.err && out.err.maxSkus, out.err && out.err.skuCount], ['LISTING_FULL', 100, 100], out.err && out.err.message)
+    eq([failedRows(), tt.appended.length], [0, 0], 'not a failed draft, no row')
+    eq(logged(/^\[TS-PRD-45\] TikTok refused SKU 101 on P1 \(not recognised as a SKU limit; this listing treated as full at 100\): 12052777 Product information is invalid \| raw \{/).length, 1)
+    eq(logged(/^TikTok refused SKU 101 on P1 \(12052777, unclear wording\); this listing stops at 100/).map((r) => [r[2], r[5]]),
+      [['limit_probe', 'limit_unclear']])
+    eq(gs.learnedLimits_().HZ, undefined, 'nothing written to LEARNED_LIMITS for a guess')
+    eq([gs.maxSkusFor_('HZ'), gs.maxSkusForListing_('HZ', 'P1'), gs.maxSkusForListing_('HZ', 'P2')], [150, 100, 150])
+  })
+
+  check('(k) after an unclear refusal, the next draft of the Bulk Add parks with no upload and no edit', () => {
+    setup({ v2: hundred(), rows: [ours({ sku_id: 's0', identifier: 'F0', tiktok_sku_id: '8000', price: '5.00', stock: 1 })],
+      onEdit: capAt(100, UNCLEAR) })
+    push('A101')
+    drive()
+    const before = edits().length
+    let uploads = 0
+    const inner = gs.__getUrlFetch()
+    gs.__setUrlFetch({
+      fetch: (u, o) => { if (u.indexOf('/images/upload') > 0) uploads++; return inner.fetch(u, o) },
+      fetchAll: (b) => { b.forEach((x) => { if (x.url.indexOf('/images/upload') > 0) uploads++ }); return inner.fetchAll(b) },
+    })
+    let err = null
+    try { gs.pushSku_(withPhoto('A102', 'k-a102'), user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100], err && err.message)
+    eq([uploads, edits().length - before, failedRows()], [0, 0, 0])
+    eq(gs.listingState_('P1').max_skus, 100, 'the counter on this listing says /100')
+  })
+
+  check('(k) an empty refusal at 101 is the same listing-only fallback, not a stored cap', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, { code: 12052776, message: '' }) })
+    const out = push('A101')
+    eq([out.code, gs.maxSkusFor_('HZ'), gs.maxSkusForListing_('HZ', 'P1')], ['LISTING_FULL', 150, 100])
+  })
+
+  // TikTok's wording for a SKU's own data, past 100, with a code we have not
+  // listed: never the cap, never stored, and final (a "(2)" would refuse it too).
+  const OWN_DATA = [
+    'sku stock quantity must be greater than 0',
+    'The quantity of sku must be at most 999999',
+    'The SKU price is more than the maximum price',
+    'sku image is required, up to 9 images',
+    'variant package weight exceeds the maximum',
+    'sku identifier code number is invalid',
+    'The value name of the sales attribute exceeds the limit',
+  ]
+  check('(l) the cap matcher is strict: SKU data wording is never the cap', () => {
+    const r = (message) => ({ code: 12052001, message })
+    OWN_DATA.concat(['Each SKU must have the same number of sales attributes']).forEach((m) => {
+      eq(gs.ttSkuCapRefusal_(r(m), 101), false, m)
+    })
+    eq(gs.ttSkuCapRefusal_(r('Too many SKUs'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r('The count of variants cannot exceed 100'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r('A product can have up to 100 SKUs'), 101), true)
+  })
+
+  OWN_DATA.forEach((m) => {
+    check('(l) "' + m + '" at 101: final, not learned, no split', () => {
+      setup({ v2: hundred(), rows: [], onEdit: capAt(100, { code: 12052001, message: m }) })
+      const out = push('A101')
+      eq([out.code, out.answer], ['TS-PRD-26', { retryable: false, status: 422 }], out.err && out.err.message)
+      eq([failedRows(), gs.maxSkusFor_('HZ'), gs.maxSkusForListing_('HZ', 'P1')], [1, 150, 150])
+      eq(logged(/^\[TS-PRD-45\].*a code about the SKU itself, so final/).length, 1)
+    })
+  })
+
+  check('(m) a long name refused in words with no length word is retried at 50; learned only when taken', () => {
+    [{ code: 12052888, message: 'The value name of the sales attribute exceeds the limit' },
+     { code: 12052887, message: 'Invalid sales attribute value' }].forEach((refusal) => {
+      setup({ onEdit: (body) => {
+        const added = body.skus.find((x) => !x.id)
+        return added.sales_attributes[0].value_name.length > 50 ? refusal : takes(body)
+      } })
+      const out = push('A7', { variant_name: LONG })
+      eq([out.ok && out.ok.name_truncated, out.ok && out.ok.name_max, edits().length], [true, 50, 2], out.err && out.err.message)
+      eq(gs.valueNameMaxFor_('HZ'), 50)
+      eq(logged(new RegExp('^\\[TS-PRD-46\\] .*: ' + refusal.code + ' .*retried at 50 and TikTok took it')).length, 1)
+      // and the rest of the stream goes out at 50 at once
+      push('A8', { variant_name: LONG })
+      eq(edits().length, 3)
+    })
+  })
+
+  check('(m) a retry at 50 that is refused too teaches nothing, and the second answer stands', () => {
+    setup({ onEdit: (body) => {
+      const n = body.skus.find((x) => !x.id).sales_attributes[0].value_name.length
+      return n > 50 ? { code: 12052888, message: 'Invalid sales attribute value' } : { code: 12052889, message: 'Something else' }
+    } })
+    const out = push('A7', { variant_name: LONG })
+    eq([out.code, edits().length, failedRows()], ['TS-PRD-26', 2, 1])
+    eq(/Something else/.test(out.err.message), true, out.err.message)
+    eq([gs.valueNameMaxFor_('HZ'), logged(/TS-PRD-46/).length], [80, 0])
+  })
+
+  check('(m) a long name refused with a code known to be about something else is not retried', () => {
+    setup({ onEdit: () => ({ code: 12052233, message: 'You haven\'t set the return warehouse' }) })
+    const out = push('A7', { variant_name: LONG })
+    eq([out.code, edits().length, gs.valueNameMaxFor_('HZ')], ['TS-PRD-26', 1, 80])
+  })
+
+  check('(m) a name at 50 or under is never retried', () => {
+    setup({ onEdit: () => ({ code: 12052888, message: 'Invalid sales attribute value' }) })
+    push('A7', { variant_name: 'Teal mug' })
+    eq(edits().length, 1)
+  })
+
+  check('(n) the name matcher (create, no retry possible) needs the value named with a length word', () => {
+    const x = 'x'.repeat(60)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Product name length must be 25-255 characters' }, x), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Description is too long' }, x), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'sales_attributes.value_name is too long' }, x), true)
+    eq(gs.nameRetryWorthIt_({ code: 1, message: 'Invalid sales attribute value' }, x), true)
+    eq(gs.nameRetryWorthIt_({ code: 12052055, message: 'stock' }, x), false)
+    eq(gs.nameRetryWorthIt_({ code: 1, message: 'anything' }, 'x'.repeat(50)), false)
+  })
+
+  check('(n) a dry run refused in other words is checked again at 50; a second refusal teaches nothing', () => {
+    setup()
+    authState.props.HZ_WAREHOUSE_ID = 'W1'
+    const sentBodies = []
+    const inner = gs.__getUrlFetch()
+    const route = (u, o) => {
+      const where = u.split('?')[0].replace(HOST, '')
+      const body = o && o.payload ? JSON.parse(o.payload) : null
+      if (where === '/product/202309/categories/recommend') return reply({ code: 0, data: { leaf_category_id: 'C1' } })
+      if (where === '/product/202309/categories/C1/attributes') return reply({ code: 0, data: { attributes: [] } })
+      if (where === '/product/202309/products/listing_check' || where === '/product/202309/products') {
+        sentBodies.push([where, body])
+        return reply({ code: 12052887, message: 'Invalid sales attribute value' })
+      }
+      return inner.fetch(u, o)
+    }
+    gs.__setUrlFetch({ fetch: route, fetchAll: (b) => b.map((x) => route(x.url, x)) })
+    let err = null
+    try {
+      gs.pushSku_({ shop_id: 'HZ', identifier: 'A1', variant_name: LONG, title: 'Hand thrown stoneware livestream run',
+        price: '10', stock: 1, tiktok_image_uri: 'img', idempotency_key: 'k-new' }, user)
+    } catch (e) { err = e }
+    eq(gs.codeOf_(err), 'TS-PRD-29')
+    eq(sentBodies.map(([w, b]) => [w.split('/').pop(), b.skus[0].sales_attributes[0].value_name.length]),
+      [['listing_check', 66], ['listing_check', 46]], 'never to create')
+    eq(gs.valueNameMaxFor_('HZ'), 80)
+  })
+
+  check('(n) one key, one body: the create key carries -n50 only when the name differs at 50', () => {
+    eq(gs.createKey_('k', { identifier: 'A1', variantName: LONG, nameMax: 80 }), 'k')
+    eq(gs.createKey_('k', { identifier: 'A1', variantName: LONG, nameMax: 50 }), 'k-n50')
+    eq(gs.createKey_('k', { identifier: 'A1', variantName: 'Teal mug', nameMax: 50 }), 'k')
+  })
+
+  check('(o) TikTok taking the edit but leaving SKU 101 out of its answer is not logged as accepted', () => {
+    setup({ v2: hundred(), rows: [], onEdit: () => ({ code: 0, data: { skus: [] } }) })
+    const out = push('A101', { variant_name: LONG })
+    eq(out.ok && out.ok.variations_now, 101, out.err && out.err.message)
+    eq(logged(/^TikTok took the edit for SKU 101 on P1 \(awaiting/).length, 0)
+    eq(logged(/^TikTok took the edit for SKU 101 on P1 but its answer leaves the new SKU out/).map((r) => r[5]), ['limit_unclear'])
+    eq(logged(/^TikTok accepted a \d+-character/).length, 0)
+    const learned = gs.learnedLimits_().HZ || {}
+    eq([learned.accepted_skus, learned.accepted_name_len], [undefined, undefined])
+  })
+
+  check('(p) the listing read confirms past review: more than 100 buyable is logged once', () => {
+    const F0 = [ours({ sku_id: 's0', identifier: 'F0', tiktok_sku_id: '8000', price: '5.00', stock: 1 })]
+    setup({ v2: hundred(101), v1: hundred(101), rows: F0 })
+    gs.listingState_('P1')
+    gs.listingState_('P1')
+    eq(logged(/^TikTok shows 101 variations live on P1: past review/).map((r) => [r[2], r[5]]), [['limit_probe', 'ok']])
+    eq(gs.learnedLimits_().HZ.live_skus, 101)
+    setup({ v2: hundred(101), v1: hundred(100), rows: F0 })
+    gs.listingState_('P1')
+    eq(logged(/^TikTok shows/).length, 0, 'under review is not live')
   })
 
   // ── the screen shows what a buyer pays ────────────────────────────────

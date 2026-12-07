@@ -7,8 +7,14 @@ import {
   validateVariantName,
   TITLE_MIN,
   TITLE_MAX,
-  VALUE_NAME_MAX,
+  VALUE_NAME_PROVEN,
 } from '../../src/lib/tiktok-rules'
+
+/**
+ * The AI names inside the 50 characters TikTok has always taken, not the 80
+ * the app now tries (6 Dec): a suggested name should go through whole.
+ */
+const VALUE_NAME_MAX = VALUE_NAME_PROVEN
 
 /**
  * Photo -> text, using Claude vision.
@@ -368,7 +374,7 @@ Write a corrected name. If it was too long, cut adjectives before you cut distin
  */
 export async function generateVariantName(request: VariantRequest): Promise<VariantResult> {
   const first = await askForVariant(request)
-  const problems = validateVariantName(first.variant_name).map((v) => v.message)
+  const problems = validateVariantName(first.variant_name, VALUE_NAME_MAX).map((v) => v.message)
   // In team style the budget is tighter than the field: the identifier goes
   // in front. Over it, the same one corrective retry.
   const max = request.style?.maxLen

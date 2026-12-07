@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, type TikTokProduct } from '../lib/api'
 import type { Listing, Shop } from '../types'
+import { MAX_SKUS_PROVEN } from '../lib/tiktok-rules'
 import ListingDetail from './ListingDetail'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
@@ -539,12 +540,12 @@ function AddListing({
                           <span className="block text-sm text-fg truncate">
                             {p.product_name || p.listing_id}
                           </span>
-                          {/* Singapore caps a product at 100 variations, so how
-                              full it already is decides whether this stream can
-                              use it at all. */}
+                          {/* A product caps out (the shop's max_skus: 150 tried,
+                              or learned), so how full it already is decides
+                              whether this stream can use it at all. */}
                           <span className="block text-xs text-faint">
                             {p.sku_count} variation{p.sku_count === 1 ? '' : 's'}
-                            {p.sku_count >= 100 && ' — full'}
+                            {p.sku_count >= (p.max_skus ?? MAX_SKUS_PROVEN) && ' — full'}
                           </span>
                         </span>
                         {busyId === p.listing_id && (

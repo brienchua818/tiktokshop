@@ -8490,15 +8490,8 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('rename: the job left in OneOff.gs is the JP -> F apply, 12 targets, 3 removed rows', () => {
-      const job = gs.__lookup('ONE_OFF_JOB')
-      eq([job.kind, job.id, job.mode, job.shop, job.listingId, job.from, job.to],
-        ['renamePrefix', 'rename-jp-f-2026-12-07-apply-1', 'apply', 'HZ', '1738746918218598382', 'JP', 'F'])
-      eq(Object.keys(job.targets).length, 12)
-      eq(Object.values(job.targets).sort((a, b) => a - b), [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
-      eq(job.targets['1738980989801301998'], 16)
-      eq(job.targets['1738980971032578030'], 17)
-      eq(job.removed, [1, 2, 3])
+    check('rename: no one-off job is left pending', () => {
+      eq(gs.__lookup('ONE_OFF_JOB'), null)
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {

@@ -33,34 +33,10 @@
  * Preview first: read the Log, then ship the same job with a new id and
  * mode 'apply'.
  */
-var ONE_OFF_JOB = {
-  kind: 'renamePrefix',
-  id: 'rename-jp-f-2026-12-07-apply-1',
-  mode: 'apply',
-  shop: 'HZ',
-  listingId: '1738746918218598382',
-  // A guard against the wrong listing id: the product's title must contain it.
-  titleHas: 'Marble Tableware_INDIA Live Stream',
-  from: 'JP',
-  to: 'F',
-  // TikTok sku id -> the number the code carries. Live on TikTok, 'pushed' in the SKUs tab.
-  targets: {
-    '1738980679530416110': 6,
-    '1738980737334937582': 7,
-    '1738980805323425774': 8,
-    '1738980783207188462': 9,
-    '1738980877105203182': 10,
-    '1738980839352338414': 11,
-    '1738980867558705134': 12,
-    '1738980981254686702': 13,
-    '1738980946939316206': 14,
-    '1738980891964573678': 15,
-    '1738980989801301998': 16,
-    '1738980971032578030': 17
-  },
-  // Removed from this listing (SKUs tab 'removed', not on TikTok): sheet only.
-  removed: [1, 2, 3]
-};
+// Nothing pending. Last job: rename-jp-f-2026-12-07-apply-1 (7 Dec 2026),
+// JP6-JP17 -> F6-F17 on 1738746918218598382, 12 of 12 accepted by TikTok
+// (audit APPROVED, SKU ids kept), SKUs tab 15 rows renamed, next F18.
+var ONE_OFF_JOB = null;
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 /** The second, longer wait before reading a rename back, when the first read does not show it. */
 var RENAME_RECHECK_MS = 8000;

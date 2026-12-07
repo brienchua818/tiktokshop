@@ -8636,6 +8636,33 @@ const PRICE_CASES = [
       eq(authState.props.SEQ_P1_F, undefined)
     })
 
+    check('rename apply: TikTok answering 0 but showing no rename changes nothing of ours', () => {
+      rnSetup({ onEdit: () => ({ code: 0, data: {} }) })
+      const out = run(JOB())
+      eq(out.status, 'not-confirmed', JSON.stringify(out))
+      eq(edits().length, 1)
+      eq(['r1', 'r2', 'r3', 'r6', 'r7'].map((id) => field(id, 'identifier')), ['JP1', 'JP2', 'JP3', 'JP6', 'JP7'])
+      eq(field('r6', 'variant'), 'JP6 Marble Cup Coaster (Dia: 10cm)')
+      eq([authState.props.SEQ_P1_F, authState.props.SEQ_P1_JP], [undefined, undefined])
+      eq(oneOffLog().some((r) => /shows none of the renames/.test(r[4])), true)
+    })
+
+    check('rename apply: only the confirmed renames reach the SKUs tab; removed rows and counters wait for all', () => {
+      // TikTok takes every name, but keeps JP7's seller_sku.
+      rnSetup({ onEdit: (body) => {
+        renameEdit(body)
+        ;[tt.v1, tt.v2].forEach((v) => v.skus.forEach((x) => { if (x.id === '9107') x.seller = 'JP7' }))
+        return { code: 0, data: {} }
+      } })
+      const out = run(JOB())
+      eq(out.status, 'partly-applied', JSON.stringify(out))
+      eq(['r3', 'r6', 'r7'].map((id) => field(id, 'identifier')), ['F3', 'F6', 'JP7'])
+      eq(field('r7', 'variant'), 'JP7 Epoxy Coaster')
+      eq(['r1', 'r2'].map((id) => field(id, 'identifier')), ['JP1', 'JP2'])
+      eq([authState.props.SEQ_P1_F, authState.props.SEQ_P1_JP], [undefined, undefined])
+      eq(oneOffLog().some((r) => /^Only 2 of 3 renames confirmed/.test(r[4])), true)
+    })
+
     check('rename apply: TikTok giving SKU 9106 a new id is logged and the row follows it', () => {
       rnSetup({ onEdit: (body) => {
         renameEdit(body)

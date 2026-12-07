@@ -59,6 +59,8 @@ var ONE_OFF_JOB = {
   removed: [1, 2]
 };
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
+/** The second, longer wait before reading a rename back, when the first read does not show it. */
+var RENAME_RECHECK_MS = 8000;
 
 // ── kind 'manuPrices' (dormant) ─────────────────────────────────────────
 // Last run: manu-prices-2026-12-07-apply-1 (7 Dec 2026), 60 of 60 Manu
@@ -517,10 +519,21 @@ function renamePlan_(job) {
         var r = renames[String(s.id)];
         if (!r) { problem('The payload changes ' + s.id + ', which is not a target. This is a bug.'); return; }
         // Put the plain restatement's name, value id and seller_sku back: the rest must match.
-        var x = JSON.parse(a);
-        x.sales_attributes[0] = plain.skus[i].sales_attributes[0];
-        x.seller_sku = plain.skus[i].seller_sku;
-        if (JSON.stringify(x) !== b) problem('The payload changes more than the name of ' + s.id + '. This is a bug.');
+        // Only value_id / value_name of the first attribute and the seller_sku
+        // may differ: its id or name, its photo and every other attribute
+        // must be exactly the plain restatement's.
+        var strip = function (sku) {
+          var x = JSON.parse(JSON.stringify(sku));
+          delete x.sales_attributes[0].value_id;
+          delete x.sales_attributes[0].value_name;
+          delete x.seller_sku;
+          return JSON.stringify(x);
+        };
+        if (strip(s) !== strip(plain.skus[i])) problem('The payload changes more than the name of ' + s.id + '. This is a bug.');
+        if (s.sales_attributes[0].value_name !== r.valueName || s.sales_attributes[0].value_id !== undefined ||
+            String(s.seller_sku || '') !== String(r.sellerSku || plain.skus[i].seller_sku || '')) {
+          problem('The payload does not carry the planned name of ' + s.id + '. This is a bug.');
+        }
       });
       if (changed !== Object.keys(renames).length) problem('The payload changes ' + changed + ' SKUs, not ' + Object.keys(renames).length + '.');
     } catch (e) {
@@ -599,17 +612,32 @@ function renameApply_(job) {
       return { status: 'refused-by-tiktok' };
     }
 
-    // Read back the version under review (where an edit shows at once) and the live one.
-    Utilities.sleep(PRICE_RECHECK_MS);
-    var after = null;
-    try { after = productVersions_(job.shop, job.listingId); } catch (e) {
-      log('Could not read the listing back: ' + (e && e.message ? e.message : e), 'error');
-    }
+    // Read back the version under review (where an edit shows at once) and the
+    // live one; once more after a longer wait if the renames do not all show,
+    // because the records follow only what the read-back confirms.
+    var readBack = function (ms) {
+      Utilities.sleep(ms);
+      try { return productVersions_(job.shop, job.listingId); } catch (e) {
+        log('Could not read the listing back: ' + (e && e.message ? e.message : e), 'error');
+        return null;
+      }
+    };
+    var showsAll = function (v) {
+      if (!v) return false;
+      var by = byTikTokId_(v.pending.skus);
+      return plan.targets.every(function (t) {
+        var s = by[t.skuId];
+        return !!s && nameKey_(s.valueName) === nameKey_(t.newName) && String(s.sellerSku || '') === t.newSellerSku;
+      });
+    };
+    var after = readBack(PRICE_RECHECK_MS);
+    if (!showsAll(after)) after = readBack(RENAME_RECHECK_MS) || after;
     var now = after ? after.pending.skus : [];
     var nowLive = after && after.buyable ? byTikTokId_(after.buyable.skus) : {};
     var nowById = byTikTokId_(now);
     var newIds = {};
     var confirmed = 0;
+    var confirmedIds = {};
     plan.targets.forEach(function (t) {
       var s = nowById[t.skuId];
       if (!s) {
@@ -619,8 +647,8 @@ function renameApply_(job) {
         }
         if (s) newIds[t.skuId] = String(s.id);
       }
-      var ok = !!s && String(s.valueName) === t.newName && String(s.sellerSku || '') === t.newSellerSku;
-      if (ok) confirmed++;
+      var ok = !!s && nameKey_(s.valueName) === nameKey_(t.newName) && String(s.sellerSku || '') === t.newSellerSku;
+      if (ok) { confirmed++; confirmedIds[t.skuId] = true; }
       var lv = s ? nowLive[String(s.id)] : null;
       log(t.oldCode + ' -> ' + t.newCode + ' | under review now: ' + (s ? '"' + s.valueName + '" [' + s.sellerSku + ']' : 'MISSING') +
         ' | live: ' + (lv ? '"' + lv.valueName + '"' : 'not yet') +
@@ -641,14 +669,29 @@ function renameApply_(job) {
       (renamedOther.length ? '. OTHERS CHANGED: ' + renamedOther.join('; ') : ''),
       (confirmed === plan.targets.length && !lost.length && !renamedOther.length) ? 'ok' : 'error');
 
-    if (!accepted && confirmed !== plan.targets.length) {
-      log('TikTok gave no clear answer and the read-back does not show every rename. The SKUs tab ' +
-        'and the counters were NOT changed; run a new preview to see where it stands.', 'error');
-      return { status: 'unclear' };
+    var all = confirmed === plan.targets.length;
+    if (!confirmed) {
+      log((accepted ? 'TikTok accepted the edit but' : 'TikTok gave no clear answer and') +
+        ' the read-back shows none of the renames. The SKUs tab and the counters were NOT changed; ' +
+        'run a new preview to see where it stands.', 'error');
+      return { status: accepted ? 'not-confirmed' : 'unclear' };
     }
 
     // ── the app's own records ──
-    var patches = plan.rows.map(function (row) {
+    // A row follows TikTok: a target's row is renamed only when the read-back
+    // shows its new name AND seller_sku, so the SKUs tab never says F6 for a
+    // variation TikTok still calls JP6. The removed rows and the counters
+    // follow only when every target is confirmed; otherwise a new preview
+    // shows what is left and a follow-up job finishes it.
+    var rowsToWrite = plan.rows.filter(function (row) {
+      return row.status === 'removed' ? all : !!confirmedIds[row.tiktokSkuId];
+    });
+    if (!all) {
+      log('Only ' + confirmed + ' of ' + plan.targets.length + ' renames confirmed: only their rows are renamed; ' +
+        'the other rows, the removed ' + String(job.from) + ' rows and the counters are left as they are. ' +
+        'Run a new preview to see where it stands.', 'error');
+    }
+    var patches = rowsToWrite.map(function (row) {
       var patch = { sku_id: row.sku_id, identifier: row.newIdentifier, variant: row.newVariant };
       if (row.newTitle !== row.title) patch.title = row.newTitle;
       if (row.tiktokSkuId && newIds[row.tiktokSkuId]) patch.tiktok_sku_id = newIds[row.tiktokSkuId];
@@ -660,8 +703,9 @@ function renameApply_(job) {
         'the rows still say ' + String(job.from) + ' and pair by sku id meanwhile.', 'error');
     }
     log('SKUs tab: ' + written + ' of ' + patches.length + ' rows renamed (' +
-      plan.rows.map(function (x) { return x.identifier + '->' + x.newIdentifier; }).join(', ') + ')',
+      rowsToWrite.map(function (x) { return x.identifier + '->' + x.newIdentifier; }).join(', ') + ')',
       written === patches.length ? 'ok' : 'error');
+    if (!all) return { status: 'partly-applied', confirmed: confirmed, written: written };
 
     // The next F on this listing is F<max+1>, and a JP typed by habit is
     // JP<max+1>: never a number an old order already carries.

@@ -13054,16 +13054,18 @@ function wordPadModel_() {
 
 /**
  * Rename the JP codes on the India marble listing to F (Brien, 7 Dec, during
- * the stream): the variations were listed under the wrong prefix. JP3 and
- * JP6-JP15 are live on TikTok; JP1 and JP2 were removed on 4 Dec and live
- * only in the SKUs tab, renamed there so a restore brings them back as F.
+ * the stream): the variations were listed under the wrong prefix. JP6-JP17
+ * are live on TikTok; JP1, JP2 and JP3 are removed and live only in the SKUs
+ * tab, renamed there so a restore brings them back as F. The preview run
+ * (rename-jp-f-2026-12-07-preview-1) showed JP3 is no longer on TikTok and
+ * JP16-JP17 were added after the job was written.
  * Preview first: read the Log, then ship the same job with a new id and
  * mode 'apply'.
  */
 var ONE_OFF_JOB = {
   kind: 'renamePrefix',
-  id: 'rename-jp-f-2026-12-07-preview-1',
-  mode: 'preview',
+  id: 'rename-jp-f-2026-12-07-apply-1',
+  mode: 'apply',
   shop: 'HZ',
   listingId: '1738746918218598382',
   // A guard against the wrong listing id: the product's title must contain it.
@@ -13072,7 +13074,6 @@ var ONE_OFF_JOB = {
   to: 'F',
   // TikTok sku id -> the number the code carries. Live on TikTok, 'pushed' in the SKUs tab.
   targets: {
-    '1738807751418284014': 3,
     '1738980679530416110': 6,
     '1738980737334937582': 7,
     '1738980805323425774': 8,
@@ -13082,10 +13083,12 @@ var ONE_OFF_JOB = {
     '1738980867558705134': 12,
     '1738980981254686702': 13,
     '1738980946939316206': 14,
-    '1738980891964573678': 15
+    '1738980891964573678': 15,
+    '1738980989801301998': 16,
+    '1738980971032578030': 17
   },
   // Removed from this listing (SKUs tab 'removed', not on TikTok): sheet only.
-  removed: [1, 2]
+  removed: [1, 2, 3]
 };
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 /** The second, longer wait before reading a rename back, when the first read does not show it. */
@@ -14532,4 +14535,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'd727af2-dirty 2026-12-07';
+var BACKEND_BUILD = '8af7fb4-dirty 2026-12-07';

@@ -22,7 +22,80 @@
  * - It never throws into the deploy trigger.
  */
 
-var ONE_OFF_JOB = { id: 'manu-prices-2026-12-07-preview-1', mode: 'preview' };
+var ONE_OFF_JOB = {
+  id: 'manu-prices-2026-12-07-apply-1',
+  mode: 'apply',
+  // Every live SKU of both listings, by TikTok SKU id, to its column T price.
+  // Matched by hand from the preview run's Log rows (job
+  // manu-prices-2026-12-07-preview-1): name and L x W against the price list,
+  // 30 distinct items per listing.
+  prices: {
+    '1738480419958392814': {
+      '1738848173376899054': 388,
+      '1738848173377488878': 388,
+      '1738848173377751022': 498,
+      '1738848173376636910': 778,
+      '1738848173377030126': 438,
+      '1738848173377619950': 768,
+      '1738480660298106862': 578,
+      '1738848173376571374': 578,
+      '1738848173376702446': 588,
+      '1738848173376767982': 358,
+      '1738848173376833518': 288,
+      '1738848173376964590': 438,
+      '1738848173377095662': 568,
+      '1738848173377161198': 588,
+      '1738848173377226734': 488,
+      '1738848173377292270': 258,
+      '1738848173377357806': 628,
+      '1738848173377423342': 698,
+      '1738848173377554414': 648,
+      '1738848173377685486': 698,
+      '1738848173377816558': 888,
+      '1738848173377882094': 888,
+      '1738848173377947630': 678,
+      '1738848173378013166': 528,
+      '1738848173378078702': 498,
+      '1738848173378144238': 468,
+      '1738848173378209774': 358,
+      '1738848173378275310': 488,
+      '1738848173378340846': 588,
+      '1738848173378406382': 488
+    },
+    '1734895631529838574': {
+      '1738847958378514414': 388,
+      '1738847958379104238': 388,
+      '1738847958379366382': 498,
+      '1738847958378252270': 778,
+      '1738847958378645486': 438,
+      '1738847958379235310': 768,
+      '1737959812713383918': 578,
+      '1738847958378186734': 578,
+      '1738847958378317806': 588,
+      '1738847958378383342': 358,
+      '1738847958378448878': 288,
+      '1738847958378579950': 438,
+      '1738847958378711022': 568,
+      '1738847958378776558': 588,
+      '1738847958378842094': 488,
+      '1738847958378907630': 258,
+      '1738847958378973166': 628,
+      '1738847958379038702': 698,
+      '1738847958379169774': 648,
+      '1738847958379300846': 698,
+      '1738847958379431918': 888,
+      '1738847958379497454': 888,
+      '1738847958379562990': 678,
+      '1738847958379628526': 528,
+      '1738847958379694062': 498,
+      '1738847958379759598': 468,
+      '1738847958379825134': 358,
+      '1738847958379890670': 488,
+      '1738847958379956206': 588,
+      '1738847958380021742': 488
+    }
+  }
+};
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 
 var MANU_SHOP = 'HZ';
@@ -133,7 +206,7 @@ function manuExplicitPlan_(prices) {
       var id = String(s.id);
       liveIds[id] = true;
       if (!(id in want)) { entry.problems.push('Live SKU ' + id + ' "' + s.valueName + '" is not in the price map.'); return; }
-      entry.rows.push({ skuId: id, name: s.valueName, sellerSku: s.sellerSku, item: manuNumberOf_(s),
+      entry.rows.push({ skuId: id, name: s.valueName, sellerSku: s.sellerSku, item: null,
         before: priceText_(s.priceAmount), after: priceText_(want[id]) });
     });
     Object.keys(want).forEach(function (id) {
@@ -171,13 +244,18 @@ function manuBlocking_(plan) {
 }
 
 /** Send the planned prices, then read them back. Returns one result per listing. */
+/** How a planned row is named in the Log: its item number, else its TikTok name. */
+function manuLabel_(c) {
+  return c.item ? '#' + c.item : String(c.name || c.skuId).replace(/\s*\(.*$/, '').slice(0, 24);
+}
+
 function manuApply_(plan, jobId) {
   plan.forEach(function (e) {
     var changes = e.rows.filter(function (r) { return cents_(r.before) !== cents_(r.after); });
     var refused = '';
     for (var i = 0; i < changes.length && !refused; i += 10) {
       var chunk = changes.slice(i, i + 10);
-      var names = chunk.map(function (c) { return '#' + (c.item || '?') + ' ' + c.skuId; }).join(', ');
+      var names = chunk.map(function (c) { return manuLabel_(c); }).join(', ');
       var r;
       try {
         r = ttFetch_(MANU_SHOP, 'post', '/product/202309/products/' + e.listing.id + '/prices/update', {},
@@ -202,12 +280,12 @@ function manuApply_(plan, jobId) {
       var s = now ? skuIn_(now.skus, c.skuId, '') : null;
       var shown = s ? priceText_(s.priceAmount) : '';
       if (cents_(shown) === cents_(c.after)) good++;
-      else bad.push('#' + c.item + ' shows ' + (shown || 'nothing') + ' (wanted ' + c.after + ')');
+      else bad.push(manuLabel_(c) + ' shows ' + (shown || 'nothing') + ' (wanted ' + c.after + ')');
     });
     logEvent_('one-off', jobId, MANU_SHOP,
       e.listing.name + ' ' + e.listing.id + ': ' + good + ' of ' + changes.length + ' changed prices confirmed live' +
       (bad.length ? '. NOT CONFIRMED: ' + bad.join('; ') : '') + (refused ? '. ' + refused : '') +
-      ' | sent: ' + changes.map(function (c) { return '#' + c.item + ' ' + c.before + '->' + c.after; }).join(', '),
+      ' | sent: ' + changes.map(function (c) { return manuLabel_(c) + ' ' + c.before + '->' + c.after; }).join(', '),
       (bad.length || refused) ? 'error' : 'ok', 3000);
   });
 }

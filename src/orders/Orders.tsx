@@ -785,10 +785,10 @@ export default function Orders({ shop }: { shop: Shop }) {
       {summary && (
         <div className="flex items-baseline gap-3 flex-wrap text-[13px] px-0.5">
           <span className="text-fg2">
-            <span className="font-semibold text-fg">{summary.total_orders}</span> orders
+            <span className="font-semibold text-fg">{countText(summary.total_orders)}</span> orders
           </span>
           <span className="text-fg2">
-            <span className="font-semibold text-fg">{summary.total_units}</span> items
+            <span className="font-semibold text-fg">{countText(summary.total_units)}</span> items
           </span>
           {/* Net: kept sales, after cancellations and refunds (total_revenue =
               sold_value), as Studio's tile. Grouped and whole, never cut: on
@@ -1217,7 +1217,16 @@ function SalesBreakdownCard({ breakdown, classic = false }: { breakdown: Breakdo
         })}
       </dl>
       {/* The same width as the rows on an iPad, so the card reads as one column. */}
-      <p className="mt-2 md:max-w-md text-[11px] leading-snug text-faint">{breakdown.note}</p>
+      {classic ? (
+        // Classic: the note behind a tap. Six lines of it at 320 px pushed
+        // Sheerah's listings two screens down (review, 7 Dec).
+        <details className="mt-1 md:max-w-md">
+          <summary className="min-h-11 flex items-center text-xs text-muted cursor-pointer">What these figures mean</summary>
+          <p className="text-[11px] leading-snug text-faint">{breakdown.note}</p>
+        </details>
+      ) : (
+        <p className="mt-2 md:max-w-md text-[11px] leading-snug text-faint">{breakdown.note}</p>
+      )}
     </section>
   )
 }

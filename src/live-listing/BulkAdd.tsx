@@ -661,6 +661,22 @@ export default function BulkAdd({
   }
 
   const pickDisabled = busy || reading !== null
+  // Classic's "Photo removed. Undo": at the foot of the sheet, or under the
+  // camera's strip while the camera is open (its "Remove it").
+  const classicUndo =
+    !studio && stripUndo?.kind === 'photo' ? (
+      <div role="status" className="flex items-center gap-2">
+        <p className="flex-1 min-w-0 text-xs text-muted">Photo removed.</p>
+        <button
+          type="button"
+          onClick={stripUndoNow}
+          disabled={busy}
+          className="min-h-11 px-3 rounded-lg border border-line text-xs text-fg2 disabled:opacity-40"
+        >
+          Undo
+        </button>
+      </div>
+    ) : null
   const overflow = roomLeft !== undefined && photos.length > roomLeft
 
   return (
@@ -769,6 +785,7 @@ export default function BulkAdd({
         identifierAt={idAt}
         onOpenChange={setCameraOpen}
         disabled={pickDisabled}
+        undo={cameraOpen ? classicUndo : null}
       />
       <input
         ref={shootRef}
@@ -882,18 +899,12 @@ export default function BulkAdd({
         </div>
       )}
 
-      {!studio && stripUndo?.kind === 'photo' && (
-        <div role="status" className="flex items-center gap-2">
-          <p className="flex-1 min-w-0 text-xs text-muted">Photo removed.</p>
-          <button
-            type="button"
-            onClick={stripUndoNow}
-            disabled={busy}
-            className="min-h-11 px-3 rounded-lg border border-line text-xs text-fg2 disabled:opacity-40"
-          >
-            Undo
-          </button>
-        </div>
+      {/* Classic's Undo pinned to the foot of the sheet, not after the list:
+          after ten rows it sat ~800 px below the view and was never seen
+          (review, 7 Dec). With the camera open it sits under the camera's
+          own strip instead (BulkCamera's undo). */}
+      {!studio && !cameraOpen && stripUndo?.kind === 'photo' && (
+        <div className="sticky bottom-0 z-10 -mx-4 px-4 py-1.5 border-t border-line2 bg-raised">{classicUndo}</div>
       )}
 
       {studio && !WORDPAD_ON && stripUndo?.kind === 'photo' && (
@@ -1095,7 +1106,8 @@ const PhotoRow = memo(function PhotoRow({
               }
             }}
             disabled={busy}
-            placeholder="design (optional)"
+            // "design (optional)" was cut to "design (optio" at 320 px in Classic.
+            placeholder={classic ? 'design' : 'design (optional)'}
             aria-label={`Design for ${identifier}`}
             aria-invalid={flagged || undefined}
             data-bulk-design={photo.id}

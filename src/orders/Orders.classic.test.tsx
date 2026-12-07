@@ -124,6 +124,10 @@ describe('Orders in Classic: gross to net', () => {
     expect(row(c, 'at_risk')).toBe('Returning2% | 2 units | −$55.45')
     expect(row(c, 'net')).toBe('Net sales85.5% | 59 units | $2,394.55')
     expect(c.textContent).toContain(b.note)
+    // Classic keeps the note behind a tap, so the listings stay near the top.
+    const why = c.querySelector('details')!
+    expect(why.open).toBe(false)
+    expect(why.textContent).toContain(b.note)
     // Net in the card is the figure on the line above it.
     expect(c.querySelector('[data-row="net"] dd:last-child')!.textContent).toBe(el.querySelector('[data-net-total]')!.textContent)
     // A percentage is one piece; an amount never wraps.
@@ -157,6 +161,13 @@ describe('Orders in Classic: gross to net', () => {
     const el = await render()
     expect(el.querySelector('[data-net-total]')!.textContent).toBe('$9,999,999.99')
     expect(row(card(el)!, 'net')).toContain('$9,999,999.99')
+  })
+
+  it('the totals line groups its counts as the card and Studio do', async () => {
+    ctl.units = 10200
+    const el = await render()
+    expect(el.textContent).toContain('10,200 items')
+    expect(el.textContent).not.toContain('10200')
   })
 
   it('a listing card names its gross only when some of it did not stay sold; its amount is grouped', async () => {

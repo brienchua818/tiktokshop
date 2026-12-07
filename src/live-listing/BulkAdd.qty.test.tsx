@@ -417,4 +417,59 @@ describe('Classic Bulk Add in its own look (7 Dec)', () => {
     const drafts = enqueue.mock.calls.map((c) => c[0] as { variant_name: string; stock: number })
     expect(drafts.map((d) => [d.variant_name, d.stock])).toEqual([['Tray', 1], ['Tray blue', 2], ['Tray', 1]])
   })
+
+  it('Undo for a removed photo is pinned to the foot of the sheet, or under the open camera', async () => {
+    setSkin('classic')
+    fakeMedia('ok')
+    await render({ initial: { name: 'Tray', price: '12', stock: '3', cost: '' } })
+    await pick(['a.jpg', 'b.jpg', 'c.jpg'])
+    await waitFor(() => qty('BRI7'))
+    await click('Remove photo BRI5')
+    // After ten rows an Undo after the list was ~800 px out of view (review, 7 Dec).
+    expect(btn('Undo')!.closest('.sticky')).not.toBeNull()
+    await click('Undo')
+    expect(el.querySelectorAll('[data-bulk-row]')).toHaveLength(3)
+    // Camera open: under its strip, and not also at the foot.
+    await click('Take photo')
+    await flush()
+    await click('Remove photo BRI6')
+    const undos = [...el.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Undo')
+    expect(undos).toHaveLength(1)
+    expect(undos[0]!.closest('[data-testid="bulk-viewfinder"]')).not.toBeNull()
+    expect(undos[0]!.closest('.sticky')).toBeNull()
+  })
+
+  it('a turn of the phone with the camera open brings the square back into view; a keyboard does not', async () => {
+    setSkin('classic')
+    fakeMedia('ok')
+    await render({ initial: { name: 'Tray', price: '12', stock: '3', cost: '' } })
+    const scrolled: Element[] = []
+    const proto = Element.prototype as unknown as { scrollIntoView?: unknown }
+    const orig = proto.scrollIntoView
+    proto.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    const w = window.innerWidth
+    const h = window.innerHeight
+    try {
+      await click('Take photo')
+      await flush()
+      const opened = scrolled.length
+      expect(opened).toBeGreaterThan(0)
+      // Height only (a keyboard on Android): left alone.
+      Object.defineProperty(window, 'innerHeight', { value: h - 300, configurable: true })
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(scrolled.length).toBe(opened)
+      // Width changes (turned on its side): the square again.
+      Object.defineProperty(window, 'innerWidth', { value: w + 200, configurable: true })
+      await act(async () => window.dispatchEvent(new Event('resize')))
+      expect(scrolled.length).toBe(opened + 1)
+      // The button column is a fixed 52 px (h-13): a min-height lost to the
+      // coarse-pointer 44 px floor in index.css (review, 7 Dec).
+      const take = btn('Take')!
+      expect(take.parentElement!.className).toContain('[&>button]:h-13')
+    } finally {
+      proto.scrollIntoView = orig
+      Object.defineProperty(window, 'innerWidth', { value: w, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: h, configurable: true })
+    }
+  })
 })

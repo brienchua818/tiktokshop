@@ -373,7 +373,7 @@ describe('Bulk Add', () => {
     await pick(el, ['a.jpg', 'b.jpg'])
     await fill(el)
     const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!
-    expect(design.placeholder).toBe('design (optional)')
+    expect(design.placeholder).toBe('design')
     await act(async () => type(design, 'peacock'))
     // The preview shows the longest name of the batch.
     expect(el.textContent).toContain('BRI6 Brass Tray peacock')

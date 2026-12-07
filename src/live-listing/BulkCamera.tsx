@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useCamera } from './useCamera'
 import { ActionButton } from './PhotoBlock'
 import FocusTap from './FocusTap'
@@ -39,6 +39,7 @@ export default function BulkCamera({
   disabled,
   onOpenChange,
   onRemove,
+  undo,
 }: {
   /** A square JPEG from the shutter. Resolves to its photo's id once its tile is in the batch. */
   onShot: (blob: Blob) => Promise<number | null | void>
@@ -58,8 +59,11 @@ export default function BulkCamera({
   onOpenChange?: (open: boolean) => void
   /** Take one photo out of the batch (the blurry hint's "Remove it"; undoable in the strip). */
   onRemove?: (id: number) => void
+  /** Classic: the removed photo's Undo, drawn under the camera's strip while it is open. */
+  undo?: ReactNode
 }) {
   const camera = useCamera(onShot, { continuous: true })
+  const classic = useSkin() !== 'studio'
   const [open, setOpen] = useState(false)
   const [flash, setFlash] = useState(0)
   const strip = useRef<HTMLDivElement | null>(null)
@@ -79,6 +83,26 @@ export default function BulkCamera({
     onOpenChange?.(open)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  // Classic, turned on its side (or back) with the camera open: the square in
+  // view again, or Done and the bottom of it end up below the sheet (review,
+  // 7 Dec). Only when the width changes: a keyboard opening on Android also
+  // resizes the window, and must not pull the square over the box being typed in.
+  useEffect(() => {
+    if (!open || !classic) return
+    let width = window.innerWidth
+    const again = () => {
+      if (window.innerWidth === width) return
+      width = window.innerWidth
+      frame.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+    window.addEventListener('resize', again)
+    window.addEventListener('orientationchange', again)
+    return () => {
+      window.removeEventListener('resize', again)
+      window.removeEventListener('orientationchange', again)
+    }
+  }, [open, classic])
 
   // The newest shot in view at the end of the strip.
   useEffect(() => {
@@ -123,7 +147,6 @@ export default function BulkCamera({
   // Backgrounded: useCamera stopped the stream. The frame stays, with a tap
   // to start again, rather than vanishing from under the operator.
   const stopped = open && !camera.live && !camera.opening
-  const classic = useSkin() !== 'studio'
 
   return (
     <div className="space-y-2">
@@ -169,6 +192,7 @@ export default function BulkCamera({
           onFallback={onFallback}
           onShutter={shutter}
           onRemove={onRemove}
+          undo={undo}
         />
       )}
 
@@ -328,6 +352,7 @@ function ClassicViewfinder({
   onFallback,
   onShutter,
   onRemove,
+  undo,
 }: {
   camera: ReturnType<typeof useCamera>
   frame: RefObject<HTMLDivElement | null>
@@ -346,6 +371,7 @@ function ClassicViewfinder({
   onFallback: () => void
   onShutter: () => void
   onRemove?: (id: number) => void
+  undo?: ReactNode
 }) {
   return (
     <div className="space-y-2" data-testid="bulk-viewfinder">
@@ -380,7 +406,7 @@ function ClassicViewfinder({
           </span>
         </div>
 
-        <div className="w-[7.5rem] sm:w-36 shrink-0 flex flex-col gap-2 [&>button]:min-h-13">
+        <div className="w-[7.5rem] sm:w-36 shrink-0 flex flex-col gap-2 [&>button]:h-13">
           <ActionButton
             onClick={onShutter}
             disabled={!camera.live || !camera.ready || disabled}
@@ -446,6 +472,7 @@ function ClassicViewfinder({
           ) : null}
         </p>
       )}
+      {undo}
     </div>
   )
 }

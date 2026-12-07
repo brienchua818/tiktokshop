@@ -149,12 +149,12 @@ export function cameraConstraints(): MediaStreamConstraints {
  * `environment` rather than `user`: the product is in front of the person, not
  * behind them. Falls back to any camera if the device has only one.
  */
-export async function openCamera(): Promise<MediaStream> {
+export async function openCamera(constraints: MediaStreamConstraints = cameraConstraints()): Promise<MediaStream> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('This device or browser does not support in-app camera capture.')
   }
   try {
-    return await navigator.mediaDevices.getUserMedia(cameraConstraints())
+    return await navigator.mediaDevices.getUserMedia(constraints)
   } catch (cause) {
     throw new Error(describeMediaError(cause, 'camera'))
   }

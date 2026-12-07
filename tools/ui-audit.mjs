@@ -452,16 +452,22 @@ const SCREENS = [
       const row = page.locator('text=I12 Clearance Sale').first()
       if (await row.count()) await row.click()
       await page.waitForTimeout(500)
-      const camera = page.getByRole('button', { name: 'Camera', exact: true }).first()
-      if (await camera.count()) await camera.click()
-      await page.waitForFunction(() => {
-        const b = [...document.querySelectorAll('button')].find((x) => x.textContent?.trim() === 'Take')
-        return b && !b.disabled
-      }, null, { timeout: 8000 }).catch(() => {})
-      const take = page.getByRole('button', { name: 'Take', exact: true }).first()
-      if (await take.count()) await take.dispatchEvent('click').catch(() => {})
-      await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
-      await page.waitForTimeout(300)
+      // Three shots in a row (the next variations): the camera is kept warm
+      // between them, so the page asks for it once (7 Dec, Chrome on iPhone
+      // showed "Camera access allowed" over the app at every picture).
+      for (let shot = 0; shot < 3; shot++) {
+        const camera = page.getByRole('button', { name: /^(Camera|Retake)$/ }).first()
+        if (await camera.count()) await camera.click()
+        await page.waitForFunction(() => {
+          const b = [...document.querySelectorAll('button')].find((x) => x.textContent?.trim() === 'Take')
+          return b && !b.disabled
+        }, null, { timeout: 8000 }).catch(() => {})
+        const take = page.getByRole('button', { name: 'Take', exact: true }).first()
+        if (await take.count()) await take.dispatchEvent('click').catch(() => {})
+        await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+        await page.waitForFunction(() => !document.querySelector('video'), null, { timeout: 8000 }).catch(() => {})
+        await page.waitForTimeout(300)
+      }
     },
   },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
@@ -952,6 +958,12 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       if (screen.fakeCamera) {
         await context.addInitScript(() => {
           window.__auditPhotos = { asked: 0, got: 0 }
+          // Every camera stream the page starts: each one is a "Camera access
+          // allowed" banner on Chrome for iPhone.
+          window.__auditStreams = 0
+          const md = navigator.mediaDevices
+          const gum = md?.getUserMedia?.bind(md)
+          if (gum) md.getUserMedia = (c) => { if (c?.video) window.__auditStreams++; return gum(c) }
           const take = globalThis.ImageCapture?.prototype?.takePhoto
           if (!take) return
           globalThis.ImageCapture.prototype.takePhoto = async function (...a) {
@@ -1139,6 +1151,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           photo: !!document.querySelector('img[alt="Product"]'),
           video: !!document.querySelector('video'),
           photos: window.__auditPhotos ?? null,
+          streams: window.__auditStreams ?? null,
           used: window.__tikshopCamera ?? null,
           enhance: window.__tikshopEnhance ? JSON.parse(JSON.stringify(window.__tikshopEnhance)) : null,
         }))
@@ -1148,6 +1161,10 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           issues.push(`single camera: the shot was not auto-enhanced (${JSON.stringify(got.enhance)})`)
         else if (got.enhance.errors) issues.push(`single camera: auto-enhance failed (${JSON.stringify(got.enhance.problems)})`)
         if (got.video) issues.push('single camera: the camera is still live after Take')
+        if (got.photos?.asked >= 3 && got.streams !== 1)
+          issues.push(`single camera: 3 shots in a row started the camera ${got.streams} times, not once (each start is a "Camera access allowed" banner on Chrome for iPhone)`)
+        else if (!got.photos || got.photos.asked < 3)
+          issues.push(`single camera: 3 shots in a row were not all taken (${got.photos?.asked ?? 0} asked)`)
         if (!got.photos || got.photos.got < 1)
           issues.push(`single camera: the shutter took no full photo (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
         else if (!got.used || got.used.still + got.used.turned < 1)

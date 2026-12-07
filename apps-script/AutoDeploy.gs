@@ -158,12 +158,19 @@ var BUILD_STAMP_RE = /^var BACKEND_BUILD = '([^'\n]*)';$/m;
  */
 function autoDeployTick(e) {
   if (!isTriggerRun_(e, DEPLOY_TRIGGER_FN)) return { status: 'refused' };
+  var result;
   try {
-    return checkForDeploy_();
+    result = checkForDeploy_();
   } catch (err) {
     console.error('auto-deploy: ' + err);
     return { status: 'error', error: String(err) };
   }
+  // A pending one-off job (OneOff.gs) runs only on code that is current, so
+  // never half way through a deploy. It never throws.
+  if (result && result.status === 'current' && typeof runOneOffJob_ === 'function') {
+    result.oneOff = runOneOffJob_();
+  }
+  return result;
 }
 
 /** The build of the code this run is executing: the project's HEAD. */

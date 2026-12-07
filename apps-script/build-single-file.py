@@ -51,6 +51,7 @@ ORDER = [
     'Export.gs',
     'AutoDeploy.gs',
     'WordPad.gs',
+    'OneOff.gs',
     'Api.gs',
 ]
 

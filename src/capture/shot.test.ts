@@ -602,6 +602,37 @@ describe('after a photo (iPad, 7 Dec: "the screen seems to zoom in")', () => {
     expect(track.applyConstraints).not.toHaveBeenCalled()
   })
 
+  it('a reading taken while the next photo is being taken is not a reshape', async () => {
+    // Bulk add: the next Take lands within the check's delay. WebKit then
+    // reports the photo format's size (here 16:9), muted, until it is done.
+    let shape = { width: 1920, height: 1440 }
+    let finish: ((b: Blob) => void) | null = null
+    let calls = 0
+    const track = {
+      readyState: 'live',
+      getSettings: () => ({ ...shape }),
+      applyConstraints: vi.fn(async () => {}),
+    }
+    installImageCapture(() => ({
+      getPhotoCapabilities: vi.fn(async () => ({ imageWidth: { max: 4032 }, imageHeight: { max: 3024 } })),
+      takePhoto: vi.fn(() => {
+        if (++calls === 1) return Promise.resolve(new Blob(['photo']))
+        shape = { width: 3840, height: 2160 }
+        return new Promise<Blob>((r) => (finish = r))
+      }),
+    }))
+    const t = track as unknown as MediaStreamTrack
+    expect(await takeStill(t)).toBeInstanceOf(Blob)
+    const next = takeStill(t, 5000)
+    await settle()
+    expect(calls).toBe(2)
+    expect(track.applyConstraints).not.toHaveBeenCalled()
+    expect(logged().filter((e) => e?.includes('to 3840x2160'))).toEqual([])
+    shape = { width: 1920, height: 1440 }
+    finish!(new Blob(['photo']))
+    await next
+  })
+
   it('a page left zoomed in after a shot goes to the Log', async () => {
     Object.defineProperty(window, 'visualViewport', { value: { scale: 1.5 }, configurable: true })
     const track = trackAround({ width: 1920, height: 1440 }, { width: 1920, height: 1440 })

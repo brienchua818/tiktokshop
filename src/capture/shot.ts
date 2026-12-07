@@ -333,7 +333,12 @@ export function reshaped(
 function afterPhoto(track: MediaStreamTrack, before: { width: number; height: number } | null): void {
   setTimeout(() => {
     if (track.readyState !== 'live') return
-    const after = shapeOf(track)
+    // While the next photo is being taken (Bulk add, quick shots) WebKit
+    // reports the photo format's size and the track is muted: that is not
+    // the preview's shape, and must neither be logged as a reshape nor
+    // "corrected" (which would switch the camera's format again mid-shoot).
+    const busy = inFlight.has(track) || track.muted === true
+    const after = busy ? null : shapeOf(track)
     if (reshaped(before, after)) {
       const reason = `preview reshaped by a photo (${before!.width}x${before!.height} to ${after!.width}x${after!.height})`
       noteProblem(reason, reason)

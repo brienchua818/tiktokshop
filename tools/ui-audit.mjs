@@ -35,6 +35,7 @@ import { chromium } from 'playwright'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
+import { doubleTapZoomable } from './double-tap-zoom.mjs'
 
 const SHOTS = process.argv.includes('--shots')
 const ROTATION_ONLY = process.argv.includes('--rotation-only')
@@ -1180,6 +1181,15 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
             issues.push(`bulk camera: Take is out of view after the shots (y ${s.top}–${s.bottom}, visible ${s.boxTop}–${s.boxBottom})`)
           else if (!s.onTop) issues.push(`bulk camera: something covers Take and takes its taps (${s.hit})`)
         }
+      }
+
+      // No control a double tap would zoom (iPad, 7 Dec: "after it takes the
+      // photo the screen seems to zoom in"). html's touch-action stops at the
+      // first box that scrolls, and both iPad cameras sit in one; with pinch
+      // locked a zoomed page cannot be pinched back (tools/double-tap-zoom.mjs).
+      {
+        const zoomable = await page.evaluate(doubleTapZoomable).catch(() => [])
+        if (zoomable.length) issues.push(`double tap zooms the page on: ${zoomable.map((z) => `"${z}"`).join(', ')}`)
       }
 
       // The single listing's camera: the shot is in the square, the camera

@@ -238,6 +238,26 @@ html {
   overscroll-behavior-x: none;
 }
 
+/* Brien, 7 Dec, on the iPad: "after it takes the photo the screen seems to
+   zoom in and my product becomes zoomed in". html's `manipulation` above
+   does not reach inside a box that scrolls: touch-action is worked out from
+   the tapped element up to the nearest scrolling box only, and that box
+   starts again from `auto` (Pointer Events, "determining supported touch
+   behavior"; WebKit Style::Adjuster, computeUsedTouchAction). On the iPad
+   both cameras sit in one: Studio's form panel (overflow-y: auto, "Studio
+   iPad" below) and the Bulk add sheet. So Camera then Take tapped quickly,
+   or Take twice, was a double tap, and Safari zoomed the page in on the
+   photo square, with pinch locked (main.tsx) so there was no way back out.
+   Every element says `manipulation` itself, so no scrolling box brings
+   double-tap zoom back. Unlayered, so it beats any utility; the inline
+   touch-action styles (Profit, the word pad) still win and are stricter.
+   Guarded by tools/double-tap-zoom.test.ts and the UI audit. */
+*,
+*::before,
+*::after {
+  touch-action: manipulation;
+}
+
 :root {
   --sa-top: env(safe-area-inset-top, 0px);
   --sa-right: env(safe-area-inset-right, 0px);

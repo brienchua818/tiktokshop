@@ -53,9 +53,12 @@ vi.mock('./still', async (orig) => ({
 }))
 vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
 import { photoStuck } from './photoSession'
+import { recordPush } from '../offline/pushlog'
 import {
+  AFTER_PHOTO_CHECK_MS,
   acquire,
   develop,
+  reshaped,
   photoSettings,
   prepareStill,
   renewStill,
@@ -542,5 +545,68 @@ describe('acquire and develop', () => {
     const shot = await acquire(video, liveTrack(), first, { burst: false })
     expect(shot).toEqual({ kind: 'frame', canvas: first })
     expect(h.grabs).toHaveLength(0)
+  })
+})
+
+describe('after a photo (iPad, 7 Dec: "the screen seems to zoom in")', () => {
+  const settle = () => new Promise((r) => setTimeout(r, AFTER_PHOTO_CHECK_MS + 50))
+  /** A track whose settings read `before` until the photo is taken, then `after`. */
+  function trackAround(before: { width: number; height: number }, after: { width: number; height: number }) {
+    let shape = before
+    const track = {
+      readyState: 'live',
+      getSettings: () => ({ ...shape }),
+      applyConstraints: vi.fn(async () => {
+        shape = before
+      }),
+    }
+    installImageCapture(() => ({
+      getPhotoCapabilities: vi.fn(async () => ({ imageWidth: { max: 4032 }, imageHeight: { max: 3024 } })),
+      takePhoto: vi.fn(async () => {
+        shape = after
+        return new Blob(['photo'])
+      }),
+    }))
+    return track
+  }
+  const logged = () => vi.mocked(recordPush).mock.calls.map((c) => c[0].error)
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'visualViewport')
+  })
+
+  it('reshaped: a change of shape, not a turn or a resize', () => {
+    expect(reshaped({ width: 1920, height: 1440 }, { width: 1920, height: 1080 })).toBe(true)
+    expect(reshaped({ width: 1920, height: 1440 }, { width: 1440, height: 1920 })).toBe(false)
+    expect(reshaped({ width: 1920, height: 1440 }, { width: 4032, height: 3024 })).toBe(false)
+    expect(reshaped(null, { width: 1920, height: 1080 })).toBe(false)
+  })
+
+  it('a preview the photo left another shape is asked back to the shape it was opened with, and logged', async () => {
+    const track = trackAround({ width: 1920, height: 1440 }, { width: 1920, height: 1080 })
+    expect(await takeStill(track as unknown as MediaStreamTrack)).toBeInstanceOf(Blob)
+    await settle()
+    expect(track.applyConstraints).toHaveBeenCalledTimes(1)
+    expect(track.applyConstraints).toHaveBeenCalledWith({
+      aspectRatio: { ideal: 4 / 3 },
+      width: { ideal: 1920 },
+      height: { ideal: 1440 },
+    })
+    expect(logged()).toContain('preview reshaped by a photo (1920x1440 to 1920x1080)')
+    expect(track.getSettings()).toEqual({ width: 1920, height: 1440 })
+  })
+
+  it('a preview that kept its shape is left alone', async () => {
+    const track = trackAround({ width: 1920, height: 1440 }, { width: 1920, height: 1440 })
+    await takeStill(track as unknown as MediaStreamTrack)
+    await settle()
+    expect(track.applyConstraints).not.toHaveBeenCalled()
+  })
+
+  it('a page left zoomed in after a shot goes to the Log', async () => {
+    Object.defineProperty(window, 'visualViewport', { value: { scale: 1.5 }, configurable: true })
+    const track = trackAround({ width: 1920, height: 1440 }, { width: 1920, height: 1440 })
+    await takeStill(track as unknown as MediaStreamTrack)
+    await settle()
+    expect(logged()).toContain('page zoomed in after a shot (x1.50)')
   })
 })

@@ -1,4 +1,4 @@
-import { grabSquare, toSquareJpeg } from './camera'
+import { cameraConstraints, grabSquare, toSquareJpeg } from './camera'
 import { sharpestIndex, sharpnessOf } from './sharpness'
 import {
   SAME_SCENE,
@@ -172,7 +172,7 @@ const reported = new Set<string>()
  * on. Counted, and sent to the backend Log once per reason per page load
  * (through the push log's failure report: the Log tab is where Brien looks).
  */
-function noteProblem(reason: string): void {
+function noteProblem(reason: string, message = `full photo not used: ${reason}`): void {
   const p = paths()
   p.problems[reason] = (p.problems[reason] ?? 0) + 1
   if (reported.has(reason)) return
@@ -186,7 +186,7 @@ function noteProblem(reason: string): void {
     probe: 'unknown',
     online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
     visibility: typeof document === 'undefined' ? 'visible' : document.visibilityState,
-    error: `full photo not used: ${reason}`,
+    error: message,
   })
 }
 
@@ -291,6 +291,72 @@ export function renewStill(track: MediaStreamTrack | null): void {
   stateFor(track)
 }
 
+/** How long after a photo settles the preview's shape and the page's zoom are looked at. */
+export const AFTER_PHOTO_CHECK_MS = 600
+
+/** A track's current frame size, from its settings; null when it does not say. */
+function shapeOf(track: MediaStreamTrack): { width: number; height: number } | null {
+  try {
+    const s = track.getSettings?.()
+    return s && s.width && s.height ? { width: s.width, height: s.height } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Did the preview change shape across a photo? Pure. Long side over short
+ * side, so turning the iPad meanwhile (which swaps width and height) is not
+ * a change; 2% either way is rounding.
+ */
+export function reshaped(
+  before: { width: number; height: number } | null,
+  after: { width: number; height: number } | null,
+): boolean {
+  if (!before || !after) return false
+  const r = (s: { width: number; height: number }) => Math.max(s.width, s.height) / Math.min(s.width, s.height)
+  return Math.abs(r(after) / r(before) - 1) > 0.02
+}
+
+/**
+ * Looked at once a photo has settled (iPad, 7 Dec: "after it takes the photo
+ * the screen seems to zoom in"). WebKit takes a full photo by switching the
+ * camera to its photo format, muted, and back (RealtimeVideoCaptureSource::
+ * dispatchNextOperation). Read from WebKit's source, the preview comes back in
+ * its own format and zoom, so nothing should change; this checks that on the
+ * device instead of trusting it. A preview that came back another shape is
+ * framed tighter by the square (object-fit: cover), which looks zoomed, and
+ * on a warm camera it would stay so: it is asked for the shape it was opened
+ * with, once, and the change goes to the Log. A page left zoomed after a shot
+ * goes to the Log too, so a real iPad says which of the two it was.
+ */
+function afterPhoto(track: MediaStreamTrack, before: { width: number; height: number } | null): void {
+  setTimeout(() => {
+    if (track.readyState !== 'live') return
+    const after = shapeOf(track)
+    if (reshaped(before, after)) {
+      const reason = `preview reshaped by a photo (${before!.width}x${before!.height} to ${after!.width}x${after!.height})`
+      noteProblem(reason, reason)
+      const asked = cameraConstraints().video
+      if (asked && typeof asked === 'object') {
+        // The shape and size it was opened with, not the facing mode: the
+        // same camera, in the same format, as when the preview first came up.
+        const { aspectRatio, width, height } = asked
+        void Promise.resolve()
+          .then(() => track.applyConstraints({ aspectRatio, width, height }))
+          .catch(() => {
+            /* the preview keeps its shape; the Log has it */
+          })
+      }
+    }
+    const scale = typeof window !== 'undefined' ? window.visualViewport?.scale : undefined
+    if (scale && scale > 1.02) {
+      const reason = `page zoomed in after a shot (x${scale.toFixed(2)})`
+      noteProblem('page zoomed in after a shot', reason)
+    }
+  }, AFTER_PHOTO_CHECK_MS)
+}
+
 /**
  * A full photo from the camera, or null for "use a video frame instead":
  * no ImageCapture here, the track has ended, a photo is already being taken
@@ -331,6 +397,7 @@ export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STIL
     return null
   }
   const settings = photoSettings(caps)
+  const shapeBefore = shapeOf(track)
   const ask = (capture: ImageCaptureLike): Promise<Blob> => {
     try {
       return Promise.resolve(capture.takePhoto(settings))
@@ -358,6 +425,7 @@ export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STIL
   native.then(
     () => {
       free()
+      afterPhoto(track, shapeBefore)
       if (gaveUp) stillFailed(track, 'slow')
       else if (firstError) noteProblem(`takePhoto failed once, retry worked (${errorName(firstError)})`)
     },

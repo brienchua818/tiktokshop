@@ -314,7 +314,7 @@ describe('useCamera', () => {
       expect(video.srcObject).toBeNull()
     })
 
-    it('a reused camera keeps its ImageCapture: one per track, a full photo at every shot', async () => {
+    it('a reused camera gets a new ImageCapture each time it is brought up, and a full photo at every shot', async () => {
       const made = vi.fn()
       const takePhoto = vi.fn(async () => new Blob(['photo']))
       ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
@@ -331,9 +331,44 @@ describe('useCamera', () => {
           await act(async () => { await out.h!.shoot() })
         }
         expect(got).toHaveLength(3)
+        // One getUserMedia (the banner fix), one ImageCapture per preview.
         expect(open).toHaveBeenCalledTimes(1)
-        expect(made).toHaveBeenCalledTimes(1)
+        expect(made).toHaveBeenCalledTimes(3)
         expect(takePhoto).toHaveBeenCalledTimes(3)
+        await act(async () => root.unmount())
+      } finally {
+        delete (globalThis as { ImageCapture?: unknown }).ImageCapture
+      }
+    })
+
+    it('an ImageCapture that goes stale once its camera is parked does not cost the next shot its full photo (7 Dec)', async () => {
+      // Models the live log: takePhoto refused on a track taken back from
+      // the park, by an ImageCapture made before it was parked.
+      let parks = 0
+      const takePhoto = vi.fn()
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        const born = parks
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = async () => {
+          takePhoto(born)
+          if (born !== parks) throw new DOMException('The associated Track is in an invalid state', 'InvalidStateError')
+          return new Blob(['photo'])
+        }
+      }
+      try {
+        const { stream } = liveStream()
+        open.mockResolvedValue(stream)
+        const { out, root, got } = await mountShooter()
+        for (let i = 0; i < 3; i++) {
+          await act(async () => { await out.h!.start() })
+          await act(async () => { await out.h!.shoot() })
+          parks++ // shoot() parked it; the next start takes it back
+        }
+        expect(got).toHaveLength(3)
+        expect(open).toHaveBeenCalledTimes(1)
+        // Every takePhoto was asked of an ImageCapture made after the last
+        // park, and none was refused (a refusal would add a retry call).
+        expect(takePhoto.mock.calls.map((c) => c[0])).toEqual([0, 1, 2])
         await act(async () => root.unmount())
       } finally {
         delete (globalThis as { ImageCapture?: unknown }).ImageCapture

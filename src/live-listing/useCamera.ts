@@ -11,7 +11,7 @@ import {
   videoTrackOf,
   waitForFrame,
 } from '../capture/camera'
-import { acquire, develop, discard, prepareStill } from '../capture/shot'
+import { acquire, develop, discard, renewStill } from '../capture/shot'
 import { blurOfBlob, looksBlurry } from '../capture/sharpness'
 import { parkCamera, takeCamera } from '../capture/warmCamera'
 
@@ -174,8 +174,10 @@ export function useCamera(
         const track = videoTrackOf(stream)
         setFocusable(canFocusAtPoint(track))
         void keepFocusing(track)
-        // The photo sizes now, not at the first Take.
-        prepareStill(track)
+        // The photo sizes now, not at the first Take, on a new ImageCapture
+        // with clean failure counts: a warm camera's track comes back here
+        // after being parked, and its old ImageCapture is not trusted.
+        renewStill(track)
       })
       .catch((e: unknown) => {
         if (cancelled) return

@@ -57,6 +57,7 @@ import {
   develop,
   photoSettings,
   prepareStill,
+  renewStill,
   sharpestFrame,
   shotPaths,
   takeStill,
@@ -168,7 +169,7 @@ describe('takeStill', () => {
     expect(await p).toBeNull()
   })
 
-  it('two failures on a camera and it stops asking that camera', async () => {
+  it('two failed shots on a camera (each asked twice: once more on a new ImageCapture) and it stops asking that camera', async () => {
     const takePhoto = vi.fn(async () => {
       throw new Error('Internal error')
     })
@@ -177,7 +178,7 @@ describe('takeStill', () => {
     expect(await takeStill(t)).toBeNull()
     expect(await takeStill(t)).toBeNull()
     expect(await takeStill(t)).toBeNull()
-    expect(takePhoto).toHaveBeenCalledTimes(2)
+    expect(takePhoto).toHaveBeenCalledTimes(4)
   })
 
   it('photo sizes are asked for when the preview comes up, once, not at the shutter', async () => {
@@ -226,6 +227,105 @@ describe('takeStill', () => {
     // Two slow photos: not asked again.
     expect(await takeStill(t, 1000)).toBeNull()
     expect(takePhoto).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('warm camera: a track reused across shots (7 Dec, "takePhoto failed" only after the release)', () => {
+  /**
+   * Models a stale ImageCapture: one made before the track was parked and
+   * taken back refuses takePhoto, as the live log showed; one made after
+   * works. `generation` is bumped by the "park and take back".
+   */
+  function staleAfterPark() {
+    let generation = 0
+    const takePhoto = vi.fn()
+    installImageCapture(() => {
+      const born = generation
+      return {
+        takePhoto: vi.fn(async () => {
+          takePhoto(born)
+          if (born !== generation) throw new DOMException('The associated Track is in an invalid state', 'InvalidStateError')
+          return new Blob(['photo'])
+        }),
+      }
+    })
+    return { park: () => generation++, takePhoto }
+  }
+
+  it('the camera brought up again gets a new ImageCapture, so its first shot is a full photo', async () => {
+    const cam = staleAfterPark()
+    const t = liveTrack()
+    renewStill(t)
+    expect(await takeStill(t)).toBeInstanceOf(Blob)
+    cam.park()
+    renewStill(t) // useCamera: the preview is up again on the parked track
+    expect(await takeStill(t)).toBeInstanceOf(Blob)
+    expect(cam.takePhoto).toHaveBeenLastCalledWith(1)
+  })
+
+  it('a refused takePhoto is asked once more on a new ImageCapture, within the same shot', async () => {
+    const cam = staleAfterPark()
+    const t = liveTrack()
+    prepareStill(t)
+    cam.park() // no renew: the shutter itself recovers
+    const photo = await takeStill(t)
+    expect(photo).toBeInstanceOf(Blob)
+    expect(cam.takePhoto.mock.calls.map((c) => c[0])).toEqual([0, 1])
+    expect(made).toHaveLength(2)
+    // And the new one is kept for the next shot.
+    expect(await takeStill(t)).toBeInstanceOf(Blob)
+    expect(made).toHaveLength(2)
+  })
+
+  it('a camera given up on in one session is asked again when it is brought up again', async () => {
+    let fail = true
+    const takePhoto = vi.fn(async () => {
+      if (fail) throw new Error('Internal error')
+      return new Blob(['photo'])
+    })
+    installImageCapture(() => ({ takePhoto }))
+    const t = liveTrack()
+    renewStill(t)
+    expect(await takeStill(t)).toBeNull()
+    expect(await takeStill(t)).toBeNull()
+    expect(await takeStill(t)).toBeNull() // given up on
+    fail = false
+    renewStill(t)
+    expect(await takeStill(t)).toBeInstanceOf(Blob)
+  })
+
+  it('photo sizes are asked again for the camera brought up again', async () => {
+    const getPhotoCapabilities = vi.fn(async () => ({ imageWidth: { max: 4032 }, imageHeight: { max: 3024 } }))
+    installImageCapture(() => ({ getPhotoCapabilities }))
+    const t = liveTrack()
+    renewStill(t)
+    renewStill(t)
+    expect(getPhotoCapabilities).toHaveBeenCalledTimes(2)
+  })
+
+  it("the previous shot's photo still in flight: no overlapping takePhoto, and the new ImageCapture is made once it lands", async () => {
+    vi.useFakeTimers()
+    const finishers: ((b: Blob) => void)[] = []
+    const takePhoto = vi.fn(() => new Promise<Blob>((r) => finishers.push(r)))
+    installImageCapture(() => ({ takePhoto }))
+    const t = liveTrack()
+    renewStill(t)
+    const first = takeStill(t, 1000)
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(await first).toBeNull() // shutter gave up; the camera is still on it
+    // Parked and taken back with that photo still in flight.
+    renewStill(t)
+    expect(made).toHaveLength(1)
+    expect(await takeStill(t, 1000)).toBeNull()
+    expect(takePhoto).toHaveBeenCalledTimes(1)
+    finishers[0]!(new Blob(['late']))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(made).toHaveLength(2)
+    const next = takeStill(t, 1000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(takePhoto).toHaveBeenCalledTimes(2)
+    finishers[1]!(new Blob(['photo']))
+    expect(await next).toBeInstanceOf(Blob)
   })
 })
 

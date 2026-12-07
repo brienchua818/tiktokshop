@@ -51,7 +51,7 @@ export const STILL_MAX_H = 3024
 export const STILL_TIMEOUT_MS = 4000
 /**
  * How long the shutter waits for the camera's photo sizes, which are asked
- * for as soon as the preview is up (prepareStill), so this is normally 0.
+ * for as soon as the preview is up (renewStill), so this is normally 0.
  * Unknown sizes mean no photo this shot: asked no size, Safari picks its
  * smallest, which is worse than the frame.
  */
@@ -108,20 +108,26 @@ export function photoSettings(caps: PhotoCaps | null | undefined): Record<string
 
 interface StillState {
   capture: ImageCaptureLike
-  /** The camera's photo sizes: asked once, when the preview comes up. */
+  /** The camera's photo sizes: asked once per ImageCapture, when the preview comes up. */
   caps: Promise<PhotoCaps | null>
-  /**
-   * A takePhoto is in progress on the camera. Cleared when the camera's own
-   * call settles, not when the shutter stops waiting for it: Safari before
-   * mid-2026 rejects a second takePhoto while one is pending, and that would
-   * count against a camera that was only slow.
-   */
-  busy: boolean
   failures: number
   sceneMisses: number
 }
-/** One ImageCapture per camera track; `null` once this track has proved it cannot take usable photos. */
+/**
+ * One ImageCapture per camera track, rebuilt each time the camera is brought
+ * up again (renewStill); `null` once this track has proved it cannot take
+ * usable photos (until it is brought up again).
+ */
 const stills = new WeakMap<MediaStreamTrack, StillState | null>()
+/**
+ * A takePhoto is in progress on the camera: settles when the camera's own
+ * call does, not when the shutter stops waiting for it. Safari before
+ * mid-2026 rejects a second takePhoto while one is pending, and that would
+ * count against a camera that was only slow. Kept per TRACK, not per
+ * ImageCapture, so it holds across renewStill: a warm camera can still have
+ * the previous shot's photo in flight when the next shot starts.
+ */
+const inFlight = new WeakMap<MediaStreamTrack, Promise<void>>()
 
 function timeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -212,26 +218,33 @@ function sceneMissed(track: MediaStreamTrack | null): void {
   }
 }
 
+function newState(IC: ImageCaptureCtor, track: MediaStreamTrack): StillState | null {
+  let capture: ImageCaptureLike
+  try {
+    capture = new IC(track)
+  } catch {
+    return null
+  }
+  let caps: Promise<PhotoCaps | null>
+  try {
+    caps = timeout(Promise.resolve(capture.getPhotoCapabilities()), STILL_TIMEOUT_MS).catch(() => null)
+  } catch {
+    caps = Promise.resolve(null)
+  }
+  return { capture, caps, failures: 0, sceneMisses: 0 }
+}
+
+function imageCaptureCtor(): ImageCaptureCtor | undefined {
+  return (globalThis as { ImageCapture?: ImageCaptureCtor }).ImageCapture
+}
+
 function stateFor(track: MediaStreamTrack | null): StillState | null {
-  const IC = (globalThis as { ImageCapture?: ImageCaptureCtor }).ImageCapture
+  const IC = imageCaptureCtor()
   if (!IC || !track || track.readyState !== 'live') return null
   let state = stills.get(track)
   if (state === null) return null
   if (!state) {
-    let capture: ImageCaptureLike
-    try {
-      capture = new IC(track)
-    } catch {
-      stills.set(track, null)
-      return null
-    }
-    let caps: Promise<PhotoCaps | null>
-    try {
-      caps = timeout(Promise.resolve(capture.getPhotoCapabilities()), STILL_TIMEOUT_MS).catch(() => null)
-    } catch {
-      caps = Promise.resolve(null)
-    }
-    state = { capture, caps, busy: false, failures: 0, sceneMisses: 0 }
+    state = newState(IC, track)
     stills.set(track, state)
   }
   return state
@@ -247,21 +260,62 @@ export function prepareStill(track: MediaStreamTrack | null): void {
 }
 
 /**
+ * The camera has been brought up (again) on a preview: start it afresh, as a
+ * newly opened camera would be. Since the warm camera (capture/warmCamera.ts,
+ * 7 Dec) one track lives through many shots, each time parked with its
+ * <video> paused and detached, then taken back, re-attached and its focus
+ * re-applied. An ImageCapture made on the track's first preview is not
+ * trusted across that: a new one is made, the photo sizes are asked again,
+ * and the track's failure counts start from zero (before the warm camera
+ * every shot had a new track, so a new ImageCapture and clean counts).
+ *
+ * A photo still in flight from the previous shot is let finish on the old
+ * ImageCapture first: the new one is made when it settles, and until then
+ * the shutter takes no photo on this track (takeStill), as before.
+ * Never throws.
+ */
+export function renewStill(track: MediaStreamTrack | null): void {
+  if (!track) return
+  const pending = inFlight.get(track)
+  if (pending) {
+    void pending.then(() => {
+      if (!inFlight.has(track)) renewStill(track)
+    })
+    return
+  }
+  stills.delete(track)
+  stateFor(track)
+}
+
+/**
  * A full photo from the camera, or null for "use a video frame instead":
  * no ImageCapture here, the track has ended, a photo is already being taken
  * on this track (Safari before mid-2026 rejects a second one), the photo
  * sizes are not known yet, or it failed or took longer than `timeoutMs`.
  * Never throws.
  *
+ * A takePhoto that is refused is asked once more on a NEW ImageCapture for
+ * the same track, within the same `timeoutMs`: an ImageCapture can go stale
+ * on a camera kept warm across shots (7 Dec, "takePhoto failed" twice from a
+ * reused track, never before), and a fresh one costs nothing.
+ *
  * Failures count against the track when the camera's own call settles: a
- * rejection, or a photo that came only after the shutter gave up on it.
- * STILL_MAX_FAILURES and the track is not asked again, so a camera that
- * cannot take photos costs one or two slow shots, not every shot.
+ * rejection (of the retry too), or a photo that came only after the shutter
+ * gave up on it. STILL_MAX_FAILURES and the track is not asked again until
+ * it is brought up again (renewStill), so a camera that cannot take photos
+ * costs one or two slow shots, not every shot.
  */
 export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STILL_TIMEOUT_MS): Promise<Blob | null> {
   const state = stateFor(track)
-  if (!state || state.busy) return null
-  state.busy = true
+  if (!state || !track || inFlight.has(track)) return null
+  // Held from here: a second tap while the sizes are awaited gets null too.
+  let settle!: () => void
+  const held = new Promise<void>((r) => (settle = r))
+  inFlight.set(track, held)
+  const free = () => {
+    if (inFlight.get(track) === held) inFlight.delete(track)
+    settle()
+  }
   let caps: PhotoCaps | null | undefined
   try {
     caps = await Promise.race([state.caps, wait(CAPS_WAIT_MS).then(() => undefined)])
@@ -269,24 +323,43 @@ export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STIL
     caps = null
   }
   if (caps === undefined) {
-    state.busy = false
+    free()
     return null
   }
-  let native: Promise<Blob>
-  try {
-    native = Promise.resolve(state.capture.takePhoto(photoSettings(caps)))
-  } catch (e: unknown) {
-    native = Promise.reject(e)
+  const settings = photoSettings(caps)
+  const ask = (capture: ImageCaptureLike): Promise<Blob> => {
+    try {
+      return Promise.resolve(capture.takePhoto(settings))
+    } catch (e: unknown) {
+      return Promise.reject(e)
+    }
   }
   let gaveUp = false
+  let firstError: unknown = null
+  const native = ask(state.capture).catch((e: unknown) => {
+    // Refused: once more on a new ImageCapture, if the shutter still waits.
+    const IC = imageCaptureCtor()
+    if (gaveUp || !IC || track.readyState !== 'live' || stills.get(track) !== state) throw e
+    let capture: ImageCaptureLike
+    try {
+      capture = new IC(track)
+    } catch {
+      throw e
+    }
+    firstError = e
+    // Later shots use it too; the sizes are the ones already known.
+    state.capture = capture
+    return ask(capture)
+  })
   native.then(
     () => {
-      state.busy = false
+      free()
       if (gaveUp) stillFailed(track, 'slow')
+      else if (firstError) noteProblem(`takePhoto failed once, retry worked (${errorName(firstError)})`)
     },
-    () => {
-      state.busy = false
-      stillFailed(track, 'takePhoto failed')
+    (e: unknown) => {
+      free()
+      stillFailed(track, `takePhoto failed (${errorName(e)})`)
     },
   )
   try {
@@ -300,6 +373,16 @@ export async function takeStill(track: MediaStreamTrack | null, timeoutMs = STIL
     gaveUp = true
     return null
   }
+}
+
+/** A short, low-variety label for a rejection, for the Log: its DOMException name and message. */
+function errorName(e: unknown): string {
+  if (e instanceof Error || (typeof e === 'object' && e !== null && 'name' in e)) {
+    const { name, message } = e as { name?: unknown; message?: unknown }
+    const msg = typeof message === 'string' ? message.slice(0, 60) : ''
+    return [typeof name === 'string' ? name : 'Error', msg].filter(Boolean).join(': ')
+  }
+  return String(e).slice(0, 60)
 }
 
 function release(canvas: HTMLCanvasElement | null | undefined) {

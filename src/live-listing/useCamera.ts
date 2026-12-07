@@ -131,7 +131,7 @@ export function useCamera(
     return () => {
       alive.current = false
       // Parked, not stopped: the next variation's camera takes it back.
-      detach()
+      // (Its <video> is let go by the attach effect's cleanup.)
       parkCamera(streamRef.current)
       streamRef.current = null
     }
@@ -184,6 +184,10 @@ export function useCamera(
 
     return () => {
       cancelled = true
+      // The screen closed with the camera up: React has already cleared
+      // videoRef, so stop()'s detach could not reach this element, and it
+      // would go on holding the parked stream (review, 7 Dec).
+      if (video.srcObject === stream) detach(video)
     }
   }, [live])
 
@@ -243,8 +247,7 @@ export function useCamera(
    * Take the stream off the preview, so a parked camera plays into no
    * <video> (the element is about to go, but not before this render).
    */
-  function detach() {
-    const video = videoRef.current
+  function detach(video: HTMLVideoElement | null = videoRef.current) {
     if (!video) return
     try {
       video.pause()

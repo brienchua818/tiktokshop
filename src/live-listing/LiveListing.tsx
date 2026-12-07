@@ -120,12 +120,13 @@ export default function LiveListing({
     }
   }, [shop.shop_id])
 
-  // The load in progress, whichever started it. "Try again" goes through here
-  // too: it used to drop the cancel, so a slow retry for one brand could land
-  // its listings on the next brand's screen.
   // Leaving the listing screens: a camera kept warm between shots
   // (capture/warmCamera.ts) is switched off rather than left to time out.
   useEffect(() => leaveCameraScreens, [])
+
+  // The load in progress, whichever started it. "Try again" goes through here
+  // too: it used to drop the cancel, so a slow retry for one brand could land
+  // its listings on the next brand's screen.
   const cancelLoad = useRef<() => void>(() => {})
   const reload = useCallback(() => {
     cancelLoad.current()

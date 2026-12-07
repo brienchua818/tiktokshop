@@ -963,7 +963,14 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           window.__auditStreams = 0
           const md = navigator.mediaDevices
           const gum = md?.getUserMedia?.bind(md)
-          if (gum) md.getUserMedia = (c) => { if (c?.video) window.__auditStreams++; return gum(c) }
+          // And their camera tracks, to check a parked camera really goes off.
+          window.__auditTracks = []
+          if (gum) md.getUserMedia = async (c) => {
+            if (c?.video) window.__auditStreams++
+            const s = await gum(c)
+            window.__auditTracks.push(...s.getVideoTracks())
+            return s
+          }
           const take = globalThis.ImageCapture?.prototype?.takePhoto
           if (!take) return
           globalThis.ImageCapture.prototype.takePhoto = async function (...a) {
@@ -1165,6 +1172,18 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           issues.push(`single camera: 3 shots in a row started the camera ${got.streams} times, not once (each start is a "Camera access allowed" banner on Chrome for iPhone)`)
         else if (!got.photos || got.photos.asked < 3)
           issues.push(`single camera: 3 shots in a row were not all taken (${got.photos?.asked ?? 0} asked)`)
+        // A reused camera keeps taking full photos (its ImageCapture is kept per track).
+        if (got.photos?.asked >= 3 && got.photos.got < 3)
+          issues.push(`single camera: ${got.photos.got} of 3 shots on the reused camera were full photos`)
+        // The camera kept warm is still on, and pagehide switches it off.
+        const off = await page.evaluate(() => {
+          const tracks = window.__auditTracks ?? []
+          const before = tracks.filter((t) => t.readyState === 'live').length
+          window.dispatchEvent(new Event('pagehide'))
+          return { before, after: tracks.filter((t) => t.readyState === 'live').length }
+        })
+        if (off.before !== 1) issues.push(`single camera: ${off.before} camera tracks on after the shots, not the 1 kept warm`)
+        if (off.after !== 0) issues.push(`single camera: ${off.after} camera tracks still on after pagehide`)
         if (!got.photos || got.photos.got < 1)
           issues.push(`single camera: the shutter took no full photo (asked ${got.photos?.asked ?? 0}); it fell back to copying the preview`)
         else if (!got.used || got.used.still + got.used.turned < 1)

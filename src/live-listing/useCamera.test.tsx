@@ -291,6 +291,54 @@ describe('useCamera', () => {
       expect(track.stop).toHaveBeenCalledTimes(1)
       expect(hasParkedCamera()).toBe(false)
     })
+
+    // Review, 7 Dec: React clears videoRef before an unmount's effect
+    // cleanups run, so the screen closing with the camera up left its
+    // <video> holding the parked stream.
+    it('closing the screen with the camera up parks the stream with no <video> holding it', async () => {
+      const held = new WeakMap<HTMLMediaElement, unknown>()
+      Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+        configurable: true,
+        get(this: HTMLMediaElement) { return held.get(this) ?? null },
+        set(this: HTMLMediaElement, v: unknown) { held.set(this, v) },
+      })
+      const { stream, track } = liveStream()
+      open.mockResolvedValue(stream)
+      const { out, root } = await mountShooter()
+      await act(async () => { await out.h!.start() })
+      const video = out.h!.videoRef.current!
+      expect(video.srcObject).toBe(stream)
+      await act(async () => root.unmount())
+      expect(hasParkedCamera()).toBe(true)
+      expect(track.stop).not.toHaveBeenCalled()
+      expect(video.srcObject).toBeNull()
+    })
+
+    it('a reused camera keeps its ImageCapture: one per track, a full photo at every shot', async () => {
+      const made = vi.fn()
+      const takePhoto = vi.fn(async () => new Blob(['photo']))
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        made()
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = takePhoto
+      }
+      try {
+        const { stream } = liveStream()
+        open.mockResolvedValue(stream)
+        const { out, root, got } = await mountShooter()
+        for (let i = 0; i < 3; i++) {
+          await act(async () => { await out.h!.start() })
+          await act(async () => { await out.h!.shoot() })
+        }
+        expect(got).toHaveLength(3)
+        expect(open).toHaveBeenCalledTimes(1)
+        expect(made).toHaveBeenCalledTimes(1)
+        expect(takePhoto).toHaveBeenCalledTimes(3)
+        await act(async () => root.unmount())
+      } finally {
+        delete (globalThis as { ImageCapture?: unknown }).ImageCapture
+      }
+    })
   })
 
   describe('continuous: review, 5 Dec', () => {

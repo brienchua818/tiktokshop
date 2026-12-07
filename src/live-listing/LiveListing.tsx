@@ -6,6 +6,7 @@ import ListingDetail from './ListingDetail'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
 import { useSkin } from '../lib/skin'
+import { leaveCameraScreens } from '../capture/warmCamera'
 
 /**
  * Pick the factory livestream to list against, or add a new one.
@@ -118,6 +119,10 @@ export default function LiveListing({
       current = false
     }
   }, [shop.shop_id])
+
+  // Leaving the listing screens: a camera kept warm between shots
+  // (capture/warmCamera.ts) is switched off rather than left to time out.
+  useEffect(() => leaveCameraScreens, [])
 
   // The load in progress, whichever started it. "Try again" goes through here
   // too: it used to drop the cancel, so a slow retry for one brand could land

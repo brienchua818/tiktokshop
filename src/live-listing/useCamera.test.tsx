@@ -44,6 +44,7 @@ vi.mock('../capture/still', async (orig) => ({
 }))
 vi.mock('../offline/pushlog', () => ({ recordPush: vi.fn() }))
 import { useCamera } from './useCamera'
+import { CAMERA_IDLE_MS, hasParkedCamera, releaseParkedCamera } from '../capture/warmCamera'
 
 function fakeStream() {
   const track = { stop: vi.fn() }
@@ -71,6 +72,8 @@ describe('useCamera', () => {
     Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', { configurable: true, get: () => null, set: () => {} })
     HTMLMediaElement.prototype.play = vi.fn(async () => {})
   })
+  // A camera kept warm by one test is not the next test's (capture/warmCamera.ts).
+  afterEach(() => releaseParkedCamera())
 
   it('a double tap opens one stream', async () => {
     const d = deferred<MediaStream>()
@@ -173,6 +176,169 @@ describe('useCamera', () => {
     vis.mockRestore()
     expect(track.stop).not.toHaveBeenCalled()
     await act(async () => root.unmount())
+  })
+
+  describe('kept warm between shots (Brien, 7 Dec: "Camera access allowed" at every picture)', () => {
+    function liveStream() {
+      const track = { stop: vi.fn(), readyState: 'live', muted: false }
+      return { stream: { getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream, track }
+    }
+    async function mountShooter(continuous = false) {
+      const got: Blob[] = []
+      const out: { h: Hook | null } = { h: null }
+      function Probe() {
+        out.h = useCamera((b) => { got.push(b) }, { continuous })
+        return out.h.live ? <video ref={out.h.videoRef} /> : null
+      }
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(<Probe />))
+      return { out, root, got }
+    }
+    beforeEach(() => {
+      wait.mockResolvedValue(undefined)
+      grab.mockReset().mockImplementation(() => ({ width: 1080, height: 1080 }))
+      enc.mockReset().mockResolvedValue(new Blob(['x']))
+    })
+
+    it('two shots in a row open the camera once; the shutter still closes the viewfinder', async () => {
+      const { stream, track } = liveStream()
+      open.mockResolvedValue(stream)
+      const { out, root, got } = await mountShooter()
+      await act(async () => { await out.h!.start() })
+      await act(async () => { await out.h!.shoot() })
+      expect(out.h!.live).toBe(false)
+      await act(async () => { await out.h!.start() })
+      expect(out.h!.live).toBe(true)
+      await act(async () => { await out.h!.shoot() })
+      expect(got).toHaveLength(2)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(track.stop).not.toHaveBeenCalled()
+      await act(async () => root.unmount())
+    })
+
+    it('Cancel, and the next variation\'s camera (another screen), reuse it too', async () => {
+      const { stream, track } = liveStream()
+      open.mockResolvedValue(stream)
+      const a = await mountShooter()
+      await act(async () => { await a.out.h!.start() })
+      await act(async () => a.out.h!.stop())
+      await act(async () => { await a.out.h!.start() })
+      await act(async () => a.root.unmount())
+      const b = await mountShooter(true)
+      await act(async () => { await b.out.h!.start() })
+      expect(b.out.h!.live).toBe(true)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(track.stop).not.toHaveBeenCalled()
+      await act(async () => b.root.unmount())
+    })
+
+    it('the idle timeout stops the parked camera; the next shot opens a new one', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const first = liveStream()
+        const second = liveStream()
+        open.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream)
+        const { out, root } = await mountShooter()
+        await act(async () => { await out.h!.start() })
+        await act(async () => out.h!.stop())
+        await act(async () => { vi.advanceTimersByTime(CAMERA_IDLE_MS) })
+        expect(first.track.stop).toHaveBeenCalledTimes(1)
+        await act(async () => { await out.h!.start() })
+        expect(open).toHaveBeenCalledTimes(2)
+        await act(async () => root.unmount())
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('a hidden page stops the parked camera', async () => {
+      const { stream, track } = liveStream()
+      open.mockResolvedValue(stream)
+      const { out, root } = await mountShooter()
+      await act(async () => { await out.h!.start() })
+      await act(async () => out.h!.stop())
+      const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+      vis.mockRestore()
+      expect(track.stop).toHaveBeenCalledTimes(1)
+      await act(async () => root.unmount())
+    })
+
+    it('an ended track is not reused', async () => {
+      const first = liveStream()
+      const second = liveStream()
+      open.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream)
+      const { out, root } = await mountShooter()
+      await act(async () => { await out.h!.start() })
+      await act(async () => out.h!.stop())
+      first.track.readyState = 'ended'
+      await act(async () => { await out.h!.start() })
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(first.track.stop).toHaveBeenCalled()
+      expect(out.h!.live).toBe(true)
+      await act(async () => root.unmount())
+    })
+
+    it('Back while "Starting…" still stops the stream, rather than parking it', async () => {
+      const d = deferred<MediaStream>()
+      open.mockReturnValue(d.promise)
+      const { out, root } = await mountShooter()
+      let a!: Promise<void>
+      await act(async () => { a = out.h!.start() })
+      await act(async () => root.unmount())
+      const { stream, track } = liveStream()
+      await act(async () => { d.resolve(stream); await a })
+      expect(track.stop).toHaveBeenCalledTimes(1)
+      expect(hasParkedCamera()).toBe(false)
+    })
+
+    // Review, 7 Dec: React clears videoRef before an unmount's effect
+    // cleanups run, so the screen closing with the camera up left its
+    // <video> holding the parked stream.
+    it('closing the screen with the camera up parks the stream with no <video> holding it', async () => {
+      const held = new WeakMap<HTMLMediaElement, unknown>()
+      Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+        configurable: true,
+        get(this: HTMLMediaElement) { return held.get(this) ?? null },
+        set(this: HTMLMediaElement, v: unknown) { held.set(this, v) },
+      })
+      const { stream, track } = liveStream()
+      open.mockResolvedValue(stream)
+      const { out, root } = await mountShooter()
+      await act(async () => { await out.h!.start() })
+      const video = out.h!.videoRef.current!
+      expect(video.srcObject).toBe(stream)
+      await act(async () => root.unmount())
+      expect(hasParkedCamera()).toBe(true)
+      expect(track.stop).not.toHaveBeenCalled()
+      expect(video.srcObject).toBeNull()
+    })
+
+    it('a reused camera keeps its ImageCapture: one per track, a full photo at every shot', async () => {
+      const made = vi.fn()
+      const takePhoto = vi.fn(async () => new Blob(['photo']))
+      ;(globalThis as { ImageCapture?: unknown }).ImageCapture = function (this: Record<string, unknown>) {
+        made()
+        this.getPhotoCapabilities = async () => ({})
+        this.takePhoto = takePhoto
+      }
+      try {
+        const { stream } = liveStream()
+        open.mockResolvedValue(stream)
+        const { out, root, got } = await mountShooter()
+        for (let i = 0; i < 3; i++) {
+          await act(async () => { await out.h!.start() })
+          await act(async () => { await out.h!.shoot() })
+        }
+        expect(got).toHaveLength(3)
+        expect(open).toHaveBeenCalledTimes(1)
+        expect(made).toHaveBeenCalledTimes(1)
+        expect(takePhoto).toHaveBeenCalledTimes(3)
+        await act(async () => root.unmount())
+      } finally {
+        delete (globalThis as { ImageCapture?: unknown }).ImageCapture
+      }
+    })
   })
 
   describe('continuous: review, 5 Dec', () => {

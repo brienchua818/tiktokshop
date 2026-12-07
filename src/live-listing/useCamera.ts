@@ -5,7 +5,6 @@ import {
   focusAtPoint,
   grabSquare,
   keepFocusing,
-  openCamera,
   stopStream,
   tapToFramePoint,
   toSquareJpeg,
@@ -14,6 +13,7 @@ import {
 } from '../capture/camera'
 import { acquire, develop, discard, prepareStill } from '../capture/shot'
 import { blurOfBlob, looksBlurry } from '../capture/sharpness'
+import { parkCamera, takeCamera } from '../capture/warmCamera'
 
 /** After a tap to focus, the shutter waits this long for the lens to get there. */
 export const FOCUS_SETTLE_MS = 400
@@ -32,7 +32,13 @@ const RING_MS = 900
  *   - `waitForFrame` decides when the shutter is armed, so "not ready yet" is
  *     a real state rather than a guess;
  *   - the stream is always released, or the phone's camera indicator stays lit
- *     and the battery drains through a three-hour stream.
+ *     and the battery drains through a three-hour stream;
+ *   - but not after every shot: Chrome on iPhone shows "Camera access allowed"
+ *     over the app each time a stream starts (Brien, 7 Dec), so a shot,
+ *     Cancel, Done or leaving the screen parks the stream (capture/
+ *     warmCamera.ts) and the next start takes it back. Parked streams are
+ *     stopped after a few idle minutes, when the page is hidden, and when
+ *     the listing screens are left.
  *
  * And the shutter takes a real photo, not a copy of the preview (Brien, 6 Dec:
  * "the photos all come out hazy"): ImageCapture.takePhoto() where the browser
@@ -124,7 +130,9 @@ export function useCamera(
     alive.current = true
     return () => {
       alive.current = false
-      stopStream(streamRef.current)
+      // Parked, not stopped: the next variation's camera takes it back.
+      // (Its <video> is let go by the attach effect's cleanup.)
+      parkCamera(streamRef.current)
       streamRef.current = null
     }
   }, [])
@@ -176,6 +184,10 @@ export function useCamera(
 
     return () => {
       cancelled = true
+      // The screen closed with the camera up: React has already cleared
+      // videoRef, so stop()'s detach could not reach this element, and it
+      // would go on holding the parked stream (review, 7 Dec).
+      if (video.srcObject === stream) detach(video)
     }
   }, [live])
 
@@ -202,7 +214,9 @@ export function useCamera(
     setFocusable(false)
     if (continuous) setOpening(true)
     try {
-      const stream = await openCamera()
+      const stream = await takeCamera()
+      // Back while "Starting…": nobody will show this stream, so it is
+      // stopped, not parked.
       if (!alive.current) {
         stopStream(stream)
         return
@@ -214,7 +228,7 @@ export function useCamera(
         stopStream(stream)
         return
       }
-      stopStream(streamRef.current)
+      if (streamRef.current !== stream) stopStream(streamRef.current)
       streamRef.current = stream
       setLive(true)
     } catch (e: unknown) {
@@ -229,12 +243,28 @@ export function useCamera(
     }
   }
 
+  /**
+   * Take the stream off the preview, so a parked camera plays into no
+   * <video> (the element is about to go, but not before this render).
+   */
+  function detach(video: HTMLVideoElement | null = videoRef.current) {
+    if (!video) return
+    try {
+      video.pause()
+      video.srcObject = null
+    } catch {
+      /* a torn-down element has nothing to detach */
+    }
+  }
+
   function stop() {
     if (continuous) {
       wanted.current = false
       setOpening(false)
     }
-    stopStream(streamRef.current)
+    // Parked for the next shot rather than stopped (capture/warmCamera.ts).
+    detach()
+    parkCamera(streamRef.current)
     streamRef.current = null
     setLive(false)
     setReady(false)

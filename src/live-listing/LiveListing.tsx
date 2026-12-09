@@ -5,6 +5,7 @@ import { MAX_SKUS_PROVEN } from '../lib/tiktok-rules'
 import ListingDetail from './ListingDetail'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
+import CopyId from '../ui/CopyId'
 import { useSkin } from '../lib/skin'
 import { leaveCameraScreens } from '../capture/warmCamera'
 
@@ -604,53 +605,5 @@ function AddListing({
         </button>
       </div>
     </div>
-  )
-}
-
-/**
- * Copies a TikTok listing ID (Brien, 29 Nov). For pasting into Seller Center
- * or a message without selecting a long number by hand. Says "Copied" for a
- * moment so a tap is seen to have worked.
- */
-function CopyId({ id }: { id: string }) {
-  const [done, setDone] = useState(false)
-  async function copy() {
-    let ok = false
-    try {
-      await navigator.clipboard.writeText(id)
-      ok = true
-    } catch {
-      // Older browsers, or no clipboard permission: the old way.
-      try {
-        const t = document.createElement('textarea')
-        t.value = id
-        t.setAttribute('readonly', '')
-        t.style.position = 'fixed'
-        t.style.opacity = '0'
-        document.body.appendChild(t)
-        t.select()
-        ok = document.execCommand('copy')
-        t.remove()
-      } catch {
-        ok = false
-      }
-    }
-    if (ok) {
-      setDone(true)
-      setTimeout(() => setDone(false), 1500)
-    }
-  }
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation()
-        void copy()
-      }}
-      aria-label={done ? `Copied TikTok ID ${id}` : `Copy TikTok ID ${id}`}
-      className="shrink-0 min-h-11 min-w-11 px-2.5 rounded-lg text-[11px] font-medium text-muted hover:text-fg hover:bg-chip2 inline-flex items-center justify-center"
-    >
-      {done ? 'Copied' : 'Copy'}
-    </button>
   )
 }

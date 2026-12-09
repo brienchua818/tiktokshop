@@ -259,24 +259,24 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-SIS-15` | Sister.gs:798 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
 | `TS-SIS-16` | Sister.gs:813 | Could not list the project\'s deployments: |
 | `TS-SIS-17` | Sister.gs:877 | The project has a file named ; the blob\'s is . Refusing. |
-| `TS-SIS-18` | Sister.gs:1001 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
-| `TS-SIS-19` | Sister.gs:1006 | The project has no versioned web-app deployment to move. |
-| `TS-SIS-20` | Sister.gs:1007 | . Refusing before any change. |
-| `TS-SIS-21` | Sister.gs:1020 | appsscript.json would change; it is never deployed this way. Refusing. |
-| `TS-SIS-22` | Sister.gs:1097 | Could not save the files: |
-| `TS-SIS-23` | Sister.gs:1107 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
-| `TS-SIS-24` | Sister.gs:1122 | Could not move web-app deployment to version : |
+| `TS-SIS-18` | Sister.gs:1029 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
+| `TS-SIS-19` | Sister.gs:1034 | The project has no versioned web-app deployment to move. |
+| `TS-SIS-20` | Sister.gs:1035 | . Refusing before any change. |
+| `TS-SIS-21` | Sister.gs:1045 | appsscript.json would change; it is never deployed this way. Refusing. |
+| `TS-SIS-22` | Sister.gs:1118 | Could not save the files: |
+| `TS-SIS-23` | Sister.gs:1128 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-SIS-24` | Sister.gs:1143 | Could not move web-app deployment to version : |
 | `TS-SIS-25` | Sister.gs:460 | The blob does not start with , or is too short to be one. |
-| `TS-SIS-26` | Sister.gs:1009 | The editor (HEAD) holds changes that are not deployed, in files this blob does not carry: . An apply saves the editor\'s files and deploys them, so it would ship those too. Deploy or undo them in the editor (or put them … |
+| `TS-SIS-26` | Sister.gs:1037 | Nothing was changed. |
 | `TS-SIS-27` | Sister.gs:717 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
-| `TS-SIS-28` | Sister.gs:1015 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
+| `TS-SIS-28` | Sister.gs:1040 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
 | `TS-SIS-29` | Sister.gs:496 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
 | `TS-SIS-30` | Sister.gs:625 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
 | `TS-SIS-31` | Sister.gs:695 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
 | `TS-SIS-32` | Sister.gs:748 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
-| `TS-SIS-33` | Sister.gs:1224 | + fail_( , + problems.join( )).message : + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ), problems.length ? : |
-| `TS-SIS-34` | Sister.gs:1052 |  |
-| `TS-SIS-35` | Sister.gs:1363 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
+| `TS-SIS-33` | Sister.gs:1245 | + fail_( , + problems.join( )).message : + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ), problems.length ? : |
+| `TS-SIS-34` | Sister.gs:1085 |  |
+| `TS-SIS-35` | Sister.gs:1424 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
 | `TS-STK-01` | Product.gs:3524 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:3235 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:3241 | That variation has no warehouse on TikTok, so its stock cannot be changed. |

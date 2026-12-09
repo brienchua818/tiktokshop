@@ -202,7 +202,12 @@ in `SISTER_ALLOWED`, one project per tick:
   - the editor holds changes that are not deployed in files the blob does not
     carry, `appsscript.json` included (`TS-SIS-26`, naming the files): an
     apply builds what goes live from the DEPLOYED version, and would
-    otherwise ship those undeployed edits;
+    otherwise ship those undeployed edits. When the editor matches one
+    deployed version but the web apps run DIFFERENT versions that differ in
+    such a file (say staff on v40, API on v39), the same code says so instead,
+    naming each web app's version and the files: nothing is undeployed, so
+    move every web app to one version by hand (Deploy > Manage deployments)
+    or publish those files too;
   - a file the blob carries was changed by hand since sister-deploy last
     applied it, in the editor or in a version Brien deployed himself
     (`TS-SIS-28`, naming the file), unless it was published with `--force`.
@@ -217,11 +222,18 @@ in `SISTER_ALLOWED`, one project per tick:
   the moment it moves. If anything fails, the undo asks EVERY deployment where
   it is (a move whose answer was lost may have landed), moves back each one
   found moved, puts the old files back, and the `undo` row says what it found.
+  A `failed` row (error, with the code) is written first, before the undo
+  starts. The in-flight record is cleared only when every deployment is back
+  on its pre-run version and no named file in the editor still holds the
+  run's code; otherwise the next tick keeps putting it back (`converge`).
   If the files are already this build and every web app already runs the
   version sister-deploy made for it, the row is `current` and nothing is made
   or moved.
 - A run Apps Script cuts off mid-apply is put right by the next tick
-  (`converge` row): carried forward when the same blob is still due, recorded
+  (`converge` row): carried forward when the same blob is still due (keeping
+  the cut-off run's record of what was live BEFORE sister-deploy touched it,
+  so a failure of the carried-forward run puts every web app and the editor
+  back to that, not to the half-applied state), recorded
   as done when every deployment had already moved, else put back (deployments
   moved back, the named files restored from the deployed version; a file
   changed since is left alone and named).
@@ -243,7 +255,7 @@ editor's copies of the files it deployed are unchanged, and logs a `drift` row
 
 Every step is a Log tab row with actor `sister-deploy` (`key`, `preview`,
 `content`, `version`, `moved`, `deploy`, `readback`, `current`, `force`,
-`undo`, `refused`, `converge`, `waiting`, `deferred`, `drift`, `state`,
+`failed`, `undo`, `refused`, `converge`, `waiting`, `deferred`, `drift`, `state`,
 `error`). 'done' is keyed on build, mode and the blob's sha256, so the same
 build string published twice is two blobs. State is one Script Property,
 `SISTER_DEPLOY`. A project whose script properties need changing still needs

@@ -16685,6 +16685,35 @@ function sisterHeadDriftText_(drift) {
   return drift.map(function (d) { return 'version ' + d.version + ': ' + d.names.join(', '); }).join('; ');
 }
 
+/**
+ * The TS-SIS-26 text, for the case that holds. When the editor matches one
+ * deployed version and another web app runs a version that differs from it,
+ * nothing is undeployed: the web apps run different versions, and only
+ * putting them on one version (or publishing those files) clears it. Only
+ * when the editor matches NO deployed version does it hold undeployed edits.
+ */
+function sisterHeadDriftMessage_(a) {
+  var clean = a.versions.filter(function (v) {
+    return !a.headDrift.some(function (d) { return d.version === v; });
+  });
+  if (clean.length) {
+    var runs = a.webApps.map(function (d) { return d.id + ' (' + (d.description || 'web app') + ') runs v' + d.version; }).join(', ');
+    var differs = a.headDrift.map(function (d) {
+      return 'v' + d.version + ' differs from v' + clean[0] + ' in ' + d.names.join(', ');
+    }).join('; ');
+    return { split: true, text: 'The web-app deployments run different versions: ' + runs + '. ' + differs +
+      ', files this blob does not carry; the editor matches v' + clean[0] + ', so nothing is undeployed, but an apply ' +
+      'puts every web app on one new version and would change those files on the ones not on v' + clean[0] + '. ' +
+      'Move every web app to the same version by hand first (Apps Script editor > Deploy > Manage deployments: ' +
+      'edit each, pick one version), or put those files in delivery-scheduler and publish them with the rest; ' +
+      'then publish again.' };
+  }
+  return { split: false, text: 'The editor (HEAD) holds changes that are not deployed, in files this blob does not ' +
+    'carry: ' + sisterHeadDriftText_(a.headDrift) + '. An apply saves the editor\'s files and deploys them, so it ' +
+    'would ship those too. Deploy or undo them in the editor (or put them in delivery-scheduler and publish them), ' +
+    'then publish again.' };
+}
+
 function sisterPreview_(p, verified) {
   var st = (readSisterState_().projects || {})[p.scriptId] || {};
   var a = sisterAssess_(p, verified, st);
@@ -16696,8 +16725,7 @@ function sisterPreview_(p, verified) {
   if (!a.webApps.length) refusals.push('TS-SIS-19: no versioned web-app deployment');
   if (a.idProblem) refusals.push('TS-SIS-20: ' + a.idProblem);
   if (a.headDrift.length) {
-    refusals.push('TS-SIS-26: the editor holds changes that are not deployed, in files this blob does not carry (' +
-      sisterHeadDriftText_(a.headDrift) + ')');
+    refusals.push('TS-SIS-26: ' + sisterHeadDriftMessage_(a).text);
   }
   if (a.handEdits.length) {
     refusals.push('TS-SIS-28' + (verified.force ? ' overridden by --force' : '') + ': changed by hand since ' +
@@ -16727,10 +16755,7 @@ function sisterApply_(p, verified, t0) {
   if (!webApps.length) throw fail_('TS-SIS-19', 'The project has no versioned web-app deployment to move.');
   if (a.idProblem) throw fail_('TS-SIS-20', a.idProblem + '. Refusing before any change.');
   if (a.headDrift.length) {
-    throw fail_('TS-SIS-26', 'The editor (HEAD) holds changes that are not deployed, in files this blob does not ' +
-      'carry: ' + sisterHeadDriftText_(a.headDrift) + '. An apply saves the editor\'s files and deploys them, so it ' +
-      'would ship those too. Deploy or undo them in the editor (or put them in delivery-scheduler and publish them), ' +
-      'then publish again. Nothing was changed.');
+    throw fail_('TS-SIS-26', sisterHeadDriftMessage_(a).text + ' Nothing was changed.');
   }
   if (a.handEdits.length && !verified.force) {
     throw fail_('TS-SIS-28', 'Changed by hand since sister-deploy last applied it (Brien edited it in the editor): ' +
@@ -16760,52 +16785,49 @@ function sisterApply_(p, verified, t0) {
     sisterLog_(p, 'force', 'published with --force: overwriting what was changed by hand: ' + a.handEdits.join(', '), 'warn');
   }
   var headPlan = sisterNextFiles_(a.head, verified.files);
-  var original = a.head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
-  var originalHashes = {};
-  verified.files.forEach(function (f) { originalHashes[f.name] = sisterFileHash_(a.head, f.name); });
+  // A run of this very blob that Apps Script cut off: its record says what was live BEFORE sister-deploy
+  // touched anything, so it is kept as it is. Re-marking it from the half-applied project would make the
+  // undo put things back to the half-applied state (a web app left on the new build, the editor holding
+  // undeployed files) and then call that 'as it was'.
+  var prior = st.inflight && st.inflight.key === k ? st.inflight : null;
+  var inf = prior || { key: k, build: p.build, at: Date.now(), base: a.versions[0], deployed: deployedMap,
+    names: verified.files.map(function (f) { return f.name; }), original: {}, newHashes: newHashes };
+  if (!prior) verified.files.forEach(function (f) { inf.original[f.name] = sisterFileHash_(a.head, f.name); });
+  // The editor's files as this run found them: what its own undo puts back. A carried-forward run did not see
+  // them (the cut-off run had saved over them), so its undo restores from the version that was live (inf.base).
+  var original = prior ? null : a.head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
   // In flight BEFORE the first write: a run Apps Script ends here is put right by the next (sisterConverge_).
   var marked = saveSisterState_(function (s) {
     s.projects = s.projects || {};
     var x = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
-    x.inflight = { key: k, build: p.build, at: Date.now(), base: a.versions[0], deployed: deployedMap,
-      names: verified.files.map(function (f) { return f.name; }), original: originalHashes, newHashes: newHashes };
+    if (x.inflight && x.inflight.key === k) { x.inflight.carried = (Number(x.inflight.carried) || 0) + 1; return; }
+    x.inflight = inf;
   });
   if (!marked) throw fail_('TS-SIS-34', 'Could not record the run as in flight (Script Properties did not save); nothing was written.');
+  if (prior) {
+    sisterLog_(p, 'converge', 'carrying forward a run of this blob that was cut off (started ' +
+      new Date(Number(prior.at) || Date.now()).toISOString() + '); what was live before it: ' +
+      Object.keys(prior.deployed || {}).map(function (id) { return id + ' v' + prior.deployed[id]; }).join(', ') +
+      '. A failure now puts everything back to that.', 'ok');
+  }
 
   var version = 0;
-  var wrote = false;
   var moved = [];
   function undo(err) {
     err.retry = false; // past the first write: a refusal, never a quiet retry
-    var found = [];
-    var allBack = true;
-    // Every deployment is asked where it is: a move whose answer was lost may have landed.
-    webApps.forEach(function (d) {
-      var now = 0;
-      try {
-        var g = sisterApi_(p.scriptId, 'get', '/deployments/' + encodeURIComponent(d.id));
-        now = g.ok && g.body && g.body.deploymentConfig ? Number(g.body.deploymentConfig.versionNumber) || 0 : 0;
-      } catch (e1) { now = 0; }
-      if (now === d.version) {
-        found.push(d.id + ' on v' + d.version + ' (as it was)');
-        return;
-      }
-      var back;
-      try { back = sisterMove_(p, d, d.version); } catch (e2) { back = { ok: false, status: 0, body: null, text: e2.message }; }
-      if (!back.ok) allBack = false;
-      found.push(d.id + ' found on ' + (now ? 'v' + now : 'an unreadable version') +
-        (back.ok ? ', put back on v' + d.version : ', NOT put back (wanted v' + d.version + '): ' + apiReason_(back)));
-    });
-    if (wrote) {
-      try {
-        var r = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: original });
-        found.push(r.ok ? 'the old files put back' : 'the old files NOT put back: ' + apiReason_(r));
-        if (!r.ok) allBack = false;
-      } catch (e3) { found.push('the old files NOT put back: ' + e3.message); allBack = false; }
-    }
+    // The failure is in the Log before anything else is tried: a run cut off inside the undo still says why.
+    sisterLog_(p, 'failed', '[' + codeOf_(err) + '] ' + err.message + ' | undoing: putting back what was live before ' +
+      'this blob (' + Object.keys(inf.deployed || {}).map(function (id) { return id + ' v' + inf.deployed[id]; }).join(', ') + ')', 'error');
+    var back = sisterPutBack_(p, inf, webApps, original);
+    var found = back.notes;
+    var allBack = back.allBack;
+    // Cleared only when every deployment is on its pre-run version and no named file still holds this
+    // run's code; else sisterConverge_ keeps at it on later ticks.
     if (allBack) saveSisterState_(function (s) { var x = (s.projects || {})[p.scriptId]; if (x) x.inflight = null; });
     sisterLog_(p, 'undo', '[' + codeOf_(err) + '] ' + err.message + ' | moved before the failure: ' +
-      (moved.length ? moved.map(function (m) { return m.dep.id + ' v' + m.from + '->v' + m.to; }).join(', ') : 'none') +
+      (moved.length ? moved.map(function (m) {
+        return m.dep.id + ' v' + m.from + '->v' + m.to + (m.already ? (prior ? ' (by the cut-off run)' : ' (already)') : '');
+      }).join(', ') : 'none') +
       ' | found: ' + found.join('; ') + (allBack ? '' : ' | NOT everything is back: the next run tries again') +
       (version ? ' | version ' + version + ' kept for the retry (no new version then)' : ''), 'error');
     return err;
@@ -16813,7 +16835,6 @@ function sisterApply_(p, verified, t0) {
 
   try {
     if (headPlan.changed.length) {
-      wrote = true;
       var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: headPlan.files });
       if (!put.ok) throw fail_('TS-SIS-22', 'Could not save the files: ' + apiReason_(put));
     }
@@ -16836,7 +16857,7 @@ function sisterApply_(p, verified, t0) {
     webApps.forEach(function (d) {
       if (d.version === version) {
         sisterLog_(p, 'moved', d.id + ' already on v' + version + ' (' + (moved.length + 1) + ' of ' + webApps.length + ')', 'ok');
-        moved.push({ dep: d, from: d.version, to: version, already: true });
+        moved.push({ dep: d, from: Number((inf.deployed || {})[d.id]) || d.version, to: version, already: true });
         return;
       }
       var r = sisterMove_(p, d, version);
@@ -16951,6 +16972,74 @@ function sisterReadBack_(p, files, webApps, version) {
 // ── a run that ended early ─────────────────────────────────────────────
 
 /**
+ * Put a project back to what in-flight record `inf` says was live before
+ * sister-deploy touched it. Shared by an apply's own undo and by
+ * sisterConverge_, so both end in the same place:
+ *   - every deployment in inf.deployed is ASKED where it is (a move whose
+ *     answer was lost may have landed) and moved back when it is off the
+ *     version it was on before the run;
+ *   - every named file that still holds what the run saved (inf.newHashes)
+ *     is restored: from `sourceFiles` (the editor as the failing run found
+ *     it) when given, else from the version that was live (inf.base). A file
+ *     changed by someone since is left alone, and said so.
+ * Returns { notes, allBack }; allBack is false while anything is not back
+ * (the caller then keeps the record, and a later tick tries again).
+ */
+function sisterPutBack_(p, inf, webApps, sourceFiles) {
+  var notes = [];
+  var allBack = true;
+  Object.keys(inf.deployed || {}).forEach(function (id) {
+    var was = Number(inf.deployed[id]);
+    var known = (webApps || []).filter(function (x) { return x.id === id; })[0] || null;
+    var now = 0;
+    var cfg = null;
+    try {
+      var g = sisterApi_(p.scriptId, 'get', '/deployments/' + encodeURIComponent(id));
+      if (g.status === 404) { notes.push(id + ' not found'); allBack = false; return; }
+      cfg = g.ok && g.body && g.body.deploymentConfig ? g.body.deploymentConfig : null;
+      now = cfg ? Number(cfg.versionNumber) || 0 : 0;
+    } catch (e1) { now = 0; }
+    if (now === was) { notes.push(id + ' on v' + was + ' (as it was)'); return; }
+    var dep = known || { id: id, manifestFileName: (cfg && cfg.manifestFileName) || 'appsscript', description: (cfg && cfg.description) || '' };
+    var back;
+    try { back = sisterMove_(p, dep, was); } catch (e2) { back = { ok: false, status: 0, body: null, text: e2.message }; }
+    if (!back.ok) allBack = false;
+    notes.push(id + ' found on ' + (now ? 'v' + now : 'an unreadable version') +
+      (back.ok ? ', put back on v' + was : ', NOT put back (wanted v' + was + '): ' + apiReason_(back)));
+  });
+  try {
+    var head = sisterContent_(p);
+    var restore = [];
+    (inf.names || []).forEach(function (name) {
+      var h = sisterFileHash_(head, name);
+      if (h === (inf.original || {})[name]) return;            // never changed, or already back
+      if (h !== (inf.newHashes || {})[name]) { notes.push(name + ' left as it is (changed since the run)'); return; }
+      restore.push(name);
+    });
+    if (restore.length) {
+      var src = sourceFiles || sisterContent_(p, inf.base);
+      var next = head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
+      restore.forEach(function (name) {
+        var b = src.filter(function (f) { return f.name === name; })[0];
+        var at = -1;
+        next.forEach(function (f, i) { if (f.name === name) at = i; });
+        if (b && at >= 0) next[at] = { name: b.name, type: b.type, source: b.source };
+        else if (b) next.push({ name: b.name, type: b.type, source: b.source });
+        else if (at >= 0) next.splice(at, 1);
+      });
+      var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: next });
+      var from = sourceFiles ? 'as this run found them' : 'as in v' + inf.base;
+      if (put.ok) notes.push(restore.join(', ') + ' put back ' + from);
+      else { allBack = false; notes.push(restore.join(', ') + ' NOT put back: ' + apiReason_(put)); }
+    }
+  } catch (e3) {
+    allBack = false;
+    notes.push('the editor\'s files NOT put back: ' + String((e3 && e3.message) || e3).slice(0, 200));
+  }
+  return { notes: notes, allBack: allBack };
+}
+
+/**
  * A project left in flight whose blob is no longer due (another build
  * published, or it is backing off after a refusal). Either the interrupted
  * apply had finished (every deployment on its version: recorded as done) or
@@ -16985,37 +17074,9 @@ function sisterConverge_(scriptId, now) {
         '. Recorded as done; nothing moved.', 'ok');
       return { status: 'converged', direction: 'forward', version: pend };
     }
-    var notes = [];
-    var allBack = true;
-    ids.forEach(function (id) {
-      var was = Number(inf.deployed[id]);
-      var d = webApps.filter(function (x) { return x.id === id; })[0];
-      if (!d) { notes.push(id + ' not found'); allBack = false; return; }
-      if (d.version === was) { notes.push(id + ' on v' + was + ' (as it was)'); return; }
-      var back = sisterMove_(p, d, was);
-      if (!back.ok) allBack = false;
-      notes.push(id + ' found on v' + d.version + (back.ok ? ', put back on v' + was : ', NOT put back: ' + apiReason_(back)));
-    });
-    var head = sisterContent_(p);
-    var base = sisterContent_(p, inf.base);
-    var next = head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
-    var restored = [];
-    (inf.names || []).forEach(function (name) {
-      var h = sisterFileHash_(next, name);
-      if (h === (inf.original || {})[name]) return;            // never changed, or already back
-      if (h !== (inf.newHashes || {})[name]) { notes.push(name + ' left as it is (changed since the cut-off run)'); return; }
-      var b = base.filter(function (f) { return f.name === name; })[0];
-      var at = -1;
-      next.forEach(function (f, i) { if (f.name === name) at = i; });
-      if (b && at >= 0) next[at] = { name: b.name, type: b.type, source: b.source };
-      else if (!b && at >= 0) next.splice(at, 1);
-      restored.push(name);
-    });
-    if (restored.length) {
-      var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: next });
-      if (put.ok) notes.push(restored.join(', ') + ' put back as in v' + inf.base);
-      else { allBack = false; notes.push(restored.join(', ') + ' NOT put back: ' + apiReason_(put)); }
-    }
+    var back = sisterPutBack_(p, inf, webApps, null);
+    var notes = back.notes;
+    var allBack = back.allBack;
     saveSisterState_(function (s) {
       var x = s.projects[scriptId];
       if (allBack) x.inflight = null; else x.inflight.restoreAt = now;
@@ -17955,4 +18016,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '6884286-dirty 2026-12-09';
+var BACKEND_BUILD = '1ef017d-dirty 2026-12-09';

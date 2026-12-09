@@ -12469,7 +12469,7 @@ console.log('\nword pad')
     eq(w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber, 40, 'STAFF back on v40')
     eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'old files back')
     const undo = w.rows().filter((x) => x[2] === 'undo')[0]
-    eq(/moved before the failure: STAFF v40->v51 \| found: STAFF found on v51, put back on v40; API on v40 \(as it was\); the old files put back \| version 51 kept for the retry/.test(undo[4]), true, undo[4])
+    eq(/moved before the failure: STAFF v40->v51 \| found: STAFF found on v51, put back on v40; API on v40 \(as it was\); Code, PageJtCreate, PageJtWatch put back as this run found them \| version 51 kept for the retry/.test(undo[4]), true, undo[4])
     eq(w.state().projects[SCHED].inflight, null, 'everything back: not in flight')
     eq(w.state().projects[SCHED].pending, { key: DONE(w), version: 51 })
     eq(w.state().projects[SCHED].failed, DONE(w))
@@ -12937,6 +12937,131 @@ console.log('\nword pad')
     w.manifest = { format: 'sister-deploy-v1', projects: [Object.assign({}, w.entry, { build: 'other', blobSha256: 'f'.repeat(64) })] }
     eq(gs.runSisterDeploy_().status, 'current', 'waits for the put-back instead')
     eq(w.writes().length, n)
+  })
+
+  // ── third review: a run cut off, carried forward, and failing then ends where sister-deploy started ──
+  const liveOf = (w) => ['STAFF', 'API'].map((id) => versionOf(w, id))
+  const codeIn = (files) => files.filter((f) => f.name === 'Code')[0].source
+  // A world whose faults can be changed between ticks (w.fault), cut off right before `at` on tick 1.
+  function cutOffThen(at, o2) {
+    let snap = null
+    const w = sisterWorld(Object.assign({ fail: (key, ww) => (ww.fault ? ww.fault(key, ww) : false) }, o2 || {}))
+    if (o2 && o2.v39) w.versionFiles[39] = o2.v39
+    w.fault = (key, ww) => {
+      if (key === at && !snap) { snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(ww.files)), deps: JSON.parse(JSON.stringify(ww.deps)), rows: ww.logRows.length }; return true }
+      return false
+    }
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    setState((st) => { st.busyUntil = 0 })
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps); w.logRows.length = snap.rows
+    w.fault = null
+    return w
+  }
+
+  check('sister #7b: killed after the first move, the carried-forward run fails the second: both web apps back on their pre-run versions, the editor too', () => {
+    const w = cutOffThen('put /deployments/API', { deps: [dep('STAFF', 40), dep('API', 39)], v39: projectFiles() })
+    eq(liveOf(w), [51, 39], 'the cut-off: STAFF moved, API not')
+    eq(sched(w).inflight.deployed, { STAFF: 40, API: 39 })
+    let seen = null
+    w.fault = (key) => { if (key === 'put /deployments/API' && !seen) { seen = sched(w).inflight; return true } return false }
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24')
+    eq(seen.deployed, { STAFF: 40, API: 39 }, 'the carried-forward run kept the record of what was live before sister-deploy')
+    eq(liveOf(w), [40, 39], 'every web app back where it was before sister-deploy touched it')
+    eq(codeIn(w.files), projectFiles()[1].source, 'the editor holds the pre-run code again (as in v40)')
+    eq(sched(w).inflight, null, 'all back: cleared')
+    const undo = w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]
+    eq(/STAFF found on v51, put back on v40; API on v39 \(as it was\); Code, PageJtCreate, PageJtWatch put back as in v40/.test(undo), true, undo)
+    eq(/moved before the failure: STAFF v40->v51 \(by the cut-off run\) \|/.test(undo), true, undo)
+    eq(w.rows().some((x) => x[2] === 'converge' && /carrying forward a run of this blob that was cut off.*STAFF v40, API v39/.test(x[4])), true)
+  })
+
+  check('sister #7b: killed after the content PUT, the carried-forward run fails POST /versions: the editor is put back (triggers run the live code)', () => {
+    const w = cutOffThen('post /versions')
+    eq(codeIn(w.files), newFiles[0].source, 'the cut-off: the editor holds the new files')
+    w.fault = (key) => key === 'post /versions'
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'HEAD equals the live v40 again')
+    eq(liveOf(w), [40, 40])
+    eq(sched(w).inflight, null)
+    eq(/Code, PageJtCreate, PageJtWatch put back as in v40/.test(w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]), true)
+    // the retry after the back-off applies, and is not mistaken for a hand edit (TS-SIS-28)
+    w.fault = null
+    setState((st) => { st.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, liveOf(w)], ['applied', [51, 51]])
+    eq(w.rows().some((x) => /TS-SIS-28/.test(x[4])), false)
+  })
+
+  check('sister #7b: a carried-forward run whose put-back of the editor fails keeps the record; the next tick restores it', () => {
+    const w = cutOffThen('post /versions')
+    let restoreFails = true
+    w.fault = (key) => key === 'post /versions' || (restoreFails && key === 'put /content')
+    gs.runSisterDeploy_()
+    eq(codeIn(w.files), newFiles[0].source, 'not put back yet')
+    eq(!!sched(w).inflight, true, 'still in flight while the editor holds this run\'s code')
+    eq(/NOT everything is back/.test(w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]), true)
+    restoreFails = false
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #7b: a first run whose own put-back of the editor fails is not cleared either', () => {
+    let restoreFails = true
+    let puts = 0
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' || (key === 'put /content' && ++puts === 2 && restoreFails) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(!!sched(w).inflight, true)
+    restoreFails = false
+    eq(gs.runSisterDeploy_().status, 'converged')
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+  })
+
+  check('sister #7b: the failure is in the Log before the undo starts, so a run cut off inside the undo still says why', () => {
+    let rowsAtUndo = null
+    const w = sisterWorld({ fail: (key, ww) => {
+      if (key === 'put /deployments/API') return true
+      if (key === 'put /deployments/STAFF' && versionOf(ww, 'STAFF') === 51 && !rowsAtUndo) rowsAtUndo = ww.rows().map((x) => [x[2], x[5], x[4]])
+      return false
+    } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    const failed = rowsAtUndo.filter((x) => x[0] === 'failed')
+    eq(failed.length, 1, 'already logged when the undo moves STAFF back')
+    eq([failed[0][1], /\[TS-SIS-24\] Could not move web-app deployment API.*undoing: putting back what was live before this blob \(STAFF v40, API v40\)/.test(failed[0][2])], ['error', true], failed[0][2])
+    eq(w.rows().map((x) => x[2]).slice(-3), ['failed', 'undo', 'refused'])
+  })
+
+  check('sister #1b: web apps on different versions are refused with what is really wrong (not "undeployed edits") and how to clear it', () => {
+    const v39 = editFile(projectFiles(), 'TikTokSync', 'function sync() { /* older */ }')
+    const w = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 39)] })
+    w.versionFiles[39] = v39
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(w.writes().length, 0)
+    const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(/run different versions: STAFF \(desc STAFF\) runs v40, API \(desc API\) runs v39\. v39 differs from v40 in TikTokSync/.test(row), true, row)
+    eq(/the editor matches v40, so nothing is undeployed/.test(row), true)
+    eq(/Manage deployments/.test(row), true)
+    eq(/holds changes that are not deployed/.test(row), false)
+    const wp = sisterWorld({ mode: 'preview', deps: [dep('STAFF', 40), dep('API', 39)] })
+    wp.versionFiles[39] = v39
+    gs.runSisterDeploy_()
+    eq(/An apply would REFUSE: TS-SIS-26: The web-app deployments run different versions/.test(wp.rows()[0][4]), true, wp.rows()[0][4])
+    // with API moved onto v40 by hand it goes ahead
+    sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #1b: an editor matching no deployed version still says it holds undeployed changes', () => {
+    const w = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 39)] })
+    w.versionFiles[39] = projectFiles()
+    w.files = editFile(w.files, 'TikTokSync', 'function sync() { BROKEN( }')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(/holds changes that are not deployed.*version 40: TikTokSync; version 39: TikTokSync/.test(row), true, row)
+    eq(/different versions/.test(row), false)
   })
 
   check('sister #3/#13: the recovery and branch docs say what the code does', () => {

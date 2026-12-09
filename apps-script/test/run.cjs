@@ -12901,7 +12901,7 @@ console.log('\nword pad')
     eq(w.writes().length, 0)
   })
 
-  check('sister #11: the manifest must name the deployments; ids edited in the manifest or a third web app are refused', () => {
+  check('sister #11: the manifest must name the deployments; ids edited in the manifest are refused, a third web app is left alone', () => {
     for (const entry of [{ deployments: undefined }, { deploymentIds: undefined }, { deploymentIds: ['STAFF'] }, { keyFp: undefined }]) {
       const w = sisterWorld({ entry })
       eq(gs.runSisterDeploy_().code, 'TS-SIS-08', JSON.stringify(entry))
@@ -12913,9 +12913,147 @@ console.log('\nword pad')
     eq(gs.runSisterDeploy_().code, 'TS-SIS-32', 'the count is sealed too')
     const w3 = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 40), dep('EXTRA', 12)] })
     w3.versionFiles[12] = projectFiles()
-    eq(gs.runSisterDeploy_().code, 'TS-SIS-20')
-    eq(w3.writes().length, 0)
-    eq(/EXTRA v12/.test(w3.rows().slice(-1)[0][4]), true)
+    eq(gs.runSisterDeploy_().status, 'applied', 'a web app not sealed in the blob is not ours: left as it is')
+    eq(w3.writes().filter((c) => /\/deployments\/EXTRA/.test(c.url)).length, 0)
+    eq(w3.deps.filter((d) => d.deploymentId === 'EXTRA')[0].deploymentConfig.versionNumber, 12)
+    eq(/other web apps left as they are/.test(w3.rows().filter((x) => x[2] === 'version')[0][4]), true)
+  })
+
+  // ── the Scheduler as it really is (TikShop Data Log, 22:39 SGT): NINE versioned web apps, two of them ours ──
+  const SEAL_A = 'AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY'
+  const SEAL_B = 'AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI'
+  const LIVE_OTHERS = [['AKfycbyFvJhi-tr_0', 4, ''], ['AKfycbwH8su8-GGu', 1, 'Sheldon Delivery V2'],
+    ['AKfycbw3LIgP-ZW-', 3, 'Sheldon Delivery V2 Backend'], ['AKfycbxRjS4W-Jo2e', 10, 'Scheduler App v2 (staff) — roles + no popup'],
+    ['AKfycbzlSkNg-UsNP', 2, 'Sheldon Delivery API'], ['AKfycbxhalAC-JEsh', 8, ''], ['AKfycbwotg_W-CsZ2', 123, 'shares v123 with ours']]
+  const OTHER_IDS = LIVE_OTHERS.map((x) => x[0])
+  // The API's order, ours in the middle and at the end as on the live list; plus HEAD and an API executable.
+  function liveWorld(o = {}) {
+    const deps = [dep(OTHER_IDS[0], 4, { description: '' }), dep(OTHER_IDS[1], 1, { description: LIVE_OTHERS[1][2] }),
+      dep(SEAL_A, 123), dep(OTHER_IDS[2], 3, { description: LIVE_OTHERS[2][2] }), dep(OTHER_IDS[3], 10, { description: LIVE_OTHERS[3][2] }),
+      dep(OTHER_IDS[4], 2, { description: LIVE_OTHERS[4][2] }), dep(OTHER_IDS[5], 8, { description: '' }),
+      dep(OTHER_IDS[6], 123, { description: LIVE_OTHERS[6][2] }), dep(SEAL_B, 123),
+      { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
+      { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 5 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }]
+    const ids = o.sealIds || [SEAL_A, SEAL_B]
+    const w = sisterWorld(Object.assign({ deps, sealIds: ids, sealCount: ids.length, entry: { deployments: ids.length, deploymentIds: ids } }, o))
+    // Every old version holds other code than HEAD and v123: the old apply read them all and refused (TS-SIS-26/-28).
+    for (const [, v] of LIVE_OTHERS) if (v !== 123) w.versionFiles[v] = editFile(editFile(projectFiles(), 'TikTokSync', 'function sync() { /* v' + v + ' */ }'), 'Code', 'function old' + v + '() {}')
+    w.versionFiles[123] = projectFiles()
+    w.versions = 130
+    w.otherVersions = () => OTHER_IDS.map((id) => w.deps.filter((d) => d.deploymentId === id)[0].deploymentConfig.versionNumber)
+    w.depPuts = () => w.writes().filter((c) => c.method === 'put' && c.url.indexOf('/deployments/') >= 0).map((c) => decodeURIComponent(c.url.replace(/^.*\/deployments\//, '')))
+    w.noOtherTouched = () => {
+      eq(w.depPuts().filter((id) => [SEAL_A, SEAL_B].indexOf(id) < 0), [], 'no PUT ever to a deployment not sealed in the blob')
+      eq(w.otherVersions(), LIVE_OTHERS.map((x) => x[1]), 'the seven other web apps on their own versions')
+      eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 5)
+    }
+    return w
+  }
+
+  check('sister live 9: preview reads only the sealed deployments\' version, lists the 7 others as left as they are, would go ahead', () => {
+    const w = liveWorld({ mode: 'preview' })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.deployments, r.others, r.refusals], ['previewed', 2, 7, []])
+    eq(w.writes().length, 0)
+    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50', 'get /content?versionNumber=123'],
+      'no old version is read')
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['preview', 'ok'])
+    eq(row[4].indexOf('it manages (sealed in the blob): ' + SEAL_A + ' v123 "desc ' + SEAL_A + '", ' + SEAL_B + ' v123 "desc ' + SEAL_B + '"') >= 0, true, row[4])
+    const left = /left as they are: ([^.]*(?:\.[^ ][^.]*)*)\. /.exec(row[4])
+    eq(!!left, true, row[4])
+    for (const [id, v] of LIVE_OTHERS) if (left[1].indexOf(id + ' v' + v) < 0) throw new Error('missing ' + id + ' v' + v + ' in ' + left[1])
+    eq(left[1].indexOf(SEAL_A), -1); eq(left[1].indexOf('HEADDEP'), -1); eq(left[1].indexOf('EXEC'), -1)
+    eq(/An apply would go ahead/.test(row[4]), true, row[4])
+    eq(/TS-SIS-2[068]/.test(row[4]), false, row[4])
+  })
+
+  check('sister live 9: apply moves ONLY the two sealed web apps (2 PUTs), never one of the 7 others, reads back only those', () => {
+    const w = liveWorld()
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 131, 2])
+    eq(w.depPuts(), [SEAL_A, SEAL_B])
+    w.noOtherTouched()
+    eq(w.api().filter((c) => /versionNumber=(4|1|3|10|2|8)$/.test(c.url)).length, 0, 'no other web app\'s version read')
+    eq(w.api().filter((c) => c.method === 'get' && c.url.indexOf('/deployments/') >= 0).map((c) => decodeURIComponent(c.url.replace(/^.*\/deployments\//, ''))),
+      [SEAL_A, SEAL_B], 'read back only the sealed two')
+    eq(/moving the 2 sealed web-app deployments to it \(7 other web apps left as they are\)/.test(w.rows().filter((x) => x[2] === 'version')[0][4]), true)
+    eq(/2 web-app deployments on v131/.test(w.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+    eq(Object.keys(w.state().projects[SCHED].deployments).sort(), [SEAL_A, SEAL_B].sort())
+    // the next build, with the old versions still holding other Code: not a hand edit of ours (TS-SIS-28), not drift (TS-SIS-26)
+    const w2files = [{ name: 'Code', type: 'SERVER_JS', source: 'function doGet() { return 2 }' }]
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const w2 = liveWorld({ files: w2files, createdAt: '2026-12-09T09:00:00Z' })
+    w2.deps.forEach((d) => { if (d.deploymentId === SEAL_A || d.deploymentId === SEAL_B) d.deploymentConfig.versionNumber = 131 })
+    w2.versionFiles[131] = w.versionFiles[131]; w2.files = w.files; w2.versions = 131
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    const r2 = gs.runSisterDeploy_()
+    eq([r2.status, r2.version], ['applied', 132], JSON.stringify(r2))
+    eq(w2.depPuts(), [SEAL_A, SEAL_B])
+    w2.noOtherTouched()
+  })
+
+  check('sister live 9: a failed second move undoes only the sealed ones; the others never see a PUT', () => {
+    const w = liveWorld({ fail: (key) => key === 'put /deployments/' + SEAL_B })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq([SEAL_A, SEAL_B].map((id) => versionOf(w, id)), [123, 123], 'ours back on v123')
+    eq(w.depPuts().filter((id) => id === SEAL_A).length, 2, 'moved, then put back')
+    w.noOtherTouched()
+    const undo = w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]
+    for (const id of OTHER_IDS) eq(undo.indexOf(id), -1, 'the undo never looks at ' + id)
+  })
+
+  check('sister live 9: cut off mid-apply, the next tick converges only the sealed deployments', () => {
+    const w = liveWorld()
+    // the record a run killed after its first move leaves: SEAL_A moved, SEAL_B not
+    w.deps.filter((d) => d.deploymentId === SEAL_A)[0].deploymentConfig.versionNumber = 131
+    setState((s) => { s.projects = { [SCHED]: { inflight: { key: 'other|apply|x', build: 'b', at: Date.now(), base: 123,
+      deployed: { [SEAL_A]: 123, [SEAL_B]: 123 }, names: [], original: {}, newHashes: {} } } } })
+    const n = w.depPuts().length
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.depPuts().slice(n), [SEAL_A])
+    eq(versionOf(w, SEAL_A), 123)
+    w.noOtherTouched()
+  })
+
+  check('sister live 9: the hourly drift check watches only the sealed deployments (others moved or added are not drift)', () => {
+    const w = liveWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const n = w.rows().length
+    w.deps.filter((d) => d.deploymentId === OTHER_IDS[3])[0].deploymentConfig.versionNumber = 9
+    w.deps.push(dep('AKfycbNEW', 7))
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    const r = gs.runSisterDeploy_()
+    eq(r.drift.drift, '', 'nothing of ours changed')
+    eq(w.rows().length, n)
+    w.deps.filter((d) => d.deploymentId === SEAL_B)[0].deploymentConfig.versionNumber = 123
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    eq(gs.runSisterDeploy_().drift.drift, 'deployment ' + SEAL_B + ' moved by hand: v131 -> v123')
+    eq(w.depPuts(), [SEAL_A, SEAL_B], 'the drift check writes nothing')
+  })
+
+  check('sister live 9: TS-SIS-20 only when a sealed id is missing or not a versioned web app, before any change', () => {
+    const cases = [
+      [(w) => { w.deps.splice(w.deps.findIndex((d) => d.deploymentId === SEAL_B), 1) }, SEAL_B + ' is not a deployment of the project'],
+      [(w) => { w.deps.splice(0, w.deps.length, ...w.deps.filter((d) => d.deploymentId !== SEAL_A && d.deploymentId !== SEAL_B)) }, SEAL_A + ' is not a deployment of the project; ' + SEAL_B],
+      [(w) => { delete w.deps.find((d) => d.deploymentId === SEAL_A).deploymentConfig.versionNumber }, SEAL_A + ' is the HEAD (test) deployment'],
+      [(w) => { w.deps.find((d) => d.deploymentId === SEAL_B).entryPoints = [{ entryPointType: 'EXECUTION_API' }] }, SEAL_B + ' is a deployment of type EXECUTION_API, not a web app'],
+    ]
+    for (const [mutate, want] of cases) {
+      const w = liveWorld()
+      mutate(w)
+      eq(gs.runSisterDeploy_().code, 'TS-SIS-20', want)
+      eq(w.writes().length, 0)
+      const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+      eq(row.indexOf(want) >= 0, true, row)
+      eq(row.indexOf(OTHER_IDS[1] + ' v1 "Sheldon Delivery V2"') >= 0, true, 'the project\'s web apps listed: ' + row)
+      const wp = liveWorld({ mode: 'preview' })
+      mutate(wp)
+      gs.runSisterDeploy_()
+      eq(/An apply would REFUSE: TS-SIS-20: The blob was sealed for 2 web-app deployments/.test(wp.rows()[0][4]), true, wp.rows()[0][4])
+      eq(wp.writes().length, 0)
+    }
   })
 
   check('sister #12: read-back requires every deployment to stay a WEB_APP on its /exec URL', () => {

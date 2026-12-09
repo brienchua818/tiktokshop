@@ -15784,9 +15784,10 @@ function seedSkuCosts_(job) {
  * and a run that was killed anyway is reported by the next), and only a
  * scriptId on SISTER_ALLOWED:
  *
- *   preview  verify the blob, read the editor (HEAD), every web-app
- *            deployment and the version(s) they run, log what an apply would
- *            change and whether it would refuse. Writes nothing.
+ *   preview  verify the blob, read the editor (HEAD), the web-app
+ *            deployments sealed in the blob and the version(s) they run, log
+ *            what an apply would change and whether it would refuse, and list
+ *            the project's other web apps as left as they are. Writes nothing.
  *   apply    the same, then refuse when the editor holds undeployed changes to
  *            files the blob does not carry (TS-SIS-26), or a file the blob does
  *            carry was changed by hand since sister-deploy last applied it
@@ -15794,8 +15795,9 @@ function seedSkuCosts_(job) {
  *            mark the run in flight, PUT the files (the named ones replaced,
  *            appsscript.json and every other file as they are), make a version
  *            (or reuse the one an earlier failed try made), move every
- *            web-app deployment to it, and read everything back. A failure
- *            puts back every deployment found moved and the old files.
+ *            sealed web-app deployment to it, and read everything back. A
+ *            failure puts back every deployment found moved and the old files.
+ *            Any other deployment of the project is never moved or touched.
  *
  * What is NOT a failure: GitHub's CDN serving a DEPLOY.json and a blob that
  * do not match yet (raw.githubusercontent.com caches each URL for 300 s), or
@@ -17046,8 +17048,11 @@ function sisterContent_(p, versionNumber) {
   return r.body.files;
 }
 
-/** Every versioned web-app deployment: { id, version, manifestFileName, description, url }. Never HEAD. */
-function sisterWebApps_(p) {
+/**
+ * Every deployment of the project, as { id, version, web, kind, manifestFileName, description, url }:
+ * `version` 0 for HEAD, `web` true for a WEB_APP entry point, `kind` what it is in words.
+ */
+function sisterDeployments_(p) {
   var out = [];
   var token = '';
   for (var page = 0; page < 20; page++) {
@@ -17058,17 +17063,24 @@ function sisterWebApps_(p) {
     }
     (r.body.deployments || []).forEach(function (d) {
       var cfg = d.deploymentConfig || {};
-      var web = (d.entryPoints || []).filter(function (e) { return e.entryPointType === 'WEB_APP'; })[0];
-      if (web && cfg.versionNumber) {
-        out.push({ id: d.deploymentId, version: Number(cfg.versionNumber),
-          manifestFileName: cfg.manifestFileName || 'appsscript', description: cfg.description || '',
-          url: (web.webApp && web.webApp.url) || '' });
-      }
+      var points = d.entryPoints || [];
+      var web = points.filter(function (e) { return e.entryPointType === 'WEB_APP'; })[0];
+      var version = Number(cfg.versionNumber) || 0;
+      out.push({ id: d.deploymentId, version: version, web: !!web,
+        kind: !version ? 'the HEAD (test) deployment' : web ? 'a versioned web app' :
+          'a deployment of type ' + (points.map(function (e) { return e.entryPointType; }).join(' + ') || 'none') + ', not a web app',
+        manifestFileName: cfg.manifestFileName || 'appsscript', description: cfg.description || '',
+        url: (web && web.webApp && web.webApp.url) || '' });
     });
     token = r.body.nextPageToken || '';
     if (!token) break;
   }
   return out;
+}
+
+/** Every versioned web-app deployment: { id, version, manifestFileName, description, url }. Never HEAD. */
+function sisterWebApps_(p) {
+  return sisterDeployments_(p).filter(function (d) { return d.web && d.version; });
 }
 
 // UTF-8 byte count in pure JS: Blob.getBytes() would hand the whole file across as a plain JS byte
@@ -17157,10 +17169,15 @@ function sisterWebappSection_(files) {
 }
 
 /**
- * Everything an apply decides on, read without writing:
+ * Everything an apply decides on, read without writing. sister-deploy manages
+ * ONLY the web-app deployments sealed in the blob: every other deployment of
+ * the project (old pinned web apps other people may use, HEAD, API
+ * executables) is listed in the preview and never read for drift, moved, put
+ * back or read back.
  *   head        the editor's files (GET content)
- *   webApps     every versioned web-app deployment
- *   versions    the distinct versions they run, and `deployed[v]` each one's files
+ *   webApps     the sealed deployments, each a versioned web app (in the API's order)
+ *   others      every other versioned web-app deployment: left as they are
+ *   versions    the distinct versions the sealed ones run, and `deployed[v]` each one's files
  *   base        the files of the first deployment's version: what is LIVE
  *   plan        base with the blob's files replaced: what goes live
  *   headDrift   per deployed version, files the blob does NOT carry (appsscript
@@ -17168,25 +17185,33 @@ function sisterWebappSection_(files) {
  *               an apply would otherwise ship (TS-SIS-26)
  *   handEdits   files the blob carries that were changed by hand since
  *               sister-deploy last applied them (TS-SIS-28)
- *   idProblem   the deployments are not the ones sealed in the blob (TS-SIS-20)
+ *   idProblem   a sealed deployment is missing, or is not a versioned web app (TS-SIS-20)
  */
 function sisterAssess_(p, verified, st) {
   sisterPhase_('content');
   var head = sisterContent_(p);
   sisterPhase_('deployments');
-  var webApps = sisterWebApps_(p);
+  var all = sisterDeployments_(p);
+  var sealed = (verified.deploymentIds || []).map(String);
+  var isSealed = {};
+  sealed.forEach(function (id) { isSealed[id] = true; });
+  var webApps = all.filter(function (d) { return isSealed[d.id] && d.web && d.version; });
+  var others = all.filter(function (d) { return !isSealed[d.id] && d.web && d.version; });
+  var problems = [];
+  sealed.forEach(function (id) {
+    var d = all.filter(function (x) { return x.id === id; })[0];
+    if (!d) problems.push(id + ' is not a deployment of the project');
+    else if (!d.web || !d.version) problems.push(id + ' is ' + d.kind);
+  });
+  var idProblem = problems.length ? 'The blob was sealed for ' + sealed.length + ' web-app deployments (' +
+    sealed.join(', ') + '), but ' + problems.join('; ') + ' (the project\'s versioned web apps: ' +
+    (sisterWebAppsText_(webApps.concat(others)) || 'none') + ')' : '';
+
+  // Only the sealed deployments' versions: another web app pinned to an old version is not ours to compare.
   var versions = [];
   webApps.forEach(function (d) { if (versions.indexOf(d.version) < 0) versions.push(d.version); });
   var deployed = {};
   versions.forEach(function (v) { deployed[v] = sisterContent_(p, v); });
-
-  var ids = webApps.map(function (d) { return d.id; });
-  var sealed = verified.deploymentIds || [];
-  var idProblem = '';
-  if (ids.slice().sort().join(',') !== sealed.slice().sort().join(',')) {
-    idProblem = 'The project has ' + webApps.length + ' web-app deployments (' + (sisterWebAppsText_(webApps) || 'none') +
-      '); the blob was sealed for ' + sealed.length + ' (' + sealed.join(', ') + ')';
-  }
 
   var named = {};
   verified.files.forEach(function (f) { named[f.name] = true; });
@@ -17214,7 +17239,7 @@ function sisterAssess_(p, verified, st) {
   var base = versions.length ? deployed[versions[0]] : head;
   sisterPhase_('assess');
   return {
-    head: head, webApps: webApps, versions: versions, deployed: deployed, base: base,
+    head: head, webApps: webApps, others: others, versions: versions, deployed: deployed, base: base,
     plan: sisterNextFiles_(base, verified.files), headDrift: headDrift, handEdits: handEdits, idProblem: idProblem,
     webapp: sisterWebappSection_(head)
   };
@@ -17261,8 +17286,8 @@ function sisterPreview_(p, verified) {
     return f.name + ' ' + (c ? bytesOfText_(c.source || '') : 'new') + ' -> ' + bytesOfText_(f.source) + ' B';
   });
   var refusals = [];
-  if (!a.webApps.length) refusals.push('TS-SIS-19: no versioned web-app deployment');
   if (a.idProblem) refusals.push('TS-SIS-20: ' + a.idProblem);
+  else if (!a.webApps.length) refusals.push('TS-SIS-19: no versioned web-app deployment');
   if (a.headDrift.length) {
     refusals.push('TS-SIS-26: ' + sisterHeadDriftMessage_(a).text);
   }
@@ -17275,11 +17300,13 @@ function sisterPreview_(p, verified) {
     (verified.branch ? ', from branch ' + verified.branch : '') + (verified.force ? ', --force' : '') + '). Live now (version ' +
     (a.versions.join(', ') || 'none') + '): ' + sisterFilesText_(a.base) + '. Would replace: ' +
     (a.plan.changed.length ? a.plan.changed.join(', ') : 'nothing (already the same)') + ' [' + sizes.join('; ') + ']. ' +
-    'Web-app deployments: ' + (sisterWebAppsText_(a.webApps) || 'none') + '. appsscript.json has a webapp section: ' +
+    'Web-app deployments it manages (sealed in the blob): ' + (sisterWebAppsText_(a.webApps) || 'none') + '. ' +
+    (a.others.length ? 'Other web-app deployments, left as they are: ' + sisterWebAppsText_(a.others) + '. ' : '') +
+    'appsscript.json has a webapp section: ' +
     a.webapp + '. ' + (refusals.length ? 'An apply would ' + (blocking.length ? 'REFUSE' : 'go ahead') + ': ' +
     refusals.join(' | ') + '. ' : 'An apply would go ahead. ') + 'Nothing changed.' + sisterTimings_(),
     blocking.length || a.webapp !== 'yes' ? 'warn' : 'ok');
-  return { status: 'previewed', files: a.base.length, deployments: a.webApps.length, refusals: refusals };
+  return { status: 'previewed', files: a.base.length, deployments: a.webApps.length, others: a.others.length, refusals: refusals };
 }
 
 function sisterApply_(p, verified, t0) {
@@ -17291,8 +17318,8 @@ function sisterApply_(p, verified, t0) {
   }
   var a = sisterAssess_(p, verified, st);
   var webApps = a.webApps;
-  if (!webApps.length) throw fail_('TS-SIS-19', 'The project has no versioned web-app deployment to move.');
   if (a.idProblem) throw fail_('TS-SIS-20', a.idProblem + '. Refusing before any change.');
+  if (!webApps.length) throw fail_('TS-SIS-19', 'The project has no versioned web-app deployment to move.');
   if (a.headDrift.length) {
     throw fail_('TS-SIS-26', sisterHeadDriftMessage_(a).text + ' Nothing was changed.');
   }
@@ -17312,7 +17339,7 @@ function sisterApply_(p, verified, t0) {
 
   var live = sisterAlreadyLive_(p, a, newHashes);
   if (live) {
-    sisterLog_(p, 'current', 'already live: every web-app deployment runs v' + live + ' ("sister-deploy ' + p.build +
+    sisterLog_(p, 'current', 'already live: every sealed web-app deployment runs v' + live + ' ("sister-deploy ' + p.build +
       '"), which holds these files. No version made, nothing moved.' + sisterTimings_(), 'ok');
     var liveMap = {};
     webApps.forEach(function (d) { liveMap[d.id] = live; });
@@ -17397,7 +17424,8 @@ function sisterApply_(p, verified, t0) {
       saveSisterState_(function (s) { var x = (s.projects || {})[p.scriptId]; if (x) x.pending = { key: k, version: version }; });
     }
     sisterLog_(p, 'version', 'version ' + version + (reused ? ' (made by an earlier try of this blob, checked and reused)' : ' made') +
-      '; moving ' + webApps.length + ' web-app deployments to it', 'ok');
+      '; moving the ' + webApps.length + ' sealed web-app deployments to it' +
+      (a.others.length ? ' (' + a.others.length + ' other web apps left as they are)' : ''), 'ok');
     webApps.forEach(function (d) {
       if (d.version === version) {
         sisterLog_(p, 'moved', d.id + ' already on v' + version + ' (' + (moved.length + 1) + ' of ' + webApps.length + ')', 'ok');
@@ -17414,7 +17442,7 @@ function sisterApply_(p, verified, t0) {
   } catch (e) {
     throw undo(e);
   }
-  sisterLog_(p, 'deploy', 'every web-app deployment moved: ' +
+  sisterLog_(p, 'deploy', 'every sealed web-app deployment moved: ' +
     moved.map(function (m) { return m.dep.id + ' v' + m.from + '->v' + m.to; }).join(', '), 'ok');
   try {
     sisterPhase_('readback', true);
@@ -17677,9 +17705,7 @@ function sisterDriftCheck_(now) {
       if (!d) diffs.push('deployment ' + id + ' is gone');
       else if (d.version !== Number(st0.deployments[id])) diffs.push('deployment ' + id + ' moved by hand: v' + st0.deployments[id] + ' -> v' + d.version);
     });
-    webApps.forEach(function (d) {
-      if (!Object.prototype.hasOwnProperty.call(st0.deployments, d.id)) diffs.push('a new web-app deployment ' + d.id + ' (v' + d.version + ')');
-    });
+    // Only the deployments sister-deploy moved: any other web app (old pinned ones, new ones) is not its own.
     Object.keys(st0.fileHashes || {}).forEach(function (name) {
       var h = sisterFileHash_(head, name);
       if (h !== st0.fileHashes[name]) diffs.push(name + (h === 'absent' ? ' deleted' : ' edited') + ' in the editor');
@@ -17690,7 +17716,7 @@ function sisterDriftCheck_(now) {
     if (sig) {
       sisterLog_(p, 'drift', '[TS-SIS-35] ' + fail_('TS-SIS-35', 'Changed by hand since sister-deploy applied build ' + p.build +
         ' (v' + st0.version + '): ' + sig + '. The next apply refuses a hand-edited file (TS-SIS-28) unless it is published ' +
-        'with --force, and moves every web-app deployment to its new version.').message, 'warn');
+        'with --force, and moves every sealed web-app deployment to its new version.').message, 'warn');
     } else {
       sisterLog_(p, 'drift', 'back as sister-deploy left it (v' + st0.version + ').', 'ok');
     }
@@ -18609,4 +18635,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '3c3bd94 2026-12-09';
+var BACKEND_BUILD = '09cef1c-dirty 2026-12-09';

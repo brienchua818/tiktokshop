@@ -189,21 +189,38 @@ that row) and publish every project again; `publish_sister.py` prints the
 fingerprint it sealed with, which must match.
 
 **What a run does.** After a current tick, only for the two script ids fixed
-in `SISTER_ALLOWED`, one project per tick:
+in `SISTER_ALLOWED`, one project per tick.
+
+**Only the sealed deployments are sister-deploy's.** A project can have more
+web-app deployments than the ones sealed in the blob: the Scheduler has NINE
+versioned web apps (old pinned ones such as "Sheldon Delivery V2", "Sheldon
+Delivery API" or "Scheduler App v2 (staff)", which other apps or people may
+still use), and only the two v123 ones sealed by `publish_sister.py`
+(`PROJECTS.scheduler`) are sister-deploy's. Every check below (undeployed
+editor changes, hand edits), every move, the undo, the read-back and the
+hourly drift check look at the sealed deployments and their versions ONLY.
+Every other deployment is listed in the `preview` row as "Other web-app
+deployments, left as they are: ..." and is never read for drift, moved, put
+back or written to: sister-deploy sends no request that changes it, whatever
+version it runs (even one that shares the sealed ones' version).
 
 - `preview`: checks the blob (sha256, key fingerprint, MAC, every file's
-  hash, the sealed deployments), reads the editor (HEAD), every web-app
-  deployment and the version(s) they run, and logs what an apply would change,
+  hash, the sealed deployments), reads the editor (HEAD), the sealed web-app
+  deployments and the version(s) they run, and logs what an apply would change,
+  the other web apps it leaves as they are,
   whether `appsscript.json` has a `webapp` section, and whether an apply would
   refuse and why (`TS-SIS-20`, `-26`, `-28`). Changes nothing.
 - `apply`: the same checks, then refuses (nothing written) when
-  - the web-app deployments are not exactly the ids sealed in the blob
-    (`TS-SIS-20`; a manifest edited to say otherwise is `TS-SIS-32`);
+  - a deployment id sealed in the blob is missing from the project, or is not
+    a versioned web app (the HEAD deployment, or an API executable / add-on)
+    (`TS-SIS-20`, naming the id and listing the project's web apps; a manifest
+    edited to name other ids is `TS-SIS-32`). Other web apps the project has
+    are no reason to refuse;
   - the editor holds changes that are not deployed in files the blob does not
     carry, `appsscript.json` included (`TS-SIS-26`, naming the files): an
     apply builds what goes live from the DEPLOYED version, and would
     otherwise ship those undeployed edits. When the editor matches one
-    deployed version but the web apps run DIFFERENT versions that differ in
+    deployed version but the sealed web apps run DIFFERENT versions that differ in
     such a file (say staff on v40, API on v39), the same code says so instead,
     naming each web app's version and the files: nothing is undeployed, so
     move every web app to one version by hand (Deploy > Manage deployments)
@@ -216,17 +233,17 @@ in `SISTER_ALLOWED`, one project per tick:
   named file's hash) BEFORE the first write, saves only the named files (every
   other file and `appsscript.json` as they are), makes a version (or reuses
   the one an earlier failed try of the same blob made, after reading it back),
-  moves every web-app deployment to it (same `/exec` URLs), and reads files
+  moves every sealed web-app deployment to it (same `/exec` URLs), and reads files
   and deployments back: each must still be a `WEB_APP` on its old URL, on the
   new version (`TS-SIS-33` otherwise). Each deployment gets its own `moved` row
-  the moment it moves. If anything fails, the undo asks EVERY deployment where
+  the moment it moves. If anything fails, the undo asks EVERY sealed deployment where
   it is (a move whose answer was lost may have landed), moves back each one
   found moved, puts the old files back, and the `undo` row says what it found.
   A `failed` row (error, with the code) is written first, before the undo
   starts. The in-flight record is cleared only when every deployment is back
   on its pre-run version and no named file in the editor still holds the
   run's code; otherwise the next tick keeps putting it back (`converge`).
-  If the files are already this build and every web app already runs the
+  If the files are already this build and every sealed web app already runs the
   version sister-deploy made for it, the row is `current` and nothing is made
   or moved.
 - A run Apps Script cuts off mid-apply is put right by the next tick
@@ -280,7 +297,8 @@ claim for 7 minutes. Now:
   failed / last error. Never the key.
 
 **Hand edits are watched.** Hourly, for each applied project, the backend
-checks its web-app deployments are on the versions it left them on and the
+checks the sealed web-app deployments are on the versions it left them on (a
+web app it does not manage, moved or added, is not drift) and the
 editor's copies of the files it deployed are unchanged, and logs a `drift` row
 (warn, `TS-SIS-35`) once per change, and an `ok` one when it is back.
 

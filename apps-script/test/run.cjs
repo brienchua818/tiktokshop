@@ -8523,10 +8523,8 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: the pending job seeds US$2 costs on the K door knobs', () => {
-      const job = gs.__lookup('ONE_OFF_JOB')
-      eq([job.kind, job.mode, job.shop, job.listingId, job.prefix, job.cost, job.currency, job.expect],
-        ['seedSkuCosts', 'apply', 'HZ', '1738946745075009518', 'K', '2.00', 'USD', 85])
+    check('one-off: no job is left pending', () => {
+      eq(gs.__lookup('ONE_OFF_JOB'), null)
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {

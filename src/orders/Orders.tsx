@@ -18,6 +18,7 @@ import { useSkin } from '../lib/skin'
 import { money } from '../live-sales/liveSales'
 import { salesBreakdown, type Breakdown } from './breakdown'
 import { SalesTile, StatTile } from './StatTiles'
+import FactoryExport from './FactoryExport'
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -585,6 +586,9 @@ export default function Orders({ shop }: { shop: Shop }) {
               </p>
             </div>
 
+            {/* One file per factory (9 Dec), beside the ticked-listing export. */}
+            <FactoryExport shop={shop} summary={summary} win={win} studio />
+
             <div className="flex items-center gap-2 px-0.5">
               <button
                 onClick={toggleAll}
@@ -908,6 +912,9 @@ export default function Orders({ shop }: { shop: Shop }) {
               </div>
             )}
           </div>
+
+          {/* One file per factory (9 Dec), beside the ticked-listing export. */}
+          <FactoryExport shop={shop} summary={summary} win={win} studio={false} />
 
           <div className="flex items-center gap-2 px-0.5">
             <button

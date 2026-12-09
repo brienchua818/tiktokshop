@@ -49,6 +49,7 @@ ORDER = [
     'Product.gs',
     'Orders.gs',
     'Export.gs',
+    'Factories.gs',
     'AutoDeploy.gs',
     'WordPad.gs',
     'OneOff.gs',

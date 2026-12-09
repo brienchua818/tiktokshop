@@ -201,3 +201,17 @@ reference: *"You must pass in all existing SKUs. Any existing SKU IDs not
 listed here will result in the deletion of those SKUs."* There is no append
 call. `buildAppendPayload_` reads the product first and refuses to emit a
 payload that would drop one — leave that check in place.
+
+## Factories and export by factory (9 Dec)
+
+- **Factories table**: the `Factories` tab of the AWB tools' "J&T AWB — Data"
+  spreadsheet (`FACTORIES_SHEET_DEFAULT_ID` in `Factories.gs`; override with the
+  `FACTORIES_SHEET_ID` Script Property). Columns `Prefix | Factory | Listing IDs |
+  Pickup profile | Active | Notes`. Created with the 9 Dec defaults only if
+  missing; never overwritten. If it cannot be opened, the defaults are used and
+  `TS-FAC-01` is logged. Edits show within 10 minutes (cache).
+- **Export by factory** (Orders screen): one file per factory,
+  `<Factory> - <Brand> - Purchase order <from> to <to>.xlsx`, in
+  `Exports/YYYY/YYYY-MM/YYYY-MM-DD/Purchase orders <from> to <to>/`.
+  The queue is one Script Property, `EXPORT_QUEUE`. The one-minute timer
+  `exportQueueTick` installs and removes itself; nothing to run by hand.

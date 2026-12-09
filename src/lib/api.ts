@@ -458,6 +458,23 @@ export interface ListingTotals extends Partial<Tally> {
    * `units` = sold units in the window; `costed_units` = those with a cost.
    */
   cost_total?: { amount: number; currency: 'SGD' | 'USD' | 'mixed'; costed_units: number; units: number }
+  /**
+   * Which factory the listing is for (9 Dec), from the shared Factories table:
+   * its id listed there, else the "(X)" at the start of its title; otherwise
+   * "Unassigned". Absent from a backend older than the factory export.
+   */
+  factory?: string
+  factory_via?: 'listing_id' | 'prefix' | ''
+}
+
+/** Where the factory names came from, on an orderSummary answer. */
+export interface FactorySource {
+  /** Active factories in the table's order. */
+  names: string[]
+  /** 'defaults' when the shared table could not be read; `error` says why. */
+  source: 'sheet' | 'defaults'
+  error?: string
+  sheet_url?: string
 }
 
 /**
@@ -489,6 +506,8 @@ export interface OrderSummary {
    * send it. Read through `tallyOf` rather than dereferenced.
    */
   totals?: Partial<Tally>
+  /** Present when each listing carries `factory` (backend of 9 Dec or later). */
+  factories?: FactorySource
 }
 
 export interface VariationTotals extends Partial<Tally> {
@@ -532,6 +551,65 @@ export interface ExportResult {
   listings: number
   units: number
   revenue: number
+}
+
+/** One factory's file in an export batch (Factories.gs). */
+export interface ExportJob {
+  index: number
+  factory: string
+  listing_ids: string[]
+  status: 'queued' | 'running' | 'done' | 'failed'
+  attempts: number
+  /** "Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx" */
+  name: string
+  /** The saved file, once done. */
+  url: string
+  error: string
+  code: string
+  elapsed_s: number | null
+  photos_placed: number | null
+  photos_missing: number | null
+  photos_skipped: number | null
+  listings: number | null
+  units: number | null
+  started_at: string
+  finished_at: string
+}
+
+/** One "Export by factory" press: a job per factory, built one at a time on the backend. */
+export interface ExportBatch {
+  batch_id: string
+  shop_id: string
+  window: DateWindow
+  requester: string
+  created_at: string
+  folder_url: string
+  folder: string
+  /** The batch's one check against TikTok, which every file's Summary carries. */
+  reconciliation: { checked: number; missing: string[]; missing_count: number; units: number; error?: string } | null
+  total: number
+  done: number
+  failed: number
+  queued: number
+  running: number
+  finished: boolean
+  jobs: ExportJob[]
+  /** On queueing: factories asked for that had no listing in the window. */
+  skipped?: string[]
+  /** On a retry: the factories put back in the queue. */
+  requeued?: string[]
+}
+
+/**
+ * runNextExportJob's answer: 'ran' one job (`ok` says how it went), 'busy'
+ * while another job is being built (by the backend's timer, or another
+ * phone), 'empty' when nothing of this batch is left to build.
+ */
+export interface ExportStep {
+  state: 'ran' | 'busy' | 'empty'
+  batch: ExportBatch | null
+  factory?: string
+  ok?: boolean
 }
 
 /** Identity plus what the allowlist says this person may do. */
@@ -1026,6 +1104,31 @@ export const api = {
     // a subtype adding an incompatible field. Spreading produces the plain
     // object the call actually sends.
     call<ExportResult>('exportOrders', { body: { ...body }, timeoutMs: LONGEST_RUN_MS }),
+
+  /**
+   * One purchase order per factory (9 Dec). Queues a job per factory; the
+   * backend checks the window against TikTok once for all of them. Slow
+   * (that check pages TikTok), and a write: a timeout is an unknown outcome,
+   * so the screen asks exportBatchStatus rather than queueing twice — and the
+   * backend refuses a second batch for the same factory and window anyway.
+   */
+  queueFactoryExports: (body: DateWindow & { shop_id: string; factories: string[] }) =>
+    call<ExportBatch>('queueFactoryExports', { body: { ...body }, timeoutMs: LONGEST_RUN_MS }),
+
+  /** Build the next factory's file of the batch: one Apps Script run, up to six minutes. */
+  runNextExportJob: (batchId: string) =>
+    call<ExportStep>('runNextExportJob', { body: { batch_id: batchId }, timeoutMs: LONGEST_RUN_MS }),
+
+  /** One batch, or the shop's latest worth showing. A read of one Script Property. */
+  exportBatchStatus: (q: { batch_id?: string; shop_id?: string }) =>
+    call<{ batch: ExportBatch | null }>('exportBatchStatus', { body: { ...q }, timeoutMs: 30_000 }),
+
+  /** Failed jobs back in the queue; with `factories`, those named ("rebuild this one"). */
+  retryExportJobs: (batchId: string, factories?: string[]) =>
+    call<ExportBatch>('retryExportJobs', {
+      body: { batch_id: batchId, ...(factories && factories.length ? { factories } : {}) },
+      timeoutMs: 60_000,
+    }),
 
   /**
    * Remove one variation from TikTok. Confirmed by the person first — this is

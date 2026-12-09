@@ -422,11 +422,48 @@ function route_(action, params, body, user) {
 
     // Per-listing totals inside a window. The window applies to every line
     // item, so a listing used on two streams reports only the one asked about.
+    // Each listing carries its factory (Factories.gs) for the Orders screen's
+    // factory chips. Added after the summary's own cache, so a factory table
+    // edit shows within its ten minutes; and never a failure of the summary.
     case 'orderSummary':
-      return json_(orderSummary_(
+      return json_(summaryWithFactories_(orderSummary_(
         params.shop_id || body.shop_id,
         params.from_date || body.from_date, params.from_time || body.from_time,
         params.to_date || body.to_date, params.to_time || body.to_time
+      )));
+
+    // The shared factory table (the AWB data spreadsheet's Factories tab).
+    case 'factories':
+      return json_(factoriesForClient_());
+
+    /**
+     * One purchase order per factory (9 Dec). Not in WRITE_ACTIONS: the
+     * queue takes the script lock itself, for the milliseconds of a claim,
+     * never across a build. The client treats them as writes (a timeout is
+     * an unknown outcome, never replayed as a GET).
+     */
+    case 'queueFactoryExports':
+      return json_(queueFactoryExports_(
+        params.shop_id || body.shop_id,
+        {
+          from_date: params.from_date || body.from_date, from_time: params.from_time || body.from_time,
+          to_date: params.to_date || body.to_date, to_time: params.to_time || body.to_time
+        },
+        body.factories || (params.factories ? String(params.factories).split(',') : []),
+        requester_(user)
+      ));
+
+    case 'runNextExportJob':
+      return json_(runNextExportJob_(params.batch_id || body.batch_id || ''));
+
+    case 'exportBatchStatus':
+      return json_(exportBatchStatus_(params.batch_id || body.batch_id || '', params.shop_id || body.shop_id || ''));
+
+    case 'retryExportJobs':
+      return json_(retryExportJobs_(
+        params.batch_id || body.batch_id,
+        body.factories || (params.factories ? String(params.factories).split(',') : []),
+        requester_(user)
       ));
 
     // What each LIVE room has sold in the last few hours (29 Nov, for India:

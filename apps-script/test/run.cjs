@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Factories.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -296,7 +296,19 @@ const sandbox = stubs + src + `
     wordPadModelFrom_, wordPadModel_, wordPadTokenize_, wordPadClass_, wordPadNames_,
     wordPadUsage_, wordPadRecent_, WORDPAD_RECENT_MAX,
     WORDPAD_PROP, WORDPAD_MAX_BYTES, wordPadBytes_, WORDPAD_SEEN_PREFIX, WORDPAD_MODEL_KEY, WORDPAD_MODEL_TTL_S, WORDPAD_LIMITS,
-    handle_
+    handle_,
+    // Factories and the one-file-per-factory export queue (9 Dec).
+    factoryRowsFromValues_, factoryIndex_, titlePrefix_, resolveFactory_, factoryTable_, withFactories_,
+    summaryWithFactories_, factoriesForClient_, defaultFactoryRows_, FACTORY_DEFAULTS, FACTORIES_HEADERS, UNASSIGNED_FACTORY,
+    FACTORIES_CACHE_KEY, queueFactoryExports_, claimExportJob_, runNextExportJob_, retryExportJobs_,
+    exportBatchStatus_, exportQueueTick, readExportQueue_, writeExportQueue_, factoryFilename_, batchFolderName_,
+    EXPORT_QUEUE_KEY, EXPORT_QUEUE_MAX_CHARS, EXPORT_JOB_STALE_MS, EXPORT_TRIGGER_FN, replaceOlderFiles_, exportOrders_,
+    missingCount_, compactReconciliation_,
+    __resetFactoryMemo: function () { FACTORY_TABLE_MEMO_ = null },
+    // Swap one top-level function for a stand-in and hand back the original,
+    // so a test can count calls to it (a TikTok scan) or stand in for a
+    // dependency it is not about. Always put the original back.
+    __setFn: function (name, fn) { var prev = eval(name); eval(name + ' = fn'); return prev }
   };
 `
 
@@ -4937,6 +4949,21 @@ check('two unattributed products stay two rows, each under its own name', () => 
   const cols = gs.tallyColumns_(r.listings)
   const names = r.listings.map((l) => gs.summaryRow_(cols, l)[0]).sort()
   eq(names, ['Hoi An \u2014 not attributed to a listing', 'Katrin Run \u2014 not attributed to a listing'])
+})
+
+check('an attributed listing is labelled with its bare name on the Summary (9 Dec)', () => {
+  // Every attributed row read "<name> — not attributed to a listing": the
+  // suffix was keyed on having a product name, not on lacking a listing id.
+  const r = gs.summariseItems_([
+    item({ listing_id: '1734904181862402030', product_name: '(G) INDIA Live Stream | HOUZE Dec 2026', quantity: 2, sale_price: '10.00' }),
+    item({ order_id: 'o2', listing_id: '', product_name: 'Loose product', sku_id: 'x1', quantity: 1, sale_price: '5.00' }),
+    item({ order_id: 'o3', listing_id: '1734894427156678638', product_name: '', sku_id: 'y1', quantity: 1, sale_price: '5.00' }),
+  ])
+  const cols = gs.tallyColumns_(r.listings)
+  const label = (id, name) => gs.summaryRow_(cols, r.listings.find((l) => l.listing_id === id && (name === undefined || l.product_name === name)))[0]
+  eq(label('1734904181862402030'), '(G) INDIA Live Stream | HOUZE Dec 2026', 'attributed: the name, nothing added')
+  eq(label('1734894427156678638'), '1734894427156678638', 'attributed with no name: the id')
+  eq(label('', 'Loose product'), 'Loose product \u2014 not attributed to a listing', 'unattributed keeps its suffix')
 })
 
 check('the purchase cost TOTAL equals the sum of the column above it', () => {
@@ -10771,7 +10798,7 @@ console.log('\nself-deploy')
   // starts with requireOwnerRun_. A new public function fails this until it
   // is one of the three.
   const ENTRY_POINTS = ['doGet', 'doPost']
-  const TRIGGER_HANDLERS = { autoDeployTick: /^\s*if \(!isTriggerRun_\(e, DEPLOY_TRIGGER_FN\)\) return/, syncRecentOrders: /^\s*(\/\/[^\n]*\n\s*)*if \(!isTriggerRun_\(e, SYNC_TRIGGER_FN\) && !isOwnerRun_\(\)\)/ }
+  const TRIGGER_HANDLERS = { exportQueueTick: /^\s*if \(!isTriggerRun_\(e, EXPORT_TRIGGER_FN\)\) return/, autoDeployTick: /^\s*if \(!isTriggerRun_\(e, DEPLOY_TRIGGER_FN\)\) return/, syncRecentOrders: /^\s*(\/\/[^\n]*\n\s*)*if \(!isTriggerRun_\(e, SYNC_TRIGGER_FN\) && !isOwnerRun_\(\)\)/ }
   const publicFns = []
   for (const f of FILES) {
     const text = fs.readFileSync(path.join(DIR, f), 'utf8')
@@ -10787,7 +10814,7 @@ console.log('\nself-deploy')
   check('public functions: the audited list', () => {
     eq(publicFns.map((p) => p.name).sort(), ['authorizeAll', 'authorizeHOUZE', 'authorizePaintingMatters',
       'authorizeTableMatters', 'autoDeployTick', 'checkSetup', 'checkStockSemantics', 'doGet', 'doPost',
-      'inspectOrders', 'inspectProduct', 'installAutoDeploy', 'installOrderSync', 'removeOrderSync',
+      'exportQueueTick', 'inspectOrders', 'inspectProduct', 'installAutoDeploy', 'installOrderSync', 'removeOrderSync',
       'setupSheets', 'syncRecentOrders', 'ttAuthorizeUrl', 'ttSelfTest', 'uninstallAutoDeploy', 'warmShop'])
   })
 
@@ -11362,6 +11389,444 @@ console.log('\nword pad')
 
   gs.__setSheetImpl(savedSheet)
   reset()
+}
+
+
+// ── Factories and one purchase order per factory (Brien, 9 Dec) ─────────
+//
+// One shared table (the AWB data spreadsheet's Factories tab), read here;
+// a listing's factory from its id, else the "(X)" at the start of its title;
+// and a queue that builds one file per factory, one at a time, claimed under
+// the lock for milliseconds, with one TikTok check per batch.
+{
+  console.log('\nfactories and the per-factory export queue')
+  const savedSheet = gs.__getSheetImpl()
+  const savedScript = gs.__getScriptApp()
+  const savedFetch = gs.__getUrlFetch()
+  const SSA = gs.__spreadsheetApp
+
+  const HEAD = gs.FACTORIES_HEADERS
+  const table = (rows) => [HEAD].concat(rows.map((r) => [r[0], r[1], r[2] || '', '', r[3] === undefined ? 'Yes' : r[3], '']))
+  const idx = (rows) => gs.factoryIndex_(gs.factoryRowsFromValues_(table(rows)).rows)
+
+  // A Sheets layer that keeps the Log and answers the Listings tab.
+  let logRows = []
+  let listingsTab = []
+  const fakeSheets = () => gs.__setSheetImpl((name) => {
+    if (name === 'Log') return { appendRow: (r) => logRows.push(r), getLastRow: () => logRows.length + 1 }
+    const rows = name === 'Listings'
+      ? listingsTab.map((r) => gs.__realHeaders.Listings.map((h) => (r[h] === undefined ? '' : r[h])))
+      : []
+    return { getLastRow: () => rows.length + 1, getRange: (r, c, nr) => ({ getValues: () => rows.slice(0, nr) }) }
+  })
+  const resetFactories = () => {
+    gs.__resetFactoryMemo()
+    CACHE.store = {}
+    logRows = []
+    listingsTab = []
+    gs.invalidateRead_()
+    fakeSheets()
+  }
+
+  check('factory: a listing id in the table beats the title\'s letters', () => {
+    const i = idx([['A', 'Malani'], ['G', 'Arawali', '1734894427156678638']])
+    eq(gs.resolveFactory_('1734894427156678638', ['(A) INDIA Live Stream'], i), { factory: 'Arawali', via: 'listing_id', prefix: '' })
+    eq(gs.resolveFactory_('1734894427156678000', ['(A) INDIA Live Stream'], i).factory, 'Malani', 'another id: its letters')
+  })
+
+  check('factory: the longest prefix wins, so AA is never A and OA is never O', () => {
+    const i = idx([['A', 'Alpha'], ['AA', 'Double'], ['O', 'Oscar'], ['OA', 'Oscar Alpha']])
+    eq(gs.resolveFactory_('1', ['(AA) INDIA Live Stream | HOUZE Dec 2026'], i).factory, 'Double')
+    eq(gs.resolveFactory_('1', ['(A) INDIA Live Stream | HOUZE Dec 2026'], i).factory, 'Alpha')
+    eq(gs.resolveFactory_('1', ['(OA) Ashleah_Loi'], i).factory, 'Oscar Alpha')
+    eq(gs.resolveFactory_('1', ['( o ) lower case, spaced'], i).factory, 'Oscar')
+  })
+
+  check('factory: "(BRI)" is not B, and letters anywhere but the start are not a prefix', () => {
+    const i = idx([['B', 'Samarth'], ['N', 'KhatriTex']])
+    eq(gs.resolveFactory_('1', ['(BRI) Brass lamp'], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['Bright lamp (B)'], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['B: Mr Bigg'], i).factory, 'Unassigned', 'only the "(X)" form')
+    eq(gs.resolveFactory_('1', ['(B) Mr Bigg | Samarth Wooden Furnitures'], i).factory, 'Samarth')
+    eq(gs.resolveFactory_('1', ['(N) Ashleah_Loi INDIA Live Stream (2)'], i).factory, 'KhatriTex', 'a second copy keeps its letter')
+  })
+
+  check('factory: unknown, blank and inactive are Unassigned', () => {
+    const i = idx([['Z', 'Zed', '', 'No'], ['Y', 'Yes Co']])
+    eq(gs.resolveFactory_('1', ['(X) nobody'], i), { factory: 'Unassigned', via: '', prefix: '' })
+    eq(gs.resolveFactory_('', [''], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['(Z) inactive row'], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['(Y) blank Active is active'], idx([['Y', 'Yes Co', '', '']])).factory, 'Yes Co')
+  })
+
+  check('factory table: columns by name, a number in Listing IDs is reported and not matched', () => {
+    const values = [['Notes', 'Factory', 'Active', 'Prefix', 'Listing IDs'],
+      ['', 'Arawali', 'Yes', 'g', '1734904181862402030, 1734973177672599534'],
+      ['', 'Malani', 'Yes', 'A', 1.73489442715668e18],
+      ['', '', 'Yes', 'Q', '']]
+    const out = gs.factoryRowsFromValues_(values)
+    eq(out.rows.map((r) => [r.prefix, r.factory, r.listing_ids]), [['G', 'Arawali', ['1734904181862402030', '1734973177672599534']], ['A', 'Malani', []]])
+    eq(out.warnings.length, 1)
+    eq(/lost digits/.test(out.warnings[0]), true, out.warnings[0])
+    throws(() => gs.factoryRowsFromValues_([['Prefix', 'Name']]), /no "Factory" column/)
+  })
+
+  check('factory table: the 9 Dec defaults, one row per prefix', () => {
+    const i = gs.factoryIndex_(gs.defaultFactoryRows_())
+    eq(Object.keys(i.byPrefix).sort(), ['A', 'AA', 'B', 'C', 'D', 'E', 'F', 'G', 'J', 'K', 'M', 'N', 'O', 'OA', 'P', 'Q'])
+    eq([i.byPrefix.AA, i.byPrefix.Q, i.byPrefix.OA, i.byPrefix.F, i.byPrefix.P, i.byPrefix.K],
+      ['Malani', 'Natural Fibres', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob'])
+    eq(i.names, ['Malani', 'Samarth', 'Natural Fibres', 'Arawali', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob'])
+  })
+
+  // The AWB data spreadsheet, as far as this backend touches it.
+  const fakeSpreadsheet = (start) => {
+    const st = { tab: start, inserted: 0, written: null, opened: 0, format: null }
+    const sheet = () => ({
+      getMaxRows: () => 1000,
+      getRange: (r, c, nr, nc) => ({
+        setValues: (v) => { st.written = v; st.tab = v.map((row) => row.slice()) },
+        setNumberFormat: (f) => { st.format = [r, c, nr, nc, f] },
+        setFontWeight: () => {},
+      }),
+      setFrozenRows: () => {},
+      getDataRange: () => ({ getValues: () => st.tab.map((row) => row.slice()) }),
+    })
+    st.ss = {
+      getSheetByName: (n) => (n === 'Factories' && st.tab ? sheet() : null),
+      insertSheet: (n) => { st.inserted++; st.tab = [[]]; return sheet() },
+    }
+    return st
+  }
+
+  check('factory table: a missing tab is created with the defaults, ids formatted as text first', () => {
+    resetFactories()
+    const st = fakeSpreadsheet(null)
+    SSA.openById = (id) => { st.opened++; eq(id, '1D4t3ejtfe5av0B5LOAV1jax0D4wny5VAMu6-eOa3XMs'); return st.ss }
+    const t = gs.factoryTable_()
+    eq(st.inserted, 1)
+    eq(st.written[0], gs.FACTORIES_HEADERS)
+    eq(st.written.length, gs.FACTORY_DEFAULTS.length + 1)
+    eq(st.written[1], ['A', 'Malani', '', '', 'Yes', ''])
+    eq(st.format && st.format[1] === 3 && st.format[4], '@', 'Listing IDs is plain text before anything is typed')
+    eq([t.source, t.created, t.rows.length], ['sheet', true, 16])
+    eq(logRows.some((r) => r[2] === 'factories_tab_created'), true)
+    delete SSA.openById
+  })
+
+  check('factory table: an existing tab is read and never written over; cached ten minutes', () => {
+    resetFactories()
+    const st = fakeSpreadsheet(table([['G', 'Arawali Edited']]))
+    SSA.openById = () => { st.opened++; return st.ss }
+    const t = gs.factoryTable_()
+    eq([st.inserted, st.written], [0, null], 'nothing written')
+    eq(t.rows.map((r) => r.factory), ['Arawali Edited'])
+    gs.__resetFactoryMemo()
+    gs.factoryTable_()
+    eq(st.opened, 1, 'the second request is served from the cache')
+    eq(CACHE.ttl[gs.FACTORIES_CACHE_KEY], 600)
+    delete SSA.openById
+  })
+
+  check('factory table: a spreadsheet that cannot be opened gives the defaults and a warning, never a failure', () => {
+    resetFactories()
+    SSA.openById = () => { throw new Error('You do not have permission to access the requested document.') }
+    const t = gs.factoryTable_()
+    eq(t.source, 'defaults')
+    eq(t.rows.length, 16)
+    eq(/permission/.test(t.error), true)
+    eq(logRows.some((r) => /TS-FAC-01/.test(r[4])), true, 'logged with its code')
+    const s = gs.summaryWithFactories_({ listings: [{ listing_id: '1', product_name: '(K) Door knob' }] })
+    eq([s.listings[0].factory, s.factories.source], ['Door Knob', 'defaults'])
+    delete SSA.openById
+  })
+
+  check('withFactories_: a title renamed after the order is placed from the Listings tab', () => {
+    resetFactories()
+    SSA.openById = () => { throw new Error('nope') }
+    listingsTab = [{ listing_id: '1738946745075009518', product_name: '(K) HOUZE Hand Made Ceramic Door Knob, 4 cm' }]
+    const s = gs.withFactories_({ listings: [
+      { listing_id: '1738946745075009518', product_name: 'HOUZE Hand Made Ceramic Door Knob, 4 cm' },
+      { listing_id: '1734904181862402030', product_name: '(G) INDIA Live Stream' },
+      { listing_id: '', product_name: '(G) no listing id' },
+      { listing_id: '9', product_name: 'Bowl' },
+    ] })
+    eq(s.listings.map((l) => [l.factory, l.factory_via]), [['Door Knob', 'prefix'], ['Arawali', 'prefix'], ['Arawali', 'prefix'], ['Unassigned', '']])
+    delete SSA.openById
+  })
+
+  // ── the queue ─────────────────────────────────────────────────────────
+  const WIN = { from_date: '2026-12-03', from_time: '00:00', to_date: '2026-12-08', to_time: '23:59' }
+  const SUMMARY = () => ({
+    listings: [
+      { listing_id: '1734904181862402030', product_name: '(G) INDIA Live Stream', units: 30 },
+      { listing_id: '1734973177672599534', product_name: '(E) INDIA Live Stream', units: 5 },
+      { listing_id: '1734894427156678638', product_name: '(A) INDIA Live Stream', units: 12 },
+      { listing_id: '1734000000000000001', product_name: 'Bowl with no letter', units: 2 },
+      { listing_id: '', product_name: '(G) unattributed', units: 1 },
+    ],
+  })
+  let q
+  const queueWorld = (opts = {}) => {
+    resetFactories()
+    SSA.openById = () => { throw new Error('offline in tests') }
+    authState.props = {}
+    lockState.refused = false
+    lockState.acquisitions = 0
+    q = { reconciles: 0, exports: [], fail: opts.fail || {}, skipped: opts.skipped || {}, triggers: [], deleted: 0, created: 0, folders: {} }
+    q.restore = [
+      ['orderSummary_', gs.__setFn('orderSummary_', () => SUMMARY())],
+      ['reconcileWindow_', gs.__setFn('reconcileWindow_', () => { q.reconciles++; return { checked: 40, missing: ['578000000000000001', '578000000000000002'], units: 3 } })],
+      ['exportOrders_', gs.__setFn('exportOrders_', (shopId, ids, fd, ft, td, tt, actor, o) => {
+        q.exports.push({ shopId, ids, actor, o, during: lockState.held })
+        if (q.fail[o.factory]) { const e = new Error(q.fail[o.factory]); e.code = 'TS-EXP-04'; throw e }
+        return { file_id: 'file-' + o.factory, photos_placed: 10, photos_missing: 1, photos_skipped: q.skipped[o.factory] || 0, listings: ids.length, units: 7 }
+      })],
+      ['datedExportFolder_', gs.__setFn('datedExportFolder_', () => ({
+        getId: () => 'day', getName: () => '2026-12-09', getParents: () => ({ hasNext: () => false }),
+        getFoldersByName: (n) => ({ hasNext: () => !!q.folders[n], next: () => q.folders[n] }),
+        createFolder: (n) => { q.created++; q.folders[n] = { getId: () => 'batch-folder', getName: () => n, getParents: () => ({ hasNext: () => false }) }; return q.folders[n] },
+      }))],
+    ]
+    gs.__setDriveApp({ getFolderById: (id) => ({ getId: () => id }) })
+    gs.__setScriptApp({
+      getProjectTriggers: () => q.triggers.map((h, i) => ({ getHandlerFunction: () => h, getUniqueId: () => 'export-' + i })),
+      newTrigger: (h) => ({ timeBased: () => ({ everyMinutes: (m) => ({ create: () => { eq(m, 1); q.triggers.push(h) } }) }) }),
+      deleteTrigger: (t) => { q.deleted++; q.triggers.splice(q.triggers.indexOf(t.getHandlerFunction()), 1) },
+    })
+  }
+  const queueDone = () => {
+    q.restore.forEach(([n, f]) => gs.__setFn(n, f))
+    delete SSA.openById
+    gs.__setScriptApp(savedScript)
+  }
+  const stored = () => JSON.parse(authState.props[gs.EXPORT_QUEUE_KEY])
+
+  check('queue: one job per factory with orders, one TikTok check, the batch folder, the timer', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani', 'Door Knob', 'Unassigned'], 'Brien Chua (b@x)')
+      eq(b.jobs.map((j) => [j.factory, j.listing_ids]), [
+        ['Arawali', ['1734904181862402030', '1734973177672599534']],
+        ['Malani', ['1734894427156678638']],
+        ['Unassigned', ['1734000000000000001']],
+      ], 'a line with no listing id is in no factory file')
+      eq(b.skipped, ['Door Knob'])
+      eq(q.reconciles, 1)
+      eq(q.created, 1)
+      eq(Object.keys(q.folders), ['Purchase orders 2026-12-03 to 2026-12-08'])
+      eq(q.triggers, ['exportQueueTick'])
+      eq([b.total, b.queued, b.finished, b.requester], [3, 3, false, 'Brien Chua (b@x)'])
+      eq(b.jobs[0].name, 'Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx')
+      eq(stored().batches[0].reconciliation, { checked: 40, missing: ['578000000000000001', '578000000000000002'], missing_count: 2, units: 3 })
+      eq(authState.props[gs.EXPORT_QUEUE_KEY].length < gs.EXPORT_QUEUE_MAX_CHARS, true)
+    } finally { queueDone() }
+  })
+
+  check('queue: the same factory and window is refused while it is pending; another window is not', () => {
+    queueWorld()
+    try {
+      gs.queueFactoryExports_('HZ', WIN, ['Arawali'], 'A')
+      let err = null
+      try { gs.queueFactoryExports_('HZ', WIN, ['Malani', 'Arawali'], 'B') } catch (e) { err = e }
+      eq(err && err.code, 'TS-FAC-09')
+      eq(/Arawali/.test(err.message), true)
+      eq(q.reconciles, 1, 'refused before the TikTok scan')
+      gs.queueFactoryExports_('HZ', Object.assign({}, WIN, { to_time: '20:00' }), ['Arawali'], 'B')
+      gs.queueFactoryExports_('TM', WIN, ['Arawali'], 'B')
+      eq(stored().batches.length, 3)
+      throws(() => gs.queueFactoryExports_('HZ', WIN, ['Door Knob'], 'B'), /No orders in that window/)
+      throws(() => gs.queueFactoryExports_('HZ', WIN, [], 'B'), /at least one factory/)
+    } finally { queueDone() }
+  })
+
+  check('queue: jobs run one at a time, outside the lock, with the batch\'s check, folder and name', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani'], 'Brien Chua (b@x)')
+      const first = gs.runNextExportJob_(b.batch_id)
+      eq([first.state, first.factory, first.ok], ['ran', 'Arawali', true])
+      eq(first.batch.done, 1)
+      const e = q.exports[0]
+      eq(e.during, false, 'the build ran with the lock released')
+      eq(e.ids, ['1734904181862402030', '1734973177672599534'])
+      eq(e.actor, 'Brien Chua (b@x)', 'the requester, also when the timer runs it')
+      eq([e.o.factory, e.o.filename, e.o.replace, e.o.folder.getId()],
+        ['Arawali', 'Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', true, 'batch-folder'])
+      eq(e.o.reconciliation.missing_count, 2)
+      gs.runNextExportJob_(b.batch_id)
+      const last = gs.runNextExportJob_(b.batch_id)
+      eq(last.state, 'empty')
+      eq(q.reconciles, 1, 'one TikTok check for the whole batch')
+      eq(q.triggers, [], 'the timer is off once nothing is pending')
+      const view = gs.exportBatchStatus_(b.batch_id).batch
+      eq([view.done, view.finished, view.jobs[1].url], [2, true, 'https://drive.google.com/file/d/file-Malani/view'])
+      eq([view.jobs[0].photos_placed, view.jobs[0].photos_skipped, typeof view.jobs[0].elapsed_s], [10, 0, 'number'])
+    } finally { queueDone() }
+  })
+
+  check('queue: a running job makes every other claim "busy"; a dead one is resumed, then failed', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani'], 'A')
+      const t0 = Date.now()
+      eq(gs.claimExportJob_(b.batch_id, t0).state, 'claimed')
+      eq(gs.claimExportJob_(b.batch_id, t0 + 1000).state, 'busy', 'the phone')
+      eq(gs.claimExportJob_('', t0 + 1000).state, 'busy', 'the timer')
+      // Killed at six minutes: claimed again (attempt 2) after seven.
+      const again = gs.claimExportJob_(b.batch_id, t0 + gs.EXPORT_JOB_STALE_MS + 1)
+      eq([again.state, again.index, again.batch.jobs[0].attempts], ['claimed', 0, 2])
+      const dead = gs.claimExportJob_(b.batch_id, t0 + 2 * gs.EXPORT_JOB_STALE_MS + 2)
+      eq([dead.state, dead.index], ['claimed', 1], 'the twice-dead job failed and the next one started')
+      const job0 = stored().batches[0].jobs[0]
+      eq([job0.status, job0.code], ['failed', 'TS-FAC-11'])
+    } finally { queueDone() }
+  })
+
+  check('queue: a failure never stops the batch; retry requeues failed only; a done one only when named', () => {
+    queueWorld({ fail: { Arawali: 'No orders in that window for those listings.' }, skipped: { Malani: 6 } })
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani', 'Unassigned'], 'A')
+      while (gs.runNextExportJob_(b.batch_id).state === 'ran') { /* drain */ }
+      let v = gs.exportBatchStatus_(b.batch_id).batch
+      eq(v.jobs.map((j) => j.status), ['failed', 'done', 'done'])
+      eq([v.jobs[0].code, v.jobs[1].photos_skipped], ['TS-EXP-04', 6])
+      eq(logRows.some((r) => r[2] === 'export_factory' && /TS-EXP-04/.test(r[4])), true, 'the failure is in the Log')
+      const runs = q.exports.length
+      v = gs.retryExportJobs_(b.batch_id, [], 'A')
+      eq([v.requeued, v.jobs.map((j) => j.status)], [['Arawali'], ['queued', 'done', 'done']])
+      eq(q.triggers, ['exportQueueTick'], 'the timer is back while something is queued')
+      delete q.fail.Arawali
+      while (gs.runNextExportJob_(b.batch_id).state === 'ran') { /* drain */ }
+      eq(q.exports.length, runs + 1, 'done jobs were not rebuilt')
+      v = gs.retryExportJobs_(b.batch_id, ['Malani'], 'A')
+      eq(v.requeued, ['Malani'], 'rebuild this one: the photos it skipped')
+      gs.runNextExportJob_(b.batch_id)
+      eq(q.exports.slice(-1)[0].o.filename, 'Malani - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', 'the same name, replaced')
+      eq(q.reconciles, 1)
+    } finally { queueDone() }
+  })
+
+  check('exportQueueTick: refused unless its own trigger; free and self-removing when the queue is empty', () => {
+    queueWorld()
+    try {
+      eq(gs.exportQueueTick({ triggerUid: 'nope' }), { status: 'refused' })
+      q.triggers.push('exportQueueTick')
+      const before = lockState.acquisitions
+      eq(gs.exportQueueTick({ triggerUid: 'export-0' }), { status: 'empty' })
+      eq(lockState.acquisitions, before, 'no lock taken')
+      eq(q.triggers, [])
+      gs.queueFactoryExports_('HZ', WIN, ['Malani'], 'Brien (b@x)')
+      eq(gs.exportQueueTick({ triggerUid: 'export-0' }), { status: 'ran' })
+      eq(q.exports[0].actor, 'Brien (b@x)')
+      eq(q.triggers, [])
+    } finally { queueDone() }
+  })
+
+  check('queue: one property, measured; old finished batches go first, pending ones never', () => {
+    queueWorld()
+    try {
+      const done = (n) => ({ id: 'old' + n, shop_id: 'HZ', window: WIN, created: n, jobs: [{ factory: 'X', ids: ['1'], status: 'done' }] })
+      const pend = { id: 'now', shop_id: 'HZ', window: WIN, created: 99, jobs: [{ factory: 'Y', ids: ['2'], status: 'queued' }] }
+      gs.writeExportQueue_({ v: 1, batches: [done(1), done(2), done(3), done(4), done(5), pend] })
+      eq(stored().batches.map((b) => b.id), ['old3', 'old4', 'old5', 'now'], 'four kept: the oldest finished dropped, the pending one kept')
+      const big = { id: 'big', shop_id: 'HZ', window: WIN, created: 100, jobs: [{ factory: 'Z'.repeat(9000), ids: ['3'], status: 'queued' }] }
+      let err = null
+      try { gs.writeExportQueue_({ v: 1, batches: [pend, big] }) } catch (e) { err = e }
+      eq(err && err.code, 'TS-FAC-06')
+      eq(stored().batches.map((b) => b.id), ['old3', 'old4', 'old5', 'now'], 'nothing written when it does not fit')
+      authState.props[gs.EXPORT_QUEUE_KEY] = '{not json'
+      eq(gs.readExportQueue_().batches, [])
+      eq(logRows.some((r) => /TS-FAC-05/.test(r[4])), true)
+    } finally { queueDone() }
+  })
+
+  check('file and folder names: factory, brand, window; one date when the window is one day', () => {
+    eq(gs.factoryFilename_('Natural Fibres + Marble Supplier', 'HOUZE', WIN), 'Natural Fibres + Marble Supplier - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx')
+    eq(gs.factoryFilename_('A/B: "x"', 'HOUZE', { from_date: '2026-12-08', to_date: '2026-12-08' }), 'A B x - HOUZE - Purchase order 2026-12-08.xlsx')
+    eq(gs.batchFolderName_(WIN), 'Purchase orders 2026-12-03 to 2026-12-08')
+  })
+
+  check('summary head: names the factory, and reads the count of a cut-down missing list', () => {
+    const cols = gs.tallyColumns_([])
+    const shop = { brand: 'HOUZE' }
+    const r = { checked: 40, missing: ['1', '2'], missing_count: 30, units: 3 }
+    const block = gs.summaryHeadRows_(shop, 'w', 'Brien', cols, r, 'Arawali')
+    eq(block.rows[0][0], 'Purchase order \u2014 HOUZE \u2014 Arawali')
+    const text = block.rows.map((x) => x[0]).join('\n')
+    eq(/CHECK BEFORE PAYING: 30 recorded order/.test(text), true, text)
+    eq(/Orders: 1, 2 and 28 more/.test(text), true, text)
+    eq(gs.summaryHeadRows_(shop, 'w', 'Brien', cols, { checked: 2, missing: [], units: 0 }).rows[0][0], 'Purchase order \u2014 HOUZE', 'unchanged without a factory')
+  })
+
+  // exportOrders_ itself, with the queue's options: the real function, its
+  // Sheets/Drive/UrlFetch calls answered by fakes, the order data stood in.
+  check('exportOrders_ with a factory: no TikTok scan of its own, its folder and name, the older copy trashed', () => {
+    resetFactories()
+    const calls = { reconcile: 0, trashed: [], created: [], described: [], firstCell: null }
+    const book = (() => {
+      const sheetFake = () => new Proxy({}, { get: (t, k) => {
+        if (k === 'getRange') return (r, c) => {
+          // Chainable, as a Range is: every call answers the range again.
+          const range = new Proxy({}, { get: (t2, k2) => {
+            if (k2 === 'setValues') return (v) => { if (r === 1 && c === 1 && calls.firstCell === null) calls.firstCell = v[0][0]; return range }
+            return () => range
+          } })
+          return range
+        }
+        return () => sheetFake()
+      } })
+      return { getId: () => 'temp', getActiveSheet: () => sheetFake(), insertSheet: () => sheetFake(), getSheetByName: () => null }
+    })()
+    const restore = [
+      ['reconcileWindow_', gs.__setFn('reconcileWindow_', () => { calls.reconcile++; return { checked: 1, missing: [], units: 0 } })],
+      ['orderSummary_', gs.__setFn('orderSummary_', () => ({ from: '2026-12-03 00:00', to: '2026-12-08 23:59', total_units: 3, total_revenue: 30, total_orders: 2,
+        listings: [Object.assign(gs.emptyTally_(), { listing_id: '1734904181862402030', product_name: '(G) INDIA', order_count: 2, order_ids: ['o1', 'o2'], sold_units: 3, ordered_units: 3 })] }))],
+      ['listingOrders_', gs.__setFn('listingOrders_', () => ({ variations: [], totals: gs.emptyTally_() }))],
+      ['costIndex_', gs.__setFn('costIndex_', () => ({}))],
+      ['photoIndex_', gs.__setFn('photoIndex_', () => ({}))],
+    ]
+    SSA.create = () => book
+    gs.__setUrlFetch({ fetch: () => ({ getBlob: () => ({ setName: () => {} }) }) })
+    const old = { getId: () => 'old-file', setTrashed: (v) => calls.trashed.push(['old-file', v]) }
+    const folder = {
+      getId: () => 'batch-folder', getName: () => 'Purchase orders', getUrl: () => 'https://drive/folder', getParents: () => ({ hasNext: () => false }),
+      createFile: () => { const f = { getId: () => 'new-file', getUrl: () => 'https://drive/new', setDescription: (d) => calls.described.push(d), setTrashed: (v) => calls.trashed.push(['new-file', v]) }; calls.created.push(f); return f },
+      getFilesByName: () => { const list = [calls.created[0], old]; let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] } },
+    }
+    gs.__setDriveApp({ getFileById: (id) => ({ setTrashed: (v) => calls.trashed.push([id, v]) }) })
+    try {
+      const out = gs.exportOrders_('HZ', ['1734904181862402030'], '2026-12-03', '00:00', '2026-12-08', '23:59', 'Brien (b@x)', {
+        reconciliation: { checked: 40, missing: ['1'], missing_count: 1, units: 1 },
+        folder, filename: 'Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', factory: 'Arawali', replace: true,
+      })
+      eq(calls.reconcile, 0, 'the batch\'s check was used')
+      eq([out.name, out.file_id, typeof out.elapsed_s], ['Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', 'new-file', 'number'])
+      eq(calls.firstCell, 'Purchase order \u2014 HOUZE \u2014 Arawali')
+      eq(calls.trashed, [['old-file', true], ['temp', true]], 'the older same-named copy, then the temporary workbook; never the new file')
+      eq(/^Requested by Brien \(b@x\) on /.test(calls.described[0]), true)
+      eq(logRows.some((r) => r[2] === 'export_orders' && /replaced 1 older copy, \d+s\)$/.test(r[4])), true, JSON.stringify(logRows.map((r) => r[4])))
+      // Without options it is the export it always was: its own check, its own name.
+      calls.trashed = []
+      const plain = gs.__setFn('datedExportFolder_', () => folder)
+      try {
+        const again = gs.exportOrders_('HZ', [], '2026-12-03', '00:00', '2026-12-08', '23:59', 'Brien (b@x)')
+        eq(calls.reconcile, 1)
+        eq(/^HOUZE - Purchase order 2026-12-03 to 2026-12-08 - requested /.test(again.name), true, again.name)
+        eq(calls.trashed, [['temp', true]], 'nothing else trashed')
+      } finally { gs.__setFn('datedExportFolder_', plain) }
+    } finally {
+      restore.forEach(([n, f]) => gs.__setFn(n, f))
+      delete SSA.create
+      gs.__setUrlFetch(savedFetch)
+    }
+  })
+
+  gs.__setSheetImpl(savedSheet)
+  gs.__setScriptApp(savedScript)
+  gs.__resetFactoryMemo()
+  CACHE.store = {}
+  authState.props = {}
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')

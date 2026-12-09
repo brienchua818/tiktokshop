@@ -118,7 +118,7 @@ var WRITE_ACTIONS = {
   // are rewritten whole, and a lock is decided on a fresh read of the ledger,
   // so each must run alone. Admin only, checked in route_.
   saveFactory: 1, saveTrip: 1, activateTrip: 1, changeListingFactory: 1, lockListings: 1,
-  migrateFactoryTrips: 1, rebuildFactoriesView: 1
+  migrateFactoryTrips: 1, rebuildFactoriesView: 1, resolveSheetLetter: 1
 };
 
 /** Actions callable without an approved role. */
@@ -525,6 +525,15 @@ function route_(action, params, body, user) {
     case 'rebuildFactoriesView':
       if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
       return json_(rebuildFactoriesView_(user.name));
+
+    // A letter change seen on the Factories sheet (5.3): applied or ignored by an admin.
+    case 'resolveSheetLetter':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(resolveSheetLetter_({
+        trip_id: params.trip_id || body.trip_id,
+        letter: params.letter || body.letter,
+        decision: params.decision || body.decision
+      }, user.name));
 
     /**
      * One purchase order per factory (9 Dec). Not in WRITE_ACTIONS: the

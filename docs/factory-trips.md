@@ -74,6 +74,7 @@ Rules:
 | Created at | ISO timestamp. |
 | Created by | App user name. |
 | Notes | Free text. |
+| History | Past Active windows, `from>to; from>to` (ISO), appended when the trip is closed. Readers that do not know it ignore it. |
 
 Rules:
 - **Exactly one trip is Active** once migration has run. Activation is a swap
@@ -174,8 +175,19 @@ A lock is written (appended) only on these write paths, each already a write:
 
 How the factory is chosen on those paths, for a listing with **no** effective
 lock (an existing lock is never touched by these paths):
-1. Title letter = `titlePrefix_(title)` (unchanged regex: 1–4 letters in
-   brackets at the very start).
+1. Title letter = `ftTitleLetter_(title)`: "(G) …" (`titlePrefix_`), else the
+   old "G: …" form, exactly as the AWB tools' `picker.js` reads a title. When
+   the title has none, the order lines' pick code / seller SKU letters (G12 →
+   G) count, when all of that listing's lines agree on one letter (again as
+   `picker.js` does). Review fix, 9 Dec: TikShop read only "(G)", so "G: …"
+   and code-only listings were never locked and drifted to the next trip's
+   letters in the AWB Generator.
+1a. **Which trip's map:** the trip that was Active when the listing's
+   **first order in hand was placed** (`created_epoch` against the trips'
+   windows: Activated at…Closed at plus History; older than every window → the
+   first trip), else the active trip. So an India order placed 11 Dec but
+   first synced after the switch to China on 12 Dec locks through India.
+   Paths without an order time (created, added) use the active trip.
 2. No letter → **no row written**. The listing stays `unlocked` (Unassigned
    until it gets a letter). A listing without a letter has no factory meaning,
    so there is nothing to protect from trip changes; when it is renamed with a
@@ -268,8 +280,14 @@ Set active (admin) on trip B while A is active:
   registry (provisional under A today — these would be read through B's map
   after the switch). The sheet offers **"Lock them to A first"** (default on),
   which runs the 3.1 locking for those listings with trip A before switching.
-- The write: B → Active, A → Closed (same `setValues`), Log row
-  `trip_activated`, view regenerated (5.2) with B's letters, caches busted.
+- The unlocked listings counted and locked to A are those of the Listings
+  registry **and** of Order Items (a listing made in Seller Center and sold
+  during A is A's too).
+- Before the swap, the view is regenerated **for A** (5.2), so an edit typed
+  on the sheet while A was active is absorbed into A, never into B.
+- The write: B → Active, A → Closed (same `setValues`; A's window appended to
+  its History), Log row `trip_activated`, view regenerated (5.2) with B's
+  letters, caches busted.
 - After the switch: locked listings unchanged; pinned listings resolve through
   their pin trip; listings first met from now on use B.
 - Refused (TS-TRP) when `expect_active_trip_id` is not the active trip
@@ -343,8 +361,18 @@ Rows, in this order:
    Factory, blank Prefix and Notes `continued`. Old readers accept repeated
    factory names.
 
-Listing IDs are joined with `", "` (what `fpSaveFactories_` writes). Pinned
-and unlocked listings are **not** written (their answer is not final).
+4. One row (plus continuations) `Prefix` blank, `Factory` **`Unassigned`**,
+   `Listing IDs` = every **pinned** listing whose pin trip still lacks its
+   letter, Notes `Pinned to a trip without their letter · check in TikShop`.
+   Old readers prefer Listing IDs over the letter, and "Unassigned" is their
+   own name for no factory, so they say Unassigned too — instead of reading a
+   pinned India "(Z)" through China's Z after the switch. A pinned listing
+   whose pin trip now has its letter is written under that factory (the next
+   write path locks it there). "Unassigned" can never be a factory name.
+
+Listing IDs are joined with `", "` (what `fpSaveFactories_` writes). Unlocked
+listings are **not** written (their answer is not final; old readers resolve
+their letter through the active trip's letters, as TikShop does).
 Inactive factories with locks are still written with `Active = Yes`: old
 readers skip inactive rows entirely, which would drop their locked ids.
 
@@ -376,7 +404,10 @@ How:
 4. Store the fingerprint: SHA-256 (hex) of the six columns as written, kept as
    **Developer Metadata** on the Factories sheet (key
    `tikshop_factories_view_sha`). Not a Script Property; old tools do not
-   touch developer metadata.
+   touch developer metadata. Also stored: the trip the view was written for
+   (`tikshop_factories_view_trip`) and its letter rows as written
+   (`tikshop_factories_view_rows`: prefix, factory, pickup, active), which is
+   what 5.3 diffs against.
 5. Read the block back; if it does not match what was written (another
    project saved at the same moment), go to 5.3 once more and rewrite. Still
    mismatched → warn TS-TRP and leave it for the next detection (the truth is
@@ -389,7 +420,9 @@ Tonight's AWB Generator and Scheduler can save the tab through Manage factories
 can type in the sheet. Detection: on a TikShop factory read with a cache miss
 (at most every 10 minutes), and before every regeneration, the six columns are
 hashed and compared with the stored fingerprint. On a difference, TikShop
-diffs the tab against the **expected** view and imports:
+diffs the tab against the rows **as it last wrote them** (not today's truth:
+a whole table saved back from an AWB page counts only for the rows someone
+changed) and imports:
 
 - **Listing id present in the tab under factory X, not expected there:**
   - listing has no effective lock → append an auto lock, source `sheet`,
@@ -398,16 +431,25 @@ diffs the tab against the **expected** view and imports:
   - listing locked to Y ≠ X → **not switched**: Log warning TS-TRP ("Factories
     sheet says X, locked to Y; kept Y — use Change factory"), and the listing
     shows the conflict badge with `source: sheet_edit` until resolved.
-- **Prefix row (letter L → factory X) differing from the active trip's map:**
-  - L absent from the map → added to the active trip's map (factory created if
+- **Prefix row (letter L → factory X) changed since TikShop wrote the view:**
+  - **Never across a trip switch.** If the view was last written for another
+    trip than the active one, or the row's Notes say `Trip <other trip> · kept
+    by TikShop` (an AWB page loaded before the switch and saved after it),
+    no letter is imported: Log `stale_factories_save_ignored`, warning TS-TRP.
+    (Review fix, 9 Dec: India's letters were being poured into China.)
+  - L absent from the active trip's map → added to it (factory created if
     new), Log `trip_letter_imported`.
-  - L mapped to Y ≠ X → the map is changed to X (a letter edit is a trip-map
-    edit; that is what someone saving Manage factories intends), Log
-    `trip_letter_changed_from_sheet` with Y → X. Locks already made with L are
-    **not** changed (that is the point of locks).
-  - A row with `Active = No` → the letter is removed from the active trip's
-    map, Log.
-- **Pickup profile** differing on a factory's row → copied to Factory list.
+  - L mapped to Y ≠ X, or `Active = No` on a mapped letter → **not applied**.
+    Queued for an admin (Developer Metadata `tikshop_factories_view_pending`,
+    shown under More → Factories & trips → Conflicts as "Sheet changed letter
+    L", with **Apply** / **Ignore**, action `resolveSheetLetter`), Log
+    `trip_letter_change_pending`. Apply re-points or removes the letter on
+    that trip (refused if the letter changed meanwhile); locks already made
+    with L are never changed.
+- **Pickup profile** differing on a changed row of the active trip → copied
+  to Factory list.
+- Rows of factory `Unassigned` are the view's own (5.1 item 4) and are never
+  imported.
 - **Rows or ids missing** from the tab that the truth has → ignored; the
   regeneration puts them back.
 
@@ -423,7 +465,20 @@ Once section 8 ships, Manage factories in the AWB tools stops writing this tab
 Action `migrateFactoryTrips` (admin), with `dry_run` (default true in the UI:
 the first press shows the figures, the second writes). Runs under the TikShop
 script lock; idempotent — running it again changes nothing that was done and
-only finishes what was not. Steps:
+only finishes what was not.
+
+**Gates** (review fix, 9 Dec; the API action, the dry run and the one-off job
+alike, refused TS-TRP):
+- a truth tab that **exists but cannot be parsed** (a header renamed by hand)
+  → refused, nothing written. Rewriting from an empty truth would hand out
+  F001… again and silently re-map every sold listing locked to the old F001.
+  The app then shows the parse error, not the Migrate button.
+- once **another trip exists**, or "India Dec 2026" is **not the active
+  trip** → refused. The "old table" is then a view of another trip's letters.
+- a re-run (India the only trip, Active) **never adds letters** to the trip;
+  differences are reported in `letters_conflicting`.
+
+Steps:
 
 1. **Tabs.** Create "Factory list", "Trips", "Trip letters", "Listing factory"
    if missing (headers bold, frozen, id columns `@`). Existing tabs are never
@@ -449,8 +504,10 @@ only finishes what was not. Steps:
    TikShop's Listings registry (all shops, hidden included); (c) every distinct
    listing id in Order Items. For each candidate with no effective lock, the
    factory is computed **exactly as today's Export by factory does**
-   (`resolveFactory_` with the old index: the listing id cell first, then the
-   newest order line's name, then the Listings tab's current title):
+   — corrected 9 Dec to **exactly as the AWB Generator's reader does**
+   (`ftPickerResolve_`, a port of `picker.js` index/resolve): the listing id
+   cell first, then "(X)" or "X:" in the newest order line's name (then the
+   Listings tab's current title), then the pick code / seller SKU letters:
    - resolved via the id cell → auto lock, source `migration`, Letter blank;
    - resolved via the title letter → auto lock, source `migration`, Letter =
      that letter, Title = the title used;
@@ -459,9 +516,9 @@ only finishes what was not. Steps:
    Rows written in blocks (section 4 exception), trip = India Dec 2026.
 7. **View.** Regenerate the Factories view (5.2). Its letters are the same as
    before; its Listing IDs cells now carry every locked listing.
-8. **Verify.** For every candidate, the answer of the **old reader** on the
-   **new view** (`factoryRowsFromValues_` + `factoryIndex_` + `resolveFactory_`
-   on the regenerated values) must equal the lock. Any mismatch is listed in
+8. **Verify.** For **every** candidate (locked, pinned and unlocked), the
+   answer of the **AWB tools' reader** (`ftPickerIndex_` + `ftPickerResolve_`,
+   the `picker.js` port) on the **new view** must equal TikShop's answer. Any mismatch is listed in
    the result and logged TS-TRP; the migration result is `ok: false` and the
    UI shows the list. (Expected: none.)
 9. **Result**: `{ dry_run, factories_created, factories_reused, trip_id,
@@ -498,6 +555,7 @@ added to `AREAS` in `build-error-codes.py`; the file added to
 | `lockListings` | write | admin | `listing_ids` (≤ 200) | per id: `locked`/`pinned`/`already`/`no_letter` |
 | `migrateFactoryTrips` | write | admin | `dry_run` | section 6 result |
 | `rebuildFactoriesView` | write | admin | — | `{ rows, imported: [...], fingerprint }` |
+| `resolveSheetLetter` | write | admin | `trip_id`, `letter`, `decision` (`apply`/`ignore`) | a letter change seen on the sheet (5.3), applied or dropped |
 
 `orderSummary` listings gain `factory_id`, `trip`, `lock`, `conflict`,
 `unassigned_reason` (3.2, 3.3). `src/lib/api.ts` types extended; old fields
@@ -515,6 +573,10 @@ wrap, never truncate the letter. All on existing patterns (`src/more/Users.tsx`
 for list + sheet, `src/orders/FactoryExport.tsx` chips).
 
 1. **More → "Factories & trips"** (new row, `src/more/FactoryTrips.tsx`):
+   - The active trip is shown wherever a listing gets its letter: a "Trip:
+     China Dec 2026" pill (amber "No active trip" when none) on the Live
+     listing header and the create screen, and the trip's name in the More
+     row's detail — so the trip in force is seen before anything locks.
    - Top: the active trip as a card: name, "Active since <date> by <name>",
      letter count, locked count; buttons **Edit letters**, **Switch trip**.
    - **Trips** list: one card per trip, Active first, then Draft, then Closed

@@ -332,6 +332,7 @@ const WRITE_ACTIONS = new Set([
   'lockListings',
   'migrateFactoryTrips',
   'rebuildFactoriesView',
+  'resolveSheetLetter',
 ])
 
 export interface CallOptions {

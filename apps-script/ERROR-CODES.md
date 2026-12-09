@@ -58,14 +58,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:867 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:874 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:891 | No such user: |
+| `TS-API-01` | Api.gs:876 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:883 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:900 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:870 | No email given, so there is nobody to change. |
+| `TS-API-05` | Api.gs:879 | No email given, so there is nobody to change. |
 | `TS-API-06` | Api.gs:194 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:778 | Client upload trouble: |
-| `TS-API-08` | Api.gs:758 | clientLog needs a list of entries. |
+| `TS-API-07` | Api.gs:787 | Client upload trouble: |
+| `TS-API-08` | Api.gs:767 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-CST-01` | Product.gs:3939 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
 | `TS-CST-02` | Product.gs:3945 | Cost not saved: Nothing was changed. |
@@ -129,22 +129,22 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-FAC-04` | Export.gs:1509 | Saved " " but could not trash the older copy beside it ( ). Both are in the folder; the newer one is the one to send. |
 | `TS-FAC-05` | Factories.gs:404 | could not be read ( |
 | `TS-FAC-06` | Factories.gs:432 | The export queue would be characters, over the a Script Property can safely hold. Let the batch already running finish, or export fewer factories at once. |
-| `TS-FAC-07` | Factories.gs:623 | Unknown shop: |
-| `TS-FAC-08` | Factories.gs:657 | No orders in that window for , . |
-| `TS-FAC-09` | Factories.gs:638 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
-| `TS-FAC-10` | Factories.gs:574 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
-| `TS-FAC-11` | Factories.gs:720 | Non-fatal reason attached to a result (see the line). |
-| `TS-FAC-12` | Factories.gs:766 | The job has no listings. |
-| `TS-FAC-13` | Factories.gs:897 | That export batch is no longer on record. Start a new export. |
-| `TS-FAC-14` | Factories.gs:607 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
-| `TS-FAC-15` | Factories.gs:954 | The export timer failed: [ ] |
-| `TS-FAC-16` | Factories.gs:666 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
-| `TS-FAC-17` | Factories.gs:626 | The window needs a from and to date (yyyy-MM-dd). |
-| `TS-FAC-18` | Factories.gs:633 | Choose at least one factory to export. |
-| `TS-FAC-19` | Factories.gs:688 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
-| `TS-FAC-20` | Factories.gs:724 | : export stopped without finishing times. |
-| `TS-FAC-21` | Factories.gs:967 | Could not place listings in factories ( |
-| `TS-FAC-22` | Factories.gs:870 | : built, but its outcome could not be recorded ( ). The file is in the batch folder; the job will be built again once it looks stopped. |
+| `TS-FAC-07` | Factories.gs:629 | Unknown shop: |
+| `TS-FAC-08` | Factories.gs:663 | No orders in that window for , . |
+| `TS-FAC-09` | Factories.gs:644 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-10` | Factories.gs:580 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
+| `TS-FAC-11` | Factories.gs:726 | Non-fatal reason attached to a result (see the line). |
+| `TS-FAC-12` | Factories.gs:772 | The job has no listings. |
+| `TS-FAC-13` | Factories.gs:903 | That export batch is no longer on record. Start a new export. |
+| `TS-FAC-14` | Factories.gs:613 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
+| `TS-FAC-15` | Factories.gs:960 | The export timer failed: [ ] |
+| `TS-FAC-16` | Factories.gs:672 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
+| `TS-FAC-17` | Factories.gs:632 | The window needs a from and to date (yyyy-MM-dd). |
+| `TS-FAC-18` | Factories.gs:639 | Choose at least one factory to export. |
+| `TS-FAC-19` | Factories.gs:694 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-20` | Factories.gs:730 | : export stopped without finishing times. |
+| `TS-FAC-21` | Factories.gs:973 | Could not place listings in factories ( |
+| `TS-FAC-22` | Factories.gs:876 | : built, but its outcome could not be recorded ( ). The file is in the batch folder; the job will be built again once it looks stopped. |
 | `TS-FAC-23` | Factories.gs:312 | Could not add the factory trips to the factories answer: |
 | `TS-ORD-01` | Orders.gs:59 | Could not read orders: |
 | `TS-ORD-02` | Orders.gs:85 | That range has more than orders. Narrow the dates and sync again. |
@@ -288,42 +288,53 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-STK-17` | Product.gs:3606 | : is on TikTok, but our row could not be updated: |
 | `TS-STK-18` | Product.gs:3429 | TikTok accepted the stock change but it could not be read back, so it may already be on TikTok. Nothing further was sent. |
 | `TS-STK-19` | Product.gs:3401 | TikTok gave no clear answer to the stock change ( ), so it may already be on TikTok. Nothing further was sent. |
-| `TS-TRP-01` | FactoryTrips.gs:769 | The Factories tab could not be read for hand edits ( |
-| `TS-TRP-02` | FactoryTrips.gs:789 | The Factories tab has letter but no trip is Active; not imported. |
-| `TS-TRP-03` | FactoryTrips.gs:852 | Factories sheet says for listing , locked to ; kept — use Change factory in the app. |
-| `TS-TRP-04` | FactoryTrips.gs:907 | The Factories view changed again while it was being rewritten (another tool saving at the same moment). The truth is unaffected; it is checked again on the next read. |
-| `TS-TRP-05` | FactoryTrips.gs:999 | Could not check the Factories view for hand edits: |
-| `TS-TRP-06` | FactoryTrips.gs:1008 | Factory locks unavailable ( |
-| `TS-TRP-07` | FactoryTrips.gs:1011 |  |
-| `TS-TRP-08` | FactoryTrips.gs:1060 | No trip is Active: listing(s) met by stay Unassigned. |
-| `TS-TRP-09` | FactoryTrips.gs:1085 | Could not lock listing(s) ( ): . They lock on the next write path that meets them. |
-| `TS-TRP-10` | FactoryTrips.gs:1199 | Listing is locked to ( ) but sheet_edit the Factories sheet says its title now says ( ) = ; kept . |
-| `TS-TRP-11` | FactoryTrips.gs:1304 | At most listings at a time ( asked). |
-| `TS-TRP-12` | FactoryTrips.gs:1369 | The factory trip tabs cannot be read ( ). Run "Migrate " under More → Factories & trips first. |
-| `TS-TRP-13` | FactoryTrips.gs:1379 | A factory needs a name. |
-| `TS-TRP-14` | FactoryTrips.gs:1380 | A factory name is at most 80 characters. |
-| `TS-TRP-15` | FactoryTrips.gs:1385 | There is already a factory called . |
-| `TS-TRP-16` | FactoryTrips.gs:1390 | Unknown factory . |
-| `TS-TRP-17` | FactoryTrips.gs:1423 | Row : " " is not 1 to 4 letters A-Z. |
-| `TS-TRP-18` | FactoryTrips.gs:1424 | Letter is there twice. |
-| `TS-TRP-19` | FactoryTrips.gs:1428 | Letter needs a factory ( is unknown) . |
-| `TS-TRP-20` | FactoryTrips.gs:1430 | Letter : is inactive. |
-| `TS-TRP-21` | FactoryTrips.gs:1440 | A trip needs a name, such as "China Dec 2026". |
-| `TS-TRP-22` | FactoryTrips.gs:1445 | There is already a trip called . |
-| `TS-TRP-23` | FactoryTrips.gs:1449 | Unknown trip . |
-| `TS-TRP-24` | FactoryTrips.gs:1452 | Someone changed \'s letters meanwhile. Your edit was not saved; it shows their version now. |
-| `TS-TRP-25` | FactoryTrips.gs:1489 | Unknown trip . |
-| `TS-TRP-26` | FactoryTrips.gs:1493 | The active trip changed meanwhile: it is now none . Nothing was switched. |
-| `TS-TRP-27` | FactoryTrips.gs:1495 | is already the active trip. |
-| `TS-TRP-28` | FactoryTrips.gs:1497 | has no letters yet. Add its letters, then set it active. |
-| `TS-TRP-29` | FactoryTrips.gs:1500 | : letter , points at a factory that is not in the Factory list. |
-| `TS-TRP-30` | FactoryTrips.gs:1557 | Which listing? No listing id was sent. |
-| `TS-TRP-31` | FactoryTrips.gs:1561 | Unknown factory . |
-| `TS-TRP-32` | FactoryTrips.gs:1566 | This listing\'s factory changed meanwhile: it is now . Nothing was changed. |
-| `TS-TRP-33` | FactoryTrips.gs:1568 | is inactive; make it active first. |
-| `TS-TRP-34` | FactoryTrips.gs:1591 | Which listings? No listing id was sent. |
-| `TS-TRP-35` | FactoryTrips.gs:1592 | At most listings at a time ( sent). |
-| `TS-TRP-36` | FactoryTrips.gs:1778 | Migration check: the old reader on the new Factories view disagrees with the lock for listing(s): lock / old , |
+| `TS-TRP-01` | FactoryTrips.gs:1004 | The Factories tab could not be read for hand edits ( |
+| `TS-TRP-02` | FactoryTrips.gs:1046 | The Factories tab has letter but no trip is Active; not imported. |
+| `TS-TRP-03` | FactoryTrips.gs:1137 | Factories sheet says for listing , locked to ; kept — use Change factory in the app. |
+| `TS-TRP-04` | FactoryTrips.gs:1210 | The Factories view changed again while it was being rewritten (another tool saving at the same moment). The truth is unaffected; it is checked again on the next read. |
+| `TS-TRP-05` | FactoryTrips.gs:1304 | Could not check the Factories view for hand edits: |
+| `TS-TRP-06` | FactoryTrips.gs:1313 | Factory locks unavailable ( |
+| `TS-TRP-07` | FactoryTrips.gs:1316 |  |
+| `TS-TRP-08` | FactoryTrips.gs:1371 | No trip is Active: listing(s) met by stay Unassigned. |
+| `TS-TRP-09` | FactoryTrips.gs:1397 | Could not lock listing(s) ( ): . They lock on the next write path that meets them. |
+| `TS-TRP-10` | FactoryTrips.gs:1536 | Listing is locked to ( ) but sheet_edit the Factories sheet says its title now says ( ) = ; kept . |
+| `TS-TRP-11` | FactoryTrips.gs:1645 | At most listings at a time ( asked). |
+| `TS-TRP-12` | FactoryTrips.gs:1713 | The factory trip tabs cannot be read ( ). Run "Migrate " under More → Factories & trips first. |
+| `TS-TRP-13` | FactoryTrips.gs:1723 | A factory needs a name. |
+| `TS-TRP-14` | FactoryTrips.gs:1724 | A factory name is at most 80 characters. |
+| `TS-TRP-15` | FactoryTrips.gs:1732 | There is already a factory called . |
+| `TS-TRP-16` | FactoryTrips.gs:1737 | Unknown factory . |
+| `TS-TRP-17` | FactoryTrips.gs:1770 | Row : " " is not 1 to 4 letters A-Z. |
+| `TS-TRP-18` | FactoryTrips.gs:1771 | Letter is there twice. |
+| `TS-TRP-19` | FactoryTrips.gs:1775 | Letter needs a factory ( is unknown) . |
+| `TS-TRP-20` | FactoryTrips.gs:1777 | Letter : is inactive. |
+| `TS-TRP-21` | FactoryTrips.gs:1787 | A trip needs a name, such as "China Dec 2026". |
+| `TS-TRP-22` | FactoryTrips.gs:1792 | There is already a trip called . |
+| `TS-TRP-23` | FactoryTrips.gs:1796 | Unknown trip . |
+| `TS-TRP-24` | FactoryTrips.gs:1799 | Someone changed \'s letters meanwhile. Your edit was not saved; it shows their version now. |
+| `TS-TRP-25` | FactoryTrips.gs:1836 | Unknown trip . |
+| `TS-TRP-26` | FactoryTrips.gs:1840 | The active trip changed meanwhile: it is now none . Nothing was switched. |
+| `TS-TRP-27` | FactoryTrips.gs:1842 | is already the active trip. |
+| `TS-TRP-28` | FactoryTrips.gs:1844 | has no letters yet. Add its letters, then set it active. |
+| `TS-TRP-29` | FactoryTrips.gs:1847 | : letter , points at a factory that is not in the Factory list. |
+| `TS-TRP-30` | FactoryTrips.gs:1926 | Which listing? No listing id was sent. |
+| `TS-TRP-31` | FactoryTrips.gs:1930 | Unknown factory . |
+| `TS-TRP-32` | FactoryTrips.gs:1935 | This listing\'s factory changed meanwhile: it is now . Nothing was changed. |
+| `TS-TRP-33` | FactoryTrips.gs:1937 | is inactive; make it active first. |
+| `TS-TRP-34` | FactoryTrips.gs:1960 | Which listings? No listing id was sent. |
+| `TS-TRP-35` | FactoryTrips.gs:1961 | At most listings at a time ( sent). |
+| `TS-TRP-36` | FactoryTrips.gs:2257 | Migration check: the AWB tools\' reader on the new Factories view disagrees with TikShop for listing(s): TikShop / AWB , |
+| `TS-TRP-37` | FactoryTrips.gs:1051 | The Factories tab was saved with \'s letters while is active (a page loaded before the trip switch). Its letters were not imported into ; edit letters in the app. |
+| `TS-TRP-38` | FactoryTrips.gs:1087 | The Factories sheet has letter on (now ). Not applied: an admin applies or ignores it under More → Factories & trips. |
+| `TS-TRP-39` | FactoryTrips.gs:1726 | " " means no factory; give the factory its own name. |
+| `TS-TRP-40` | FactoryTrips.gs:1995 | Which letter? A trip and a letter are needed. |
+| `TS-TRP-41` | FactoryTrips.gs:2001 | That sheet change was already handled. Pull to refresh. |
+| `TS-TRP-42` | FactoryTrips.gs:2005 | Unknown trip . |
+| `TS-TRP-43` | FactoryTrips.gs:2008 | Letter on changed meanwhile (now not on the trip ). Nothing was applied. |
+| `TS-TRP-44` | FactoryTrips.gs:2018 | " " is not a factory name. |
+| `TS-TRP-45` | FactoryTrips.gs:2050 | The factory trip tabs exist but cannot be read ( ). Nothing was written. Put the header back as it was (see docs/factory-trips.md section 2), then pull to refresh. |
+| `TS-TRP-46` | FactoryTrips.gs:2058 | The migration has already run: ( ) , . It runs again only while is the only trip and active. Use Lock listings or Change factory instead. |
+| `TS-TRP-47` | FactoryTrips.gs:2247 | Migration: ledger row(s) did not read back (an id stored as a number?). See the Listing factory tab. |
 | `TS-TT-01` | TikTok.gs:20 | No app credentials for . Add _APP_KEY and _APP_SECRET in Script Properties. |
 | `TS-TT-02` | TikTok.gs:72 | Set _SERVICE_ID in Script Properties first.\n\n It comes from THIS project\'s app in TikTok Partner Center — next to the App Key and App Secret, or as the number after "service_id=" in the authorisation link Partner Cent… |
 | `TS-TT-03` | TikTok.gs:201 | token exchange failed |

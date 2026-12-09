@@ -171,7 +171,7 @@ function factoryIndex_(rows) {
   var clashes = [];
   (rows || []).forEach(function (r) {
     if (!r || !r.active || !r.factory) return;
-    if (names.indexOf(r.factory) < 0) names.push(r.factory);
+    if (r.factory !== UNASSIGNED_FACTORY && names.indexOf(r.factory) < 0) names.push(r.factory);
     if (r.prefix) {
       if (byPrefix[r.prefix] && byPrefix[r.prefix] !== r.factory) {
         clashes.push('prefix ' + r.prefix + ' is on ' + byPrefix[r.prefix] + ' and ' + r.factory);
@@ -542,13 +542,19 @@ function exportBatchView_(b) {
 /** The window's listings as lock entries: the order line's name, else the Listings tab's title. */
 function exportLockEntries_(summary) {
   var current = null;
+  var lines = null;
   return ((summary && summary.listings) || []).filter(function (l) { return l && l.listing_id; }).map(function (l) {
+    var id = String(l.listing_id);
     var title = String(l.product_name || '');
-    if (!titlePrefix_(title)) {
+    if (!ftTitleLetter_(title)) {
       if (current === null) current = ftCurrentTitles_();
-      title = current[String(l.listing_id)] || title;
+      title = current[id] || title;
     }
-    return { listing_id: String(l.listing_id), title: title };
+    // The first order's time picks the trip that was active then (an India
+    // window exported after the switch to China still locks through India).
+    if (lines === null) lines = ftOrderLines_();
+    var e = lines[id] ? ftEntryOf_(id, lines[id], title) : null;
+    return { listing_id: id, title: title, code: e ? e.code : '', at: e ? e.at : 0 };
   });
 }
 

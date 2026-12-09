@@ -5,6 +5,7 @@ import { MAX_SKUS_PROVEN } from '../lib/tiktok-rules'
 import ListingDetail from './ListingDetail'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
+import PasteButton, { listingIdFrom } from '../ui/PasteButton'
 import { useSkin } from '../lib/skin'
 import { leaveCameraScreens } from '../capture/warmCamera'
 
@@ -509,12 +510,25 @@ function AddListing({
 
         {!byHand && (
           <>
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Search your products"
-              className="w-full bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg outline-none focus:border-accent"
-            />
+            <div className="flex gap-2">
+              <input
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Search your products"
+                aria-label="Search your products"
+                className="min-w-0 flex-1 bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg outline-none focus:border-accent"
+              />
+              {/* Brien, 9 Dec: the phone's long-press Paste did not work here. */}
+              <PasteButton
+                label="Paste into search"
+                onPaste={(text) => {
+                  setError('')
+                  // A copied product link searches by its listing ID.
+                  setFilter(/^\s*https?:\/\//i.test(text) ? listingIdFrom(text) : text.trim())
+                }}
+                onError={setError}
+              />
+            </div>
 
             <div className="overflow-y-auto -mx-1 px-1 flex-1 min-h-0">
               {loading ? (
@@ -570,19 +584,30 @@ function AddListing({
             <label htmlFor="listing-id" className="text-xs text-muted">
               TikTok listing ID
             </label>
-            <input
-              id="listing-id"
-              autoFocus
-              inputMode="numeric"
-              value={listingId}
-              onChange={(e) => {
-                setListingId(e.target.value)
-                setError('')
-              }}
-              onKeyDown={(e) => e.key === 'Enter' && submitTyped()}
-              placeholder="e.g. 1734906684322056174"
-              className="w-full bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg font-mono outline-none focus:border-accent"
-            />
+            <div className="flex gap-2">
+              <input
+                id="listing-id"
+                autoFocus
+                inputMode="numeric"
+                value={listingId}
+                onChange={(e) => {
+                  setListingId(e.target.value)
+                  setError('')
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && submitTyped()}
+                placeholder="e.g. 1734906684322056174"
+                className="min-w-0 flex-1 bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg font-mono outline-none focus:border-accent"
+              />
+              <PasteButton
+                label="Paste a listing ID"
+                onPaste={(text) => {
+                  setError('')
+                  // A copied product link or Seller Center page gives its number.
+                  setListingId(listingIdFrom(text))
+                }}
+                onError={setError}
+              />
+            </div>
             <button
               onClick={submitTyped}
               disabled={Boolean(busyId)}

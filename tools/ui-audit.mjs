@@ -32,6 +32,7 @@
  *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
  *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
+ *   AUDIT_ONLY=paste node tools/ui-audit.mjs   only the paste into text boxes check (PASTE_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -3090,6 +3091,147 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'enhance')) {
         console.log(`ok   ${label}${notes.length ? `  (${notes.join('; ')})` : ''}`)
       }
       await context.close()
+    }
+  }
+}
+
+/**
+ * Paste into text boxes on a phone (Brien, 9 Dec: "on mobile, I am not able
+ * to long press and paste into this field", the Add a listing search).
+ *
+ * Every visible text box on the screens people type on, on an iPhone and a
+ * Pixel in both looks: the box handles its own touches (touch-action auto,
+ * not the page-wide `manipulation`), neither it nor any ancestor turns off
+ * selection or the long-press callout, and its type is 16px or more so iOS
+ * does not zoom on focus. In the Add a listing sheet both boxes have a Paste
+ * button, a 44px target, that puts the clipboard in the box (a product link
+ * gives its listing ID). PASTE_SHOTS=<dir> writes screenshots of the sheet.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'paste')) {
+  const SHOTS_DIR = process.env.PASTE_SHOTS || ''
+  if (SHOTS_DIR) fs.mkdirSync(SHOTS_DIR, { recursive: true })
+  const PRODUCTS = {
+    products: [
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', status: 'ACTIVATE', sku_count: 3, image: '' },
+      { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', status: 'ACTIVATE', sku_count: 1, image: '' },
+    ],
+    next_page_token: '',
+  }
+  const boxesOf = (page) =>
+    page.evaluate(() => {
+      const out = []
+      const sel = "input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=hidden]), textarea, [contenteditable='true'], [contenteditable='']"
+      for (const el of document.querySelectorAll(sel)) {
+        const r = el.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) continue
+        const name = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.id || el.tagName).slice(0, 40)
+        const bad = []
+        const own = getComputedStyle(el)
+        if (own.touchAction !== 'auto') bad.push(`touch-action ${own.touchAction}`)
+        if (parseFloat(own.fontSize) < 16) bad.push(`${own.fontSize} type (iOS zooms on focus)`)
+        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+          const s = getComputedStyle(n)
+          const who = n === el ? 'itself' : `ancestor <${n.tagName.toLowerCase()}${n.className && typeof n.className === 'string' ? '.' + n.className.split(/\s+/)[0] : ''}>`
+          if (n === el && (s.userSelect === 'none' || s.webkitUserSelect === 'none')) bad.push(`user-select none on ${who}`)
+          if (s.webkitTouchCallout === 'none') bad.push(`-webkit-touch-callout none on ${who}`)
+        }
+        if (bad.length) out.push(`"${name}": ${bad.join(', ')}`)
+      }
+      return out
+    })
+  for (const look of ['classic', 'studio']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'Pixel 8', width: 412, height: 915 }]) {
+      for (const theme of device.name === 'iPhone 15' ? ['dark', 'day'] : ['dark']) {
+        const label = `paste ${look}/${theme}/${device.name}`
+        const issues = []
+        let boxes = 0
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+        await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          const body = action === 'tiktokProducts' ? PRODUCTS : REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const sweep = async (where) => {
+          await page.waitForTimeout(400)
+          boxes += await page.evaluate(() => document.querySelectorAll('input, textarea').length)
+          for (const b of await boxesOf(page)) issues.push(`${where}: ${b}`)
+        }
+        const shot = async (name) => {
+          if (SHOTS_DIR) await page.screenshot({ path: `${SHOTS_DIR}/${name}-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png` })
+        }
+        const setClipboard = (text) => page.evaluate((t) => navigator.clipboard.writeText(t), text)
+        const target = async (name) => {
+          const b = page.getByRole('button', { name, exact: true })
+          if (!(await b.count())) {
+            issues.push(`no "${name}" button`)
+            return null
+          }
+          const r = await b.boundingBox()
+          if (!r || r.width < 44 || r.height < 44) issues.push(`"${name}" is ${r ? `${Math.round(r.width)}x${Math.round(r.height)}` : 'not drawn'}, under 44x44`)
+          return b
+        }
+        try {
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          await page.getByRole('button', { name: 'Add Listing', exact: true }).first().click()
+          await page.waitForTimeout(500)
+          await sweep('Add a listing, search')
+          await shot('add-search')
+          const search = page.getByPlaceholder('Search your products')
+          const ps = await target('Paste into search')
+          if (ps) {
+            await setClipboard('  Ramen Bowl ')
+            await ps.click()
+            await page.waitForTimeout(200)
+            if ((await search.inputValue()) !== 'Ramen Bowl') issues.push(`Paste into search gave "${await search.inputValue()}", not "Ramen Bowl"`)
+            if (!(await page.getByText('Table Matters - Assorted 7-inch Ramen Bowl').count())) issues.push('the pasted search did not find the product')
+            await shot('add-search-pasted')
+          }
+          await page.getByRole('button', { name: 'Or paste a listing ID' }).click()
+          await page.waitForTimeout(300)
+          await sweep('Add a listing, by ID')
+          const pid = await target('Paste a listing ID')
+          if (pid) {
+            await setClipboard('https://shop.tiktok.com/view/product/1734906684322056174?region=SG')
+            await pid.click()
+            await page.waitForTimeout(200)
+            const v = await page.locator('#listing-id').inputValue()
+            if (v !== '1734906684322056174') issues.push(`Paste a listing ID gave "${v}" from a product link`)
+            await shot('add-id-pasted')
+          }
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          const row = page.locator('text=I12 Clearance Sale').first()
+          if (await row.count()) await row.click()
+          await sweep('listing form')
+          const a1 = page.getByRole('button', { name: /^Stock and price for A1\b/ }).first()
+          if (await a1.count()) {
+            await a1.click()
+            await sweep('stock sheet')
+          }
+          for (const path of ['/orders', '/profit']) {
+            await page.goto(`http://localhost:${PORT}${path}`, { waitUntil: 'networkidle' })
+            await sweep(path)
+          }
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: ${boxes} text boxes keep the long press and 16px type; both Paste buttons paste`)
+        }
+        await context.close()
+      }
     }
   }
 }

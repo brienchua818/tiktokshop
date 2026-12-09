@@ -23,6 +23,7 @@ AREAS = {
     'CST': 'Cost changes on a listed variation, ours only, never sent to TikTok (Product.gs)',
     'DEP': 'Self-deploy from GitHub main through the Apps Script API (AutoDeploy.gs)',
     'EXP': 'Exports to Drive, photos in the purchase order (Export.gs)',
+    'FAC': 'The shared Factories table and the one-file-per-factory export queue (Factories.gs)',
     'LCK': 'The script lock that serialises writes (Lock.gs)',
     'ORD': 'Order sync and summaries (Orders.gs)',
     'PRC': 'Price changes on a live variation (Product.gs)',

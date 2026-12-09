@@ -285,7 +285,7 @@ export const READ_TIMEOUT_MS = 25_000
  * Only these can plausibly hit the six-minute execution limit. Everything else
  * that produces no reply threw, and saying so points at the right thing.
  */
-const LONG_ACTIONS = new Set(['syncOrders', 'exportOrders', 'exportListing', 'ordersSummary'])
+const LONG_ACTIONS = new Set(['syncOrders', 'exportOrders', 'exportListing', 'ordersSummary', 'queueFactoryExports', 'runNextExportJob'])
 
 const WRITE_ACTIONS = new Set([
   // Exactly the backend's own WRITE_ACTIONS (apps-script/Api.gs), which is the
@@ -317,6 +317,12 @@ const WRITE_ACTIONS = new Set([
   'syncOrders',
   'exportOrders',
   'exportListing',
+  // The per-factory export queue (9 Dec). Not backend WRITE_ACTIONS (the
+  // queue locks itself, briefly), but each one changes the queue or makes a
+  // file, so a timeout is "may have landed" and none is replayed as a GET.
+  'queueFactoryExports',
+  'runNextExportJob',
+  'retryExportJobs',
 ])
 
 export interface CallOptions {

@@ -908,9 +908,11 @@ function netExplainer_(cols) {
  * silently wrong, and a warning that says CHECK BEFORE PAYING in the same
  * weight as the surrounding text is a warning nobody reads.
  */
-function summaryHeadRows_(shop, window, actor, cols, reconciliation) {
+function summaryHeadRows_(shop, window, actor, cols, reconciliation, factory) {
   var rows = [
-    ['Purchase order \u2014 ' + shop.brand],
+    // A factory's own file says whose it is in its first line (9 Dec): the
+    // file is forwarded on its own and the name is the first thing read.
+    ['Purchase order \u2014 ' + shop.brand + (factory ? ' \u2014 ' + factory : '')],
     [window],
     ['Purchase cost: as typed for each variation, on its factory sheet, with each listing\u2019s total ' +
      'below (SGD, USD and CNY apart, never converted)'],
@@ -936,16 +938,21 @@ function summaryHeadRows_(shop, window, actor, cols, reconciliation) {
       ['NOT CHECKED against TikTok: ' + r.error],
       ['These figures are the Sheet as recorded, which may include orders TikTok has since dropped.'],
       ['']);
-  } else if ((r.missing || []).length) {
+  } else if (missingCount_(r)) {
+    // A batch of factory files carries the check once, cut to its first ids
+    // and a count (EXPORT_QUEUE has to fit a Script Property), so the count
+    // is read from `missing_count` when there is one, not from the list.
+    var nMissing = missingCount_(r);
+    var shown = (r.missing || []).slice(0, 12);
     alert = at + 1;
     rows.splice(at, 0,
-      ['CHECK BEFORE PAYING: ' + r.missing.length + ' recorded order(s) are not in ' +
+      ['CHECK BEFORE PAYING: ' + nMissing + ' recorded order(s) are not in ' +
        'TikTok\u2019s list for this window'],
       ['They carry ' + r.units + ' unit(s) counted as sold below. They may have been ' +
        'cancelled and dropped, or may simply be missing from that response.'],
-      ['Orders: ' + r.missing.slice(0, 12).join(', ') +
-       (r.missing.length > 12
-         ? ' and ' + (r.missing.length - 12) + ' more \u2014 see the Log tab'
+      ['Orders: ' + shown.join(', ') +
+       (nMissing > shown.length
+         ? ' and ' + (nMissing - shown.length) + ' more \u2014 see the Log tab'
          : '')],
       ['']);
   } else if (r.checked) {
@@ -955,6 +962,13 @@ function summaryHeadRows_(shop, window, actor, cols, reconciliation) {
       ['']);
   }
   return { rows: rows, alert: alert };
+}
+
+/** How many recorded orders TikTok did not return: the count when given, else the list's length. */
+function missingCount_(r) {
+  if (!r) return 0;
+  if (r.missing_count != null && isFinite(Number(r.missing_count))) return Number(r.missing_count);
+  return (r.missing || []).length;
 }
 
 /**
@@ -1069,9 +1083,19 @@ function summaryRow_(cols, l, currencies, lc) {
    * somebody can ask; a failed export on a stream night is not.
    */
   var id = String(l.listing_id == null ? '' : l.listing_id);
+  /**
+   * The suffix belongs to a line with NO listing id, and only to one.
+   *
+   * It was keyed on whether the row had a product name, so every attributed
+   * listing (which always has one) read "<name> \u2014 not attributed to a
+   * listing" on the Summary a factory is paid from (bda6808, 16 Sep; found
+   * 9 Dec). The test only covered the unattributed case.
+   */
+  var label = id
+    ? String(l.product_name || id)
+    : (l.product_name ? l.product_name + ' \u2014 not attributed to a listing' : 'Not attributed to a listing');
   var row = [
-    String(l.product_name ? l.product_name + ' \u2014 not attributed to a listing'
-                          : (id || 'Not attributed to a listing')),
+    String(label),
     id ? listingLinkFormula_(id) : '', id ? listingUrl_(id) : '',
     Number(l.order_count || 0)
   ].concat(tallyValues_(cols, l)).concat(summaryCostCells_(currencies, lc));
@@ -1229,7 +1253,23 @@ function itemTotalRow_(cols, totals, rows) {
   return row.concat(costTotal_(rows));
 }
 
-function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, actor) {
+/**
+ * `opts` (all optional) is how the factory queue (Factories.gs) asks for one
+ * factory's file:
+ *
+ *   reconciliation  the batch's check against TikTok, made once for every
+ *                   factory of the window: skips this run's own
+ *   folder          where to save, instead of today's dated folder
+ *   filename        the file's name, instead of exportFilename_'s
+ *   factory         named in the Summary's first line
+ *   replace         trash any older file of the same name in that folder,
+ *                   once the new one is saved
+ *
+ * Without it, the export is exactly what it always was.
+ */
+function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, actor, opts) {
+  var o = opts || {};
+  var startedMs = Date.now();
   var budget = { deadline: Date.now() + EXPORT_PHOTO_BUDGET_MS, skipped: 0 };
   var shop = shopById_(shopId);
   if (!shop) throw fail_('TS-EXP-02', 'Unknown shop: ' + shopId);
@@ -1249,7 +1289,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
    */
   var reconciliation = { checked: 0, missing: [], units: 0 };
   try {
-    reconciliation = reconcileWindow_(
+    reconciliation = o.reconciliation ? o.reconciliation : reconcileWindow_(
       shopId,
       sgtEpoch_(fromDate, fromTime || '00:00'),
       sgtEndEpoch_(toDate, toTime)
@@ -1301,7 +1341,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
     sh.setName('Summary');
 
     var window = summary.from + '  to  ' + summary.to + '  (Singapore time)';
-    var block = summaryHeadRows_(shop, window, actor, sumCols, reconciliation);
+    var block = summaryHeadRows_(shop, window, actor, sumCols, reconciliation, o.factory || '');
     var head = block.rows;
 
     sh.getRange(1, 1, head.length, 1).setValues(head);
@@ -1412,21 +1452,29 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
       headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }
     }).getBlob();
 
-    var filename = exportFilename_(
+    var filename = o.filename || exportFilename_(
       shop.brand + ' - Purchase order ' + fromDate +
         (fromDate === toDate ? '' : ' to ' + toDate),
       actor);
     blob.setName(filename);
 
-    var folder = datedExportFolder_();
+    var folder = o.folder || datedExportFolder_();
     var file = folder.createFile(blob);
+    // Who asked and when, on the file itself: a factory file's name no longer
+    // carries them (9 Dec), and the Summary may not be opened.
+    try { file.setDescription('Requested by ' + actor + ' on ' + sgtStamp_() + ' (SGT)'); } catch (e) { /* cosmetic */ }
+    var replaced = o.replace ? replaceOlderFiles_(folder, filename, file.getId()) : 0;
+    var secs = Math.round((Date.now() - startedMs) / 1000);
     logEvent_(actor, 'export_orders', shop.brand,
       filename + ' (' + chosen.length + ' listings, ' + photosPlaced + ' photos, ' +
       photosMissing + ' missing' + (budget.skipped ? ', ' + budget.skipped + ' skipped for time' : '') +
-      ')', 'ok');
+      (replaced ? ', replaced ' + replaced + ' older copy' : '') +
+      ', ' + secs + 's)', 'ok');
 
     return {
       url: file.getUrl(),
+      file_id: file.getId(),
+      elapsed_s: secs,
       name: filename,
       folder: folderPath_(folder),
       folder_url: folder.getUrl(),
@@ -1440,6 +1488,28 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
   } finally {
     try { DriveApp.getFileById(temp.getId()).setTrashed(true); } catch (e) { /* already gone */ }
   }
+}
+
+/**
+ * Trash every other file called `name` in `folder`, keeping `keepId`. Run
+ * after the new file is saved, so there is never a moment with no copy. A
+ * failure leaves two copies and says so (TS-FAC-04); it never fails the export.
+ */
+function replaceOlderFiles_(folder, name, keepId) {
+  var n = 0;
+  try {
+    var it = folder.getFilesByName(name);
+    while (it.hasNext()) {
+      var f = it.next();
+      if (f.getId() === keepId) continue;
+      f.setTrashed(true);
+      n++;
+    }
+  } catch (e) {
+    warn_('TS-FAC-04', 'Saved "' + name + '" but could not trash the older copy beside it (' + e +
+      '). Both are in the folder; the newer one is the one to send.');
+  }
+  return n;
 }
 
 /** Money, to cents. Float addition otherwise leaves 0.30000000000000004 on a PO. */

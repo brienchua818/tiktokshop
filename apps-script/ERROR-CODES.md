@@ -20,6 +20,7 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 - **CST** — Cost changes on a listed variation, ours only, never sent to TikTok (Product.gs)
 - **DEP** — Self-deploy from GitHub main through the Apps Script API (AutoDeploy.gs)
 - **EXP** — Exports to Drive, photos in the purchase order (Export.gs)
+- **FAC** — The shared Factories table and the one-file-per-factory export queue (Factories.gs)
 - **LCK** — The script lock that serialises writes (Lock.gs)
 - **ORD** — Order sync and summaries (Orders.gs)
 - **PRC** — Price changes on a live variation (Product.gs)
@@ -56,14 +57,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:740 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:747 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:764 | No such user: |
+| `TS-API-01` | Api.gs:777 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:784 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:801 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:743 | No email given, so there is nobody to change. |
+| `TS-API-05` | Api.gs:780 | No email given, so there is nobody to change. |
 | `TS-API-06` | Api.gs:179 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:651 | Client upload trouble: |
-| `TS-API-08` | Api.gs:631 | clientLog needs a list of entries. |
+| `TS-API-07` | Api.gs:688 | Client upload trouble: |
+| `TS-API-08` | Api.gs:668 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-CST-01` | Product.gs:3938 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
 | `TS-CST-02` | Product.gs:3944 | Cost not saved: Nothing was changed. |
@@ -102,8 +103,8 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-DEP-28` | AutoDeploy.gs:385 | Version , which the web app runs, has no script file " " and none carrying the BACKEND_BUILD stamp, so HEAD cannot be matched to it. |
 | `TS-DEP-29` | AutoDeploy.gs:425 | Could not put the code the web app runs (build unstamped , version ) back in the editor: |
 | `TS-EXP-01` | Export.gs:760 | Unknown listing: |
-| `TS-EXP-02` | Export.gs:1235 | Unknown shop: |
-| `TS-EXP-04` | Export.gs:1270 | No orders in that window for those listings. |
+| `TS-EXP-02` | Export.gs:1275 | Unknown shop: |
+| `TS-EXP-04` | Export.gs:1310 | No orders in that window for those listings. |
 | `TS-EXP-10` | Export.gs:150 | Non-fatal reason attached to a result (see the line). |
 | `TS-EXP-11` | Export.gs:152 | Non-fatal reason attached to a result (see the line). |
 | `TS-EXP-12` | Export.gs:155 | Non-fatal reason attached to a result (see the line). |
@@ -117,10 +118,32 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-EXP-20` | Export.gs:259 | Slides returned no thumbnail URL. |
 | `TS-EXP-21` | Export.gs:262 | Slides thumbnail download failed: HTTP |
 | `TS-EXP-22` | Export.gs:394 | Non-fatal reason attached to a result (see the line). |
-| `TS-EXP-23` | Export.gs:1258 | Could not reconcile this window against TikTok: . The export is built from the Sheet as recorded. |
-| `TS-EXP-25` | Export.gs:1350 | unit(s) of " an unnamed product " carry no listing id. They are on the Summary but have no sheet of their own. |
+| `TS-EXP-23` | Export.gs:1298 | Could not reconcile this window against TikTok: . The export is built from the Sheet as recorded. |
+| `TS-EXP-25` | Export.gs:1390 | unit(s) of " an unnamed product " carry no listing id. They are on the Summary but have no sheet of their own. |
 | `TS-EXP-26` | Export.gs:742 | Could not archive the photo for to Drive after 3 tries ( ). The SKU is being listed anyway; the export will fall back to TikTok\u2019s copy of the picture. |
 | `TS-EXP-27` | Export.gs:572 | Non-fatal reason attached to a result (see the line). |
+| `TS-FAC-01` | Factories.gs:282 | Could not read the tab in the AWB data spreadsheet ( ): . Using the built-in factory list instead; check that this script\'s account can open that spreadsheet. |
+| `TS-FAC-02` | Factories.gs:132 | The tab has no "Factory" column, or neither "Prefix" nor "Listing IDs". Its header row reads: / |
+| `TS-FAC-03` | Factories.gs:257 | tab: |
+| `TS-FAC-04` | Export.gs:1509 | Saved " " but could not trash the older copy beside it ( ). Both are in the folder; the newer one is the one to send. |
+| `TS-FAC-05` | Factories.gs:389 | could not be read ( |
+| `TS-FAC-06` | Factories.gs:417 | The export queue would be characters, over the a Script Property can safely hold. Let the batch already running finish, or export fewer factories at once. |
+| `TS-FAC-07` | Factories.gs:595 | Unknown shop: |
+| `TS-FAC-08` | Factories.gs:625 | No orders in that window for , . |
+| `TS-FAC-09` | Factories.gs:610 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-10` | Factories.gs:546 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
+| `TS-FAC-11` | Factories.gs:688 | Non-fatal reason attached to a result (see the line). |
+| `TS-FAC-12` | Factories.gs:734 | The job has no listings. |
+| `TS-FAC-13` | Factories.gs:865 | That export batch is no longer on record. Start a new export. |
+| `TS-FAC-14` | Factories.gs:579 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
+| `TS-FAC-15` | Factories.gs:922 | The export timer failed: [ ] |
+| `TS-FAC-16` | Factories.gs:634 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
+| `TS-FAC-17` | Factories.gs:598 | The window needs a from and to date (yyyy-MM-dd). |
+| `TS-FAC-18` | Factories.gs:605 | Choose at least one factory to export. |
+| `TS-FAC-19` | Factories.gs:656 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-20` | Factories.gs:692 | : export stopped without finishing times. |
+| `TS-FAC-21` | Factories.gs:935 | Could not place listings in factories ( |
+| `TS-FAC-22` | Factories.gs:838 | : built, but its outcome could not be recorded ( ). The file is in the batch folder; the job will be built again once it looks stopped. |
 | `TS-ORD-01` | Orders.gs:59 | Could not read orders: |
 | `TS-ORD-02` | Orders.gs:85 | That range has more than orders. Narrow the dates and sync again. |
 | `TS-ORD-03` | Orders.gs:101 | Not a date: |

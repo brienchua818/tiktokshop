@@ -31,6 +31,7 @@
  *   AUDIT_PORT=4179 node tools/ui-audit.mjs   serve on another port (default 4178)
  *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
  *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
+ *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -170,9 +171,12 @@ const REPLIES = {
     // Gross to net (6 Dec), so the sweep draws and clicks the breakdown too.
     totals: totalsFor(2394.05, 59),
     listings: [
-      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48' },
-      { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-09-04 15:22' },
+      // Each in a factory (9 Dec), so the factory chips and their export are
+      // drawn and clicked: the longest real name, and one Unassigned.
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48', factory: 'Natural Fibres + Marble Supplier', factory_via: 'prefix' },
+      { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-09-04 15:22', factory: 'Unassigned', factory_via: '' },
     ],
+    factories: { names: ['Malani', 'Natural Fibres + Marble Supplier'], source: 'sheet', sheet_url: 'https://docs.google.com/spreadsheets/d/FACTORIES/edit' },
   },
   listingOrders: {
     listing_id: '1734903629786286062', from: '2026-09-04 00:00', to: '2026-09-07 23:59',
@@ -245,7 +249,43 @@ const REPLIES = {
   },
   wordPadEdit: { config: null, applied: 0, ignored: [] },
   exportOrders: { url: 'https://docs.google.com/x', name: 'HOUZE - Purchase order.xlsx', folder: 'Exports/2026/2026-09/2026-09-07', folder_url: LINKS.exports, listings: 2, units: 59, revenue: 2394.05, photos_placed: 25, photos_missing: 0 },
+  // Export by factory (9 Dec): the shop's last batch, finished with one file
+  // saved (photos skipped, so "Rebuild this one" shows) and one failed (so
+  // "Retry 1 failed" shows); a new press queues and the next step is empty.
+  exportBatchStatus: { batch: null },
+  queueFactoryExports: null,
+  runNextExportJob: null,
+  retryExportJobs: null,
 }
+
+function auditJob(i, factory, status, over = {}) {
+  return {
+    index: i, factory, listing_ids: ['1734903629786286062'], status, attempts: 1,
+    name: `${factory} - HOUZE - Purchase order 2026-09-04 to 2026-09-07.xlsx`,
+    url: status === 'done' ? `https://drive.google.com/file/d/F${i}/view` : '', error: '', code: '',
+    elapsed_s: status === 'done' ? 134 : null, photos_placed: status === 'done' ? 22 : null, photos_missing: 0,
+    photos_skipped: 0, listings: 1, units: 50, started_at: '', finished_at: '', ...over,
+  }
+}
+function auditBatch(jobs) {
+  const n = (st) => jobs.filter((j) => j.status === st).length
+  return {
+    batch_id: 'BAUDIT', shop_id: 'HZ', window: { from_date: '2026-09-04', from_time: '00:00', to_date: '2026-09-07', to_time: '23:59' },
+    requester: 'Brien Chua (brienchua@sheldonglobal.com)', created_at: '2026-09-07T04:00:00Z', folder_url: LINKS.exports,
+    folder: 'Exports/2026/2026-09/2026-09-07/Purchase orders 2026-09-04 to 2026-09-07',
+    reconciliation: { checked: 59, missing: ['578000000000000001', '578000000000000002'], missing_count: 2, units: 2 },
+    total: jobs.length, done: n('done'), failed: n('failed'), queued: n('queued'), running: n('running'),
+    finished: !jobs.some((j) => j.status === 'queued' || j.status === 'running'), jobs,
+  }
+}
+const AUDIT_BATCH_FINISHED = auditBatch([
+  auditJob(0, 'Natural Fibres + Marble Supplier', 'done', { photos_skipped: 4 }),
+  auditJob(1, 'Unassigned', 'failed', { code: 'TS-EXP-04', error: 'No orders in that window for those listings.', listing_ids: ['1734901671510509550'] }),
+])
+REPLIES.exportBatchStatus = { batch: AUDIT_BATCH_FINISHED }
+REPLIES.queueFactoryExports = auditBatch([auditJob(0, 'Natural Fibres + Marble Supplier', 'queued'), auditJob(1, 'Unassigned', 'queued')])
+REPLIES.runNextExportJob = { state: 'empty', batch: AUDIT_BATCH_FINISHED }
+REPLIES.retryExportJobs = AUDIT_BATCH_FINISHED
 
 /**
  * Controls we look at but never click.
@@ -2163,6 +2203,153 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
       }
       await context.close()
+    }
+  }
+}
+
+/**
+ * Export by factory (Brien, 9 Dec): the factory chips and the progress panel,
+ * on every device class, in both looks and both themes.
+ *
+ * Nine factories, the longest real name among them, and one Unassigned: the
+ * chips wrap inside their card and never push the page sideways; each is a
+ * 44px target that does not overlap another and does not paint its words
+ * outside itself; a pressed chip reads (its text is not its background).
+ * Two chips pressed say "Export 2 factories → 2 files", and the press sends
+ * those two factories in chip order. The backend then answers with the batch
+ * building its third of eight files, and the panel must say exactly
+ * "Factory 3 of 8: Arawali ✓ 2 done", whole and on screen.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'factory')) {
+  const NAMES = ['Malani', 'Samarth', 'Natural Fibres', 'Arawali', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob']
+  const listings = NAMES.map((f, i) => ({
+    listing_id: `17349000000000000${10 + i}`, product_name: `(${'ABCEFGJK'[i]}) INDIA Live Stream | HOUZE Dec 2026`,
+    order_count: 3 + i, units: 4 + i * 7, unsold_units: 0, revenue: 100 + i * 10, latest_order_sgt: '2026-12-08 22:10', factory: f, factory_via: 'prefix',
+  })).concat([{ listing_id: '1734900000000000099', product_name: 'Bowl with no letter', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-12-08 22:15', factory: 'Unassigned', factory_via: '' }])
+  const summary = { ...REPLIES.orderSummary, listings, factories: { names: NAMES, source: 'sheet' } }
+  // Eight files: two saved, the third (Arawali) building, five waiting.
+  const order = ['Malani', 'Samarth', 'Arawali', 'Natural Fibres', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob']
+  const running = auditBatch(order.map((f, i) => auditJob(i, f, i < 2 ? 'done' : i === 2 ? 'running' : 'queued')))
+  const want = 'Factory 3 of 8: Arawali ✓ 2 done'
+
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'day']) {
+      for (const device of DEVICES) {
+        const label = `factory ${look}/${theme}/${device.name}`
+        const issues = []
+        const queued = []
+        let batchState = { batch: null }
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 1, hasTouch: device.touch, isMobile: device.touch })
+        await context.route('**script.google.com/**', async (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          let body = REPLIES[action]
+          if (action === 'orderSummary') body = summary
+          if (action === 'exportBatchStatus') body = batchState
+          if (action === 'queueFactoryExports') {
+            try { queued.push(JSON.parse(route.request().postData() || '{}')) } catch { queued.push({}) }
+            body = running
+            batchState = { batch: running }
+          }
+          if (action === 'runNextExportJob') body = { state: 'busy', batch: running }
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        try {
+          await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(400)
+          const geo = await page.evaluate(() => {
+            const card = document.querySelector('[data-factory-export]')
+            if (!card) return null
+            const chips = [...card.querySelectorAll('[aria-label="Factories"] button')]
+            const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height } }
+            const cr = box(card)
+            return {
+              card: cr,
+              vw: window.innerWidth,
+              pageWide: document.scrollingElement.scrollWidth,
+              chips: chips.map((c) => {
+                const cs = getComputedStyle(c)
+                const spill = [...c.querySelectorAll('span')].filter((sp) => sp.scrollWidth > sp.clientWidth + 1 && getComputedStyle(sp).overflow !== 'hidden' && getComputedStyle(sp).textOverflow !== 'ellipsis').length
+                return { text: c.textContent, ...box(c), color: cs.color, bg: cs.backgroundColor, spill }
+              }),
+            }
+          })
+          if (!geo) issues.push('no "Export by factory" card on the Orders screen')
+          else {
+            if (geo.chips.length !== NAMES.length + 2) issues.push(`expected ${NAMES.length + 2} chips (All, 8 factories, Unassigned), found ${geo.chips.length}`)
+            if (geo.pageWide > geo.vw + 1) issues.push(`the page scrolls sideways: ${geo.pageWide}px wide in a ${geo.vw}px viewport`)
+            if (!geo.chips.some((c) => c.text.startsWith('Unassigned (1)'))) issues.push('no "Unassigned (1)" chip')
+            geo.chips.forEach((c, i) => {
+              if (device.touch && (c.h < 44 || c.w < 44)) issues.push(`chip "${c.text}" is ${Math.round(c.w)}x${Math.round(c.h)}, under 44px`)
+              if (c.r > geo.card.r + 0.5 || c.l < geo.card.l - 0.5) issues.push(`chip "${c.text}" leaves its card (${Math.round(c.l)}–${Math.round(c.r)} in ${Math.round(geo.card.l)}–${Math.round(geo.card.r)})`)
+              if (c.spill) issues.push(`chip "${c.text}" paints text outside itself`)
+              geo.chips.slice(i + 1).forEach((d) => {
+                const w = Math.min(c.r, d.r) - Math.max(c.l, d.l)
+                const h = Math.min(c.b, d.b) - Math.max(c.t, d.t)
+                if (w > 1 && h > 1) issues.push(`chips "${c.text}" and "${d.text}" overlap by ${Math.round(w)}x${Math.round(h)}`)
+              })
+            })
+            const chip = (re) => page.locator('[data-factory-export] [aria-label="Factories"] button').filter({ hasText: re }).first()
+            await chip(/^Arawali/).click()
+            await chip(/^Door Knob/).click()
+            const pressed = await chip(/^Door Knob/).evaluate((c) => {
+              const cs = getComputedStyle(c)
+              return { on: c.getAttribute('aria-pressed'), color: cs.color, bg: cs.backgroundColor }
+            })
+            if (pressed.on !== 'true') issues.push('a pressed chip does not say so (aria-pressed)')
+            if (pressed.color === pressed.bg) issues.push(`a pressed chip's text is its background colour (${pressed.color})`)
+            const go = page.locator('[data-factory-export] > button').first()
+            const text = (await go.textContent())?.trim()
+            if (text !== 'Export 2 factories → 2 files') issues.push(`the export button reads "${text}", not "Export 2 factories → 2 files"`)
+            await go.click()
+            await page.waitForTimeout(500)
+            if (queued.length !== 1) issues.push(`one press sent ${queued.length} queueFactoryExports`)
+            else if (JSON.stringify(queued[0].factories) !== JSON.stringify(['Arawali', 'Door Knob'])) issues.push(`queued ${JSON.stringify(queued[0].factories)}, not Arawali then Door Knob`)
+            const status = await page.evaluate(() => {
+              const p = document.querySelector('[data-export-progress]')
+              const st = p?.querySelector('[role="status"]')
+              if (!p || !st) return null
+              const r = st.getBoundingClientRect()
+              const pr = p.getBoundingClientRect()
+              return { text: st.textContent, over: st.scrollWidth - st.clientWidth, r: r.right, vw: window.innerWidth, panelR: pr.right, rows: p.querySelectorAll('[data-job]').length, wide: document.scrollingElement.scrollWidth }
+            })
+            if (!status) issues.push('no progress panel after the press')
+            else {
+              if (status.text !== want) issues.push(`progress reads "${status.text}", not "${want}"`)
+              if (status.over > 1) issues.push(`the progress line is cut by ${status.over}px`)
+              if (status.panelR > status.vw + 0.5) issues.push(`the progress panel runs off the screen (${Math.round(status.panelR)} > ${status.vw})`)
+              if (status.rows !== 8) issues.push(`the panel lists ${status.rows} files, not 8`)
+              if (status.wide > status.vw + 1) issues.push(`with the panel open the page scrolls sideways (${status.wide}px)`)
+            }
+            const small = await page.evaluate((touch) => {
+              if (!touch) return []
+              return [...document.querySelectorAll('[data-export-progress] a, [data-export-progress] button')]
+                .map((el) => ({ n: el.getAttribute('aria-label') || el.textContent, r: el.getBoundingClientRect() }))
+                .filter((x) => x.r.width > 0 && (x.r.height < 44 || x.r.width < 44)).map((x) => `${x.n} ${Math.round(x.r.width)}x${Math.round(x.r.height)}`)
+            }, device.touch)
+            small.forEach((x) => issues.push(`small target in the progress panel: ${x}`))
+            const busy = await go.evaluate((b) => [b.disabled, b.textContent.trim()])
+            if (!busy[0] || busy[1] !== 'Building the files below…') issues.push(`while building, the export button is ${busy[0] ? 'disabled' : 'enabled'} and reads "${busy[1]}"`)
+          }
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (SHOTS) await page.screenshot({ path: `${OUT}/factory-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`, fullPage: true })
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: 10 chips fit and read, two pressed send two factories, "${want}" on screen`)
+        }
+        await context.close()
+      }
     }
   }
 }

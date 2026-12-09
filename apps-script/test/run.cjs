@@ -8809,7 +8809,8 @@ const PRICE_CASES = [
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
     check('one-off: pending are the E1-E5 cost currency fix (10 Dec), first, then the read-only scope check', () => {
-      eq(gs.__lookup('ONE_OFF_JOB').map((j) => j.id), ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10b'])
+      eq(gs.__lookup('ONE_OFF_JOB').map((j) => j.id), ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10b', 'sister-export-2026-12-10'])
+      eq(gs.__lookup('ONE_OFF_JOB')[2].kind, 'sisterExport')
       eq(gs.__lookup('ONE_OFF_JOB')[1].kind, 'scopeCheck')
     })
 
@@ -9695,7 +9696,8 @@ const PRICE_CASES = [
     check('scopeCheck is idempotent by id; the list runs E1-E5 first, each once, and an old single ONE_OFF_DONE stays done', () => {
       setup({ rows: eRows() }); scopeProps()
       const calls = scopeTT()
-      const list = gs.__lookup('ONE_OFF_JOB')
+      // The first two; the sister export (third) has its own checks below.
+      const list = gs.__lookup('ONE_OFF_JOB').slice(0, 2)
       const out = run(list)
       eq(out.status, 'list')
       eq(out.results.map((r) => r.status), ['applied', 'checked'])
@@ -9714,6 +9716,110 @@ const PRICE_CASES = [
       eq(third.results.map((r) => r.status), ['done', 'checked'])
       eq(eCostLines().length, 0, 'E1-E5 not run twice')
       eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10b')
+    })
+
+    // ── one-off: export the hand-edited sister files to one private Drive file (10 Dec) ──
+
+    const SCHED = '1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM'
+    const AWB = '1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER'
+    const XJOB = (o = {}) => Object.assign({}, gs.__lookup('ONE_OFF_JOB')[2], { id: 'sx-' + Math.random() }, o)
+    const sisterLive = (o = {}) => {
+      const calls = []
+      const content = o.content || {
+        [SCHED]: [
+          { name: 'appsscript', type: 'JSON', source: '{}' },
+          { name: 'Code', type: 'SERVER_JS', source: 'var APP_BUILD = 1;\r\nfunction a() {}\r\n' },
+          { name: 'PageJtReprint', type: 'HTML', source: '<div>reprint</div>' },
+          { name: 'Other', type: 'SERVER_JS', source: 'NOT EXPORTED' },
+        ],
+        [AWB]: [
+          { name: 'AppJs', type: 'HTML', source: '<script>var k = "app_secret=abcdef1234567890"; var o = "sk-AAAAAAAAAAAAAAAAAAAA";</script>\n' },
+          { name: 'Index', type: 'HTML', source: '<html>idx</html>\n' },
+        ],
+      }
+      gs.__setUrlFetch({
+        fetch: (url, opts) => {
+          const method = String((opts && opts.method) || 'get').toLowerCase()
+          calls.push({ url, method })
+          const m = /projects\/([^/]+)\/content/.exec(url)
+          const id = m && decodeURIComponent(m[1])
+          if (!id || !content[id]) return { getResponseCode: () => 404, getContentText: () => '{"error":{"message":"not found"}}' }
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ files: content[id] }) }
+        },
+        fetchAll: () => { throw new Error('not used') },
+      })
+      const drive = { created: [] }
+      gs.__setDriveApp({
+        createFile: (name, text, mime) => { drive.created.push({ name, text, mime }); return { getId: () => 'DRIVE-FILE-1' } },
+      })
+      return { calls, drive }
+    }
+    const sha = (t) => require('crypto').createHash('sha256').update(t, 'utf8').digest('hex')
+
+    check('sisterExport: the four named files, as the editor has them, into ONE private plain-text Drive file; Log has id, bytes, sha256 only', () => {
+      setup()
+      const live = sisterLive()
+      const job = XJOB()
+      const out = run(job)
+      gs.__setDriveApp({})
+      eq(out.status, 'exported', JSON.stringify(out))
+      eq(live.calls.every((c) => c.method === 'get'), true, 'reads only')
+      eq(live.calls.every((c) => /\/content$/.test(c.url)), true, 'HEAD content, no versionNumber')
+      eq(live.drive.created.length, 1)
+      const f = live.drive.created[0]
+      eq(f.name, 'Sister live export 2026-12-10 (do not share)')
+      eq(f.mime, 'text/plain')
+      const heads = f.text.split('\n').filter((l) => /^===== /.test(l))
+      eq(heads, ['===== Scheduler/Code.gs =====', '===== Scheduler/PageJtReprint.html =====',
+        '===== AWB Generator/AppJs.html =====', '===== AWB Generator/Index.html ====='])
+      eq(f.text.indexOf('NOT EXPORTED'), -1, 'only the named files')
+      eq(f.text.indexOf('var APP_BUILD = 1;\r\nfunction a() {}\r\n') >= 0, true, 'source exactly as read')
+      eq(f.text.indexOf('abcdef1234567890'), -1, 'secret redacted')
+      eq(f.text.indexOf('sk-AAAA'), -1, 'key redacted')
+      eq(f.text.indexOf('app_secret=[REDACTED]') >= 0, true)
+      const lines = oneOffLog().filter((r) => r[2] === job.id).map((r) => r[4])
+      const all = JSON.stringify(logRows)
+      ;['APP_BUILD', 'reprint', 'idx', 'abcdef', 'sk-A', '<script>'].forEach((x) => eq(all.indexOf(x), -1, x + ' must never be logged'))
+      const main = lines.find((l) => l.indexOf('Drive file DRIVE-FILE-1') === 0)
+      eq(!!main, true, lines.join('\n'))
+      const codeText = 'var APP_BUILD = 1;\r\nfunction a() {}\r\n'
+      eq(main.indexOf('Scheduler/Code.gs ' + Buffer.byteLength(codeText) + ' B sha256 ' + sha(codeText)) >= 0, true, main)
+      eq(lines.includes('redacted 2'), true, lines.join('\n'))
+      eq(out.redacted, 2)
+    })
+
+    check('sisterExport: a missing file or unreadable project is logged by name; nothing read means no Drive file; it never throws', () => {
+      setup()
+      let live = sisterLive({ content: { [SCHED]: [{ name: 'Code', type: 'SERVER_JS', source: 'x' }] } })
+      const job = XJOB()
+      const out = run(job)
+      eq(out.status, 'partial', JSON.stringify(out))
+      eq(live.drive.created.length, 1)
+      const lines = oneOffLog().filter((r) => r[2] === job.id).map((r) => r[4])
+      eq(lines.some((l) => /^missing: Scheduler\/PageJtReprint; AWB Generator \(not read: /.test(l)), true, lines.join('\n'))
+      setup()
+      live = sisterLive({ content: {} })
+      eq(run(XJOB()).status, 'error')
+      eq(live.drive.created.length, 0, 'no empty file')
+      setup()
+      live = sisterLive()
+      eq(run(XJOB({ files: { 'someOtherScript': ['Code'] } })).status, 'refused')
+      eq(live.calls.length, 0, 'a project outside SISTER_ALLOWED is never read')
+      setup()
+      sisterLive()
+      gs.__setDriveApp({ createFile: () => { throw new Error('Drive down') } })
+      let threw = null, o2 = null
+      try { o2 = run(XJOB()) } catch (e) { threw = e }
+      gs.__setDriveApp({})
+      eq(threw, null)
+      eq(o2.status, 'error')
+      setup()
+      sisterLive()
+      const j = XJOB()
+      eq(run(j).status, 'exported')
+      eq(run(j).status, 'done', 'once per id')
+      gs.__setDriveApp({})
+      eq(Object.keys(authState.props).filter((k) => /SISTER|EXPORT/i.test(k)), [], 'no new Script Property')
     })
   }
 }

@@ -1387,11 +1387,6 @@ export const api = {
     }),
 
   /**
-   * Take a listing off the Live Listing list, or put it back. The product,
-   * its variations and its orders are untouched, on TikTok and in the sheet:
-   * this only tidies the list (Brien, 29 Nov). Adding it again also puts it back.
-   */
-  /**
    * Several listings off the list at once, or back on it (9 Dec): one request,
    * a result per listing. Ids go as one comma-separated string. A listing
    * already in the asked-for state comes back `unchanged`, so a resend is
@@ -1416,6 +1411,11 @@ export const api = {
       timeoutMs: 45_000,
     }),
 
+  /**
+   * Take a listing off the Live Listing list, or put it back. The product,
+   * its variations and its orders are untouched, on TikTok and in the sheet:
+   * this only tidies the list (Brien, 29 Nov). Adding it again also puts it back.
+   */
   hideListing: (listingId: string, hidden: boolean) =>
     call<{ listing_id: string; hidden_at: string; hidden_by: string }>('hideListing', {
       body: { listing_id: listingId, hidden: hidden ? 'true' : 'false' },

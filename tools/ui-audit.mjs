@@ -4031,9 +4031,10 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'paste')) {
 /**
  * The Live Listing list's Select, Undo, Arrange and sort, walked through as a
  * person would (9 Dec), in both looks, day and dark, on an iPhone 15 and an
- * iPad Pro 11: three ticked and the bar; the question; Hide, then the Undo
+ * iPad Pro 11: a long press by finger ticks one row only; three ticked and the bar; the question; Hide, then the Undo
  * toast, and Undo puts the same three back in one call; Arrange with a row
- * held mid-drag; the sort sheet. LISTORDER_SHOTS=<dir> saves each state at
+ * held mid-drag, then a drag by finger (real touches, so the handle's
+ * touch-action is tested); the sort sheet. LISTORDER_SHOTS=<dir> saves each state at
  * scale 2, for looking at.
  */
 if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
@@ -4066,6 +4067,28 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
         }
         try {
           await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          // Real touches (CDP), not the mouse: a long press and a drag by the
+          // handle are finger gestures, and the browser's touch-action decides
+          // them, which page.mouse never meets.
+          const cdp = await context.newCDPSession(page)
+          const touch = (type, x, y) =>
+            cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] })
+          {
+            // A long press ticks the pressed row and only that one, though the
+            // rows shrink under the finger as Select starts (Classic, iPhone).
+            const row = page.locator('[data-arrange-id]').nth(1)
+            const id = await row.getAttribute('data-arrange-id')
+            const rb = await row.boundingBox()
+            await touch('touchStart', rb.x + rb.width / 2, rb.y + rb.height / 2)
+            await page.waitForTimeout(700)
+            await touch('touchEnd')
+            await page.waitForTimeout(300)
+            const ticked = await page.locator('[role="checkbox"][aria-checked="true"]').evaluateAll((bs) =>
+              bs.map((b) => b.closest('[data-arrange-id]').getAttribute('data-arrange-id')),
+            )
+            if (ticked.join() !== id) issues.push(`a long press on ${id} ticked [${ticked.join(', ')}]`)
+            await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          }
           await page.getByRole('button', { name: 'Select', exact: true }).click()
           const boxes = page.locator('[role="checkbox"][aria-label^="Select "]')
           const picked = []
@@ -4113,6 +4136,36 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
           if (shifted < 2) issues.push(`mid-drag, ${shifted} rows moved (the carried one and the one it passed)`)
           await page.mouse.up()
           await page.waitForTimeout(200)
+          {
+            // The same by finger: the third row's handle carried down past the
+            // fourth. The page must hold still, the row must move, one save.
+            const saves = asked.filter((a) => a.action === 'reorderListings').length
+            const ids = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
+            const h = page.locator('[data-drag-handle]').nth(2)
+            await h.scrollIntoViewIfNeeded()
+            const hb = await h.boundingBox()
+            const step = await page.evaluate(() => {
+              const [, , a, b] = [...document.querySelectorAll('[data-arrange-id]')].map((r) => r.getBoundingClientRect())
+              return b.top + b.height / 2 - (a.top + a.height / 2) + 14
+            })
+            const y0 = await page.evaluate(() => window.scrollY)
+            const x = hb.x + hb.width / 2
+            const y = hb.y + hb.height / 2
+            await touch('touchStart', x, y)
+            for (let k = 1; k <= 8; k++) {
+              await touch('touchMove', x, y + (k * step) / 8)
+              await page.waitForTimeout(16)
+            }
+            await page.waitForTimeout(150)
+            const y1 = await page.evaluate(() => window.scrollY)
+            await touch('touchEnd')
+            await page.waitForTimeout(400)
+            const after = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
+            if (Math.abs(y1 - y0) > 4) issues.push(`a touch drag on the handle scrolled the page ${y1 - y0}px`)
+            if (after.indexOf(ids[2]) !== 3) issues.push(`a touch drag left the third row at index ${after.indexOf(ids[2])}, not 3`)
+            const made = asked.filter((a) => a.action === 'reorderListings').length - saves
+            if (made !== 1) issues.push(`a touch drag made ${made} reorderListings calls, not 1`)
+          }
           await page.getByRole('button', { name: 'Done', exact: true }).click()
           await page.locator('button[aria-label^="Sort: "]').click()
           await page.waitForTimeout(150)
@@ -4131,7 +4184,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
           console.log(`FAIL ${label}`)
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
-          console.log(`ok   ${label}: select 3, one hide call, Undo in one call, drag, sort by title`)
+          console.log(`ok   ${label}: long press ticks one, select 3, one hide call, Undo in one call, drag (mouse and touch), sort by title`)
         }
         await context.close()
       }

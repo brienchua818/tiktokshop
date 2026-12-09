@@ -97,6 +97,24 @@ export default function LiveListing({
   const [saving, setSaving] = useState(0)
   const [announce, setAnnounce] = useState('')
   const listRef = useRef<HTMLUListElement>(null)
+  /**
+   * Hides, put-backs and Undo on their way (`busyWrites`), and a count of
+   * every write this phone has started (`writeSeq`, Arrange saves included).
+   * A quiet refresh started before a write must not land after it: its rows
+   * were read before the write, so they would put a hidden listing back on
+   * screen (or an undone one off it).
+   */
+  const busyWrites = useRef(0)
+  const writeSeq = useRef(0)
+  const startWrite = () => {
+    busyWrites.current++
+    writeSeq.current++
+  }
+  const endWrite = () => {
+    busyWrites.current--
+  }
+  const modeRef = useRef<RowMode>('open')
+  modeRef.current = mode
 
   const setSort = (next: SortMode) => {
     setSortState(next)
@@ -118,6 +136,7 @@ export default function LiveListing({
   async function setHidden(listing: Listing, hidden: boolean) {
     setBusyId(listing.listing_id)
     setActionError(null)
+    startWrite()
     try {
       const row = await api.hideListing(listing.listing_id, hidden)
       setListings((was) =>
@@ -137,6 +156,7 @@ export default function LiveListing({
         text: /unknown action/i.test(text) ? 'Removing listings needs the updated backend. Ask Brien to paste it.' : text,
       })
     } finally {
+      endWrite()
       setBusyId('')
     }
   }
@@ -181,6 +201,7 @@ export default function LiveListing({
     if (!ids.length) return
     setHidingMany(true)
     setHideManyError('')
+    startWrite()
     try {
       const results = await setManyHidden(ids, true)
       applyHidden(results)
@@ -210,6 +231,7 @@ export default function LiveListing({
     } catch (e) {
       setHideManyError(e instanceof ApiError ? e.display : String(e))
     } finally {
+      endWrite()
       setHidingMany(false)
     }
   }
@@ -217,6 +239,7 @@ export default function LiveListing({
   async function undoHide() {
     if (!toast?.undo.length) return
     setUndoing(true)
+    startWrite()
     try {
       const results = await setManyHidden(toast.undo, false)
       applyHidden(results)
@@ -229,6 +252,7 @@ export default function LiveListing({
     } catch (e) {
       setToast({ text: 'Could not undo', detail: (e instanceof ApiError ? e.display : String(e)) + ' Put them back from Removed below.', undo: [] })
     } finally {
+      endWrite()
       setUndoing(false)
     }
   }
@@ -253,6 +277,7 @@ export default function LiveListing({
       // What to go back to if the save is refused: the list before the first
       // of the moves still on their way.
       if (pending.current === 0) lastGood.current = listingsNow.current
+      writeSeq.current++
       setListings((was) => {
         const order = sharedOrder(was).map((l) => l.listing_id)
         return withPositions(was, applyMoves(order, [move]))
@@ -265,6 +290,11 @@ export default function LiveListing({
           if (pending.current === 1) {
             lastGood.current = null
             setListings((was) => withPositions(was, res.order))
+          } else {
+            // More moves still to save: this one is in the sheet now, so a
+            // later refusal goes back to the order the backend just gave,
+            // not to the list from before this move.
+            lastGood.current = withPositions(listingsNow.current, res.order)
           }
         } catch (e) {
           const text = e instanceof ApiError ? e.display : String(e)
@@ -312,6 +342,38 @@ export default function LiveListing({
    * so a row's props change only when ITS listing, mode or tick does: with a
    * new object here on every save, all 150 rows would redraw for each one.
    */
+  /**
+   * The click a long press leaves behind when the finger lifts. Selecting
+   * takes Copy and the toolbar out of each Classic row, so the rows shrink
+   * and the one under the resting finger is usually a different one by then:
+   * a per-row guard missed it, and a press ticked two listings (iPhone,
+   * Classic). So it is swallowed here, for the whole page: the first click
+   * after a long press, if it comes within 400ms of the finger lifting.
+   */
+  const afterLongPress = useRef<{ until: number } | null>(null)
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const s = afterLongPress.current
+      if (!s) return
+      afterLongPress.current = null
+      if (Date.now() > s.until) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    const onLift = () => {
+      const s = afterLongPress.current
+      if (s && s.until === Infinity) s.until = Date.now() + 400
+    }
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('pointerup', onLift, true)
+    document.addEventListener('pointercancel', onLift, true)
+    return () => {
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('pointerup', onLift, true)
+      document.removeEventListener('pointercancel', onLift, true)
+    }
+  }, [])
+
   const live = useRef({ viewIds, saveMove, nameOf, start: drag.start, shopId: shop.shop_id })
   live.current = { viewIds, saveMove, nameOf, start: drag.start, shopId: shop.shop_id }
   const actions = useMemo<RowActions>(
@@ -323,6 +385,7 @@ export default function LiveListing({
       },
       toggle: (id) => setPicked((was) => toggleOne(was, id)),
       longPress: (id) => {
+        afterLongPress.current = { until: Infinity }
         setMode('select')
         setPicked(new Set([id]))
       },
@@ -425,15 +488,18 @@ export default function LiveListing({
    * when this phone comes back to the list (from a listing, or from another
    * app), so a phone that sat on one listing for an hour sees what the others
    * arranged meanwhile. Never while this phone is selecting or arranging, and
-   * never over a save still on its way.
+   * never over a write still on its way or one started after the read: the
+   * answer is dropped then (the next load brings it).
    */
   const refreshQuietly = useCallback(() => {
-    if (pending.current > 0) return
+    const quiet = () => pending.current === 0 && busyWrites.current === 0 && modeRef.current === 'open'
+    if (!quiet()) return
     const shopId = shop.shop_id
+    const seq = writeSeq.current
     api
       .listings(shopId)
       .then((rows) => {
-        if (pending.current > 0) return
+        if (!quiet() || writeSeq.current !== seq) return
         setListings((was) => {
           if (!was[0] || was[0].shop_id !== shopId) return was
           const names = new Map(was.map((l) => [l.listing_id, l.product_name]))
@@ -445,8 +511,6 @@ export default function LiveListing({
         /* the list on screen stands */
       })
   }, [shop.shop_id])
-  const modeRef = useRef(mode)
-  modeRef.current = mode
   useEffect(() => {
     const onShow = () => {
       if (document.visibilityState === 'visible' && modeRef.current === 'open') refreshQuietly()

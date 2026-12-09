@@ -148,7 +148,13 @@ function ListingRow({
           aria-hidden="true"
           data-drag-handle
           onPointerDown={(e) => actions.dragStart(e, listing.listing_id)}
-          className="w-11 shrink-0 min-h-11 flex items-center justify-center text-faint cursor-grab active:cursor-grabbing touch-none"
+          // Inline, not the `touch-none` class: index.css gives every element
+          // `touch-action: manipulation` unlayered, which beats any Tailwind
+          // utility. With it the browser took a drag on the handle as a page
+          // scroll and cancelled the pointer, so no row could be dragged by
+          // touch on a phone or iPad.
+          style={{ touchAction: 'none' }}
+          className="w-11 shrink-0 min-h-11 flex items-center justify-center text-faint cursor-grab active:cursor-grabbing"
         >
           <Icon name="grip" size={20} />
         </div>
@@ -159,7 +165,9 @@ function ListingRow({
       <div
         onClick={() => {
           if (press.current?.fired) {
-            // The long press already acted; this is its finger lifting.
+            // The long press already acted; this is its finger lifting. The
+            // page swallows that click (LiveListing, afterLongPress), whichever
+            // row it lands on; this is the same guard for this row.
             press.current = null
             return
           }

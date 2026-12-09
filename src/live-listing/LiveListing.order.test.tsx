@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -38,11 +38,16 @@ const ROWS = [
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
 
+// Unmounted after each test: a list left mounted still listens for the page
+// coming back into view, and would answer the next test's refresh.
+const roots: Root[] = []
 async function render() {
   const el = document.createElement('div')
   document.body.appendChild(el)
+  const root = createRoot(el)
+  roots.push(root)
   await act(async () => {
-    createRoot(el).render(<LiveListing shop={{ shop_id: 'HZ', brand: 'HOUZE', authorised: true } as never} onQueueChange={() => {}} />)
+    root.render(<LiveListing shop={{ shop_id: 'HZ', brand: 'HOUZE', authorised: true } as never} onQueueChange={() => {}} />)
   })
   await flush()
   return el
@@ -60,6 +65,7 @@ const order = (el: HTMLElement) => [...el.querySelectorAll('[data-arrange-id]')]
 const click = (b: HTMLElement) => act(async () => { b.click() })
 
 beforeEach(() => {
+  act(() => roots.splice(0).forEach((r) => r.unmount()))
   document.body.innerHTML = ''
   localStorage.clear()
   for (const f of [hideListings, hideListing, reorderListings, orderSummary, listings, listingNames]) f.mockReset()
@@ -187,6 +193,26 @@ describe('arranging the team’s order', () => {
     expect(el.textContent).toContain('Arranging needs the updated backend')
   })
 
+  it('two moves, the first saved and the second refused: the list keeps the first', async () => {
+    let first: (v: unknown) => void = () => {}
+    let second: (e: unknown) => void = () => {}
+    reorderListings
+      .mockImplementationOnce(() => new Promise((r) => { first = r }))
+      .mockImplementationOnce(() => new Promise((_, j) => { second = j }))
+    const el = await render()
+    await click(button(el, 'Arrange'))
+    await click(button(el, 'Move down: (B10) Knobs'))
+    await click(button(el, 'Move to top: (A) Rattan'))
+    expect(order(el)).toEqual(['3', '2', '1'])
+    await act(async () => { first({ shop_id: 'HZ', order: ['2', '1', '3', '4'], moved: 1 }) })
+    await flush()
+    await act(async () => { second(new ApiError(400, 'Sheet busy')) })
+    await flush()
+    // The sheet has the first move; the phone shows it too.
+    expect(order(el)).toEqual(['2', '1', '3'])
+    expect(el.textContent).toContain('Not saved')
+  })
+
   it('the first row cannot move up, the last cannot move down', async () => {
     const el = await render()
     await click(button(el, 'Arrange'))
@@ -245,5 +271,52 @@ describe('sorting', () => {
     listingNames.mockResolvedValue({ names: [], checked_at: '' })
     const old = await render()
     expect(old.textContent).toContain('Stock levels need the updated backend')
+  })
+})
+
+describe('a quiet refresh that lands late', () => {
+  const later = () => {
+    let done: (v: unknown) => void = () => {}
+    listings.mockImplementationOnce(() => new Promise((r) => { done = r }))
+    return (rows: unknown) => act(async () => { done(rows) })
+  }
+  const show = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+
+  it('does not bring back a listing removed while it was on its way', async () => {
+    hideListing.mockResolvedValue({ listing_id: '1', hidden_at: '2026-12-09T01:00:00Z', hidden_by: 'Brien' })
+    const el = await render()
+    const land = later()
+    await show()
+    expect(listings).toHaveBeenCalledTimes(2)
+    await click(button(el, /Remove \(B10\) Knobs from this list/))
+    await click(button(document.body, 'Remove'))
+    await flush()
+    expect(order(el)).toEqual(['2', '3'])
+    // Read before the remove: hidden_at blank.
+    await land(ROWS.map((r) => ({ ...r })))
+    await flush()
+    expect(order(el)).toEqual(['2', '3'])
+  })
+
+  it('does not replace the list once Select has started, nor over Hide N', async () => {
+    hideListings.mockImplementation(async (ids: string[]) => ({
+      results: ids.map((id) => ({ listing_id: id, ok: true, hidden_at: '2026-12-09T01:00:00Z', hidden_by: 'Brien' })),
+      changed: ids.length,
+      failed: 0,
+    }))
+    const el = await render()
+    const land = later()
+    await show()
+    expect(listings).toHaveBeenCalledTimes(2)
+    await click(button(el, 'Select'))
+    await click(button(el, 'Select (B10) Knobs'))
+    await click(button(el, 'Hide'))
+    await click(button(document.body, 'Hide 1'))
+    await flush()
+    expect(order(el)).toEqual(['2', '3'])
+    await land(ROWS.map((r) => ({ ...r, product_name: 'Stale ' + r.product_name })))
+    await flush()
+    expect(order(el)).toEqual(['2', '3'])
+    expect(el.textContent).not.toContain('Stale')
   })
 })

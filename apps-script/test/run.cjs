@@ -9676,6 +9676,22 @@ const PRICE_CASES = [
       noSecrets()
     })
 
+    check('scopeCheck: a network error naming the refresh or probe URL never puts its query (secret, tokens, app key) in the Log', () => {
+      setup(); scopeProps()
+      scopeTT()
+      gs.__setUrlFetch({
+        fetch: (url, opts) => { throw new Error('Address unavailable: ' + url) },
+        fetchAll: () => { throw new Error('not used') },
+      })
+      const job = SCJOB()
+      const out = run(job)
+      eq(out.shops.HZ.refused.length, 7, JSON.stringify(out))
+      const lines = oneOffLog().filter((r) => r[2] === job.id).map((r) => r[4])
+      eq(lines.some((l) => /^HZ: token refresh failed: .*token\/refresh\?…/.test(l)), true, lines.join('\n'))
+      const all = JSON.stringify(logRows)
+      ;['SECRET-HZ', 'REFRESH-OLD', 'APPKEY-HZ', 'ACCESS-OLD', 'sign='].forEach((x) => eq(all.indexOf(x), -1, x + ' must never be logged'))
+    })
+
     check('scopeCheck is idempotent by id; the list runs E1-E5 first, each once, and an old single ONE_OFF_DONE stays done', () => {
       setup({ rows: eRows() }); scopeProps()
       const calls = scopeTT()

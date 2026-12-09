@@ -36,16 +36,9 @@
 // Nothing pending. Last job: rename-jp-f-2026-12-07-apply-1 (7 Dec 2026),
 // JP6-JP17 -> F6-F17 on 1738746918218598382, 12 of 12 accepted by TikTok
 // (audit APPROVED, SKU ids kept), SKUs tab 15 rows renamed, next F18.
-// Brien, 9 Dec: the delivery address of a HOUZE order (shown in the TikTok
-// buyer app as completed) that is in neither the J&T watch list nor the
-// in-house Delivered tab. Read-only: Get Order Detail, one Log row.
-var ONE_OFF_JOB = {
-  kind: 'orderLookup',
-  id: 'order-lookup-2026-12-09-1',
-  mode: 'preview',
-  shop: 'HZ',
-  orderIds: ['587319536071902571']
-};
+// Nothing pending. Last job: order-lookup-2026-12-09-1 (9 Dec 2026), Get Order
+// Detail for one HOUZE order; result in the Log tab.
+var ONE_OFF_JOB = null;
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 /** The second, longer wait before reading a rename back, when the first read does not show it. */
 var RENAME_RECHECK_MS = 8000;

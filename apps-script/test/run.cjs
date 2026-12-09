@@ -8490,9 +8490,8 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: the job left is the read-only order lookup', () => {
-      const job = gs.__lookup('ONE_OFF_JOB')
-      eq([job.kind, job.mode, job.shop, job.orderIds], ['orderLookup', 'preview', 'HZ', ['587319536071902571']])
+    check('one-off: no job is left pending', () => {
+      eq(gs.__lookup('ONE_OFF_JOB'), null)
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {

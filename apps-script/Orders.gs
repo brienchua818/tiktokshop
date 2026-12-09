@@ -2324,6 +2324,12 @@ function writeOrders_(shopId, orders, actor) {
     replaceByKey_(TAB_ORDER_ITEMS, 'order_id', itemRows);
   });
 
+  // Listings first met in orders get their factory locked (factory trips,
+  // 3.1 'orders'), after the rows are written. Decided against the cached
+  // truth first, so a sync with nothing new to lock opens nothing; never
+  // fails the sync.
+  lockFromOrderLines_(itemRows, actor);
+
   return { orders: orders.length, items: itemRows.length, filledNote: filledNote };
 
 }

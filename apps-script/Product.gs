@@ -3090,7 +3090,8 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
   rememberListingCount_(productId, 1);
   // Register the new product as this stream's listing, so it appears in the
   // picker and every later SKU can be appended to it.
-  addListing_(prefix, productId, user.name);
+  // Its factory is locked from the title sent to TikTok (factory trips, 3.1 'created').
+  addListing_(prefix, productId, user.name, '', { source: 'created', title: input.title });
   var shown = variantValueName_(input.identifier, input.variantName, input.nameMax);
   logEvent_(user.name, 'create_listing', shop.brand,
     input.identifier + ' ' + input.title + ' -> ' + productId +

@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Factories.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Sister.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Factories.gs', 'FactoryTrips.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Sister.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -12480,6 +12480,557 @@ console.log('\nword pad')
   delete authState.props[gs.SISTER_STATE_KEY]
   delete authState.props.AUTO_DEPLOY
   gs.__setDriveApp({})
+}
+
+// ── Factory trips: per-trip letter maps, factory locked to listing id (9 Dec) ─
+//
+// docs/factory-trips.md. The letter is read once, through the trip running
+// when the app first meets the listing, and locked onto the listing id. These
+// cases are the spec's list (section 7.2 "Tests"), against a fake "J&T AWB —
+// Data" spreadsheet. Made-up listing ids; no customer data.
+{
+  console.log('\nfactory trips')
+  const L = (name) => gs.__lookup(name)
+  const SSA = gs.__spreadsheetApp
+  const savedSheetFt = gs.__getSheetImpl()
+  const FIX = JSON.parse(fs.readFileSync(path.join(__dirname, 'factory-lock-fixture.json'), 'utf8'))
+  const H = L('FT_HEADERS')
+  const KEYS = L('FT_KEYS')
+
+  // A spreadsheet as far as this code touches it: values by row, appendRow,
+  // developer metadata, and a record of every write.
+  const blank = (v) => v === undefined || v === null || String(v) === ''
+  const makeSS = (tabs) => {
+    const st = { tabs: {}, meta: {}, appends: [], writes: [], opened: 0 }
+    Object.keys(tabs).forEach((n) => { st.tabs[n] = tabs[n].map((r) => r.slice()) })
+    const lastRow = (n) => { const t = st.tabs[n]; let k = t.length; while (k > 0 && (t[k - 1] || []).every(blank)) k--; return k }
+    const lastCol = (n) => Math.max(0, ...st.tabs[n].map((r) => { let k = (r || []).length; while (k > 0 && blank(r[k - 1])) k--; return k }))
+    const sheet = (n) => ({
+      getName: () => n,
+      getLastRow: () => lastRow(n),
+      getLastColumn: () => lastCol(n),
+      getMaxRows: () => 1000,
+      getDataRange: () => ({ getValues: () => {
+        const lr = Math.max(lastRow(n), 1), lc = Math.max(lastCol(n), 1)
+        return st.tabs[n].slice(0, lr).concat([]).map((r) => Array.from({ length: lc }, (_, i) => (r && r[i] !== undefined ? r[i] : '')))
+          .concat(Array.from({ length: Math.max(0, lr - st.tabs[n].length) }, () => Array.from({ length: lc }, () => '')))
+      } }),
+      getRange: (r, c, nr = 1, nc = 1) => ({
+        getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => {
+          const row = st.tabs[n][r - 1 + i] || []; const v = row[c - 1 + j]; return v === undefined ? '' : v
+        })),
+        setValues: (v) => {
+          if (v.length !== nr || v.some((x) => x.length !== nc)) throw new Error('setValues shape ' + n)
+          st.writes.push([n, r, c, nr, nc])
+          for (let i = 0; i < nr; i++) {
+            while (st.tabs[n].length < r + i) st.tabs[n].push([])
+            const row = st.tabs[n][r - 1 + i]
+            for (let j = 0; j < nc; j++) row[c - 1 + j] = v[i][j]
+          }
+        },
+        setNumberFormat: () => {}, setFontWeight: () => {},
+      }),
+      appendRow: (row) => { st.appends.push([n, row.slice()]); st.tabs[n][lastRow(n)] = row.slice() },
+      setFrozenRows: () => {},
+      getDeveloperMetadata: () => (st.meta[n] || []).map((m) => ({ getKey: () => m.k, getValue: () => m.v, setValue: (v) => { m.v = v } })),
+      addDeveloperMetadata: (k, v) => { (st.meta[n] = st.meta[n] || []).push({ k, v }) },
+    })
+    st.ss = { getSheetByName: (n) => (st.tabs[n] ? sheet(n) : null), insertSheet: (n) => { st.tabs[n] = [[]]; return sheet(n) } }
+    st.sheet = sheet
+    st.rows = (n) => { const t = st.tabs[n]; const head = t[0]; return t.slice(1, lastRow(n)).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] === undefined ? '' : r[i]]))) }
+    return st
+  }
+  const tab = (name, objs) => [H[name].slice()].concat(objs.map((o) => KEYS[name].map((k) => (o[k] === undefined ? (k === 'active' ? 'Yes' : '') : o[k] === false ? 'No' : o[k] === true ? 'Yes' : o[k]))))
+  const truthTabs = (f) => ({
+    'Factory list': tab('Factory list', f.factories),
+    Trips: tab('Trips', f.trips),
+    'Trip letters': tab('Trip letters', f.letters),
+    'Listing factory': tab('Listing factory', f.ledger),
+  })
+  const LEGACY = (rows) => [['Prefix', 'Factory', 'Listing IDs', 'Pickup profile', 'Active', 'Notes']].concat(rows.map((r) => [r[0], r[1], r[2] || '', r[3] || '', r[4] === undefined ? 'Yes' : r[4], '']))
+
+  // The data spreadsheet's Log, Listings and Order Items.
+  let logRows = []
+  let listings = []
+  let items = []
+  const fakeData = () => gs.__setSheetImpl((name) => {
+    if (name === 'Log') return { appendRow: (r) => logRows.push(r), getLastRow: () => logRows.length + 1 }
+    const src = name === 'Listings' ? listings : name === 'Order Items' ? items : []
+    const rows = src.map((r) => gs.__realHeaders[name].map((h) => (r[h] === undefined ? '' : r[h])))
+    return { getLastRow: () => rows.length + 1, getRange: (r, c, nr) => ({ getValues: () => rows.slice(0, nr) }), appendRow: () => {} }
+  })
+  let world
+  const open = (st) => { world = st; SSA.openById = () => { st.opened++; return st.ss } }
+  const reset = () => {
+    gs.__setFn('FT_MEMO_', null)
+    gs.__resetFactoryMemo()
+    CACHE.store = {}
+    logRows = []
+    listings = []
+    items = []
+    gs.invalidateRead_()
+    lockState.refused = false
+    fakeData()
+  }
+  const ix = (f) => L('ftIndex_')(L('ftTruthFrom_')(Object.fromEntries(Object.entries(truthTabs(f)).map(([k, v]) => [k, L('ftParseTab_')(k, v)]))))
+  const ledgerRows = () => world.rows('Listing factory')
+  const logged = (action) => logRows.filter((r) => r[2] === action)
+
+  // ── the one rule, on the shared fixture ──────────────────────────────
+  FIX.cases.forEach((c) => {
+    check('effective lock (fixture): ' + c.why, () => {
+      const i = ix(FIX)
+      const r = L('ftResolve_')(i, c.listing_id, { current: c.title })
+      eq([r.state, r.factory_id, r.trip_id, r.via], [c.state, c.factory_id, c.trip_id, c.via])
+      if ('reason' in c) eq(r.unassigned_reason, c.reason)
+      if ('conflict' in c) eq(r.conflict && { letter: r.conflict.letter, says_factory_id: r.conflict.says_factory_id }, c.conflict)
+    })
+  })
+
+  check('effectiveLock_ over a whole ledger: first auto wins, last manual wins, a pin is not a lock', () => {
+    const led = FIX.ledger
+    eq(gs.__lookup('effectiveLock_')(led, '9000000000000000001').row.factory_id, 'F001')
+    eq(gs.__lookup('effectiveLock_')(led, '9000000000000000002').row.note, 'moved again')
+    eq(gs.__lookup('effectiveLock_')(led, '9000000000000000003').state, 'pinned')
+    eq(gs.__lookup('effectiveLock_')(led, '1').state, 'unlocked')
+  })
+
+  // ── lock paths (3.1), pure ────────────────────────────────────────────
+  check('lock paths: no letter writes nothing; a letter not in the map pins; a pinned listing locks once its trip gets the letter', () => {
+    const f = JSON.parse(JSON.stringify(FIX))
+    const i = ix(f)
+    const decide = L('ftDecide_')
+    eq(decide(i, '8000000000000000001', 'Bowl', 'added', 'B').outcome, 'no_letter')
+    const pin = decide(i, '8000000000000000002', '(Q) CHINA vase', 'added', 'B')
+    eq([pin.outcome, pin.row.factory_id, pin.row.trip_id, pin.row.source], ['pinned', '', 'T002', 'pin'])
+    eq(decide(i, '8000000000000000003', '(B) CHINA cup', 'orders', 'B').row.factory_id, 'F011', 'active trip China: B = Lotus Weave')
+    eq(decide(i, '9000000000000000001', '(B) x', 'orders', 'B').outcome, 'already', 'a lock is never touched by these paths')
+    eq(decide(i, '9000000000000000003', '(Z) INDIA', 'orders', 'B').outcome, 'waiting', 'pinned to India, which has no Z yet')
+    f.letters.push({ trip_id: 'T001', letter: 'Z', factory_id: 'F003' })
+    const later = decide(ix(f), '9000000000000000003', '(Z) INDIA', 'orders', 'B')
+    eq([later.outcome, later.row.factory_id, later.row.trip_id], ['locked', 'F003', 'T001'], 'locked through its PIN trip, not the active one')
+    const noTrip = JSON.parse(JSON.stringify(FIX)); noTrip.trips.forEach((t) => { t.status = 'Closed' })
+    eq(decide(ix(noTrip), '8000000000000000004', '(A) x', 'added', 'B').outcome, 'no_active_trip')
+  })
+
+  check('conflict: only through the lock\'s own trip map; a letter not on it is no conflict; manual never', () => {
+    const i = ix(FIX)
+    eq(L('ftResolve_')(i, '9000000000000000001', { current: '(G) renamed' }).conflict.says_factory_id, 'F003', 'India G = Arawali')
+    eq(L('ftResolve_')(i, '9000000000000000001', { current: '(Q) renamed' }).conflict, null)
+    eq(L('ftResolve_')(i, '9000000000000000001', { current: 'no letter now' }).conflict, null)
+    eq(L('ftResolve_')(i, '9000000000000000002', { current: '(A) x' }).conflict, null)
+  })
+
+  // ── the view (section 5) ──────────────────────────────────────────────
+  const INDIA = () => ({
+    factories: [
+      { factory_id: 'F001', name: 'Malani', pickup: 'Malani Jodhpur' },
+      { factory_id: 'F002', name: 'Samarth', pickup: '' },
+      { factory_id: 'F003', name: 'Arawali', pickup: 'Arawali Pickup' },
+      { factory_id: 'F004', name: 'Jade Kiln', pickup: '' },
+    ],
+    trips: [{ trip_id: 'T001', name: 'India Dec 2026', status: 'Active', activated_at: '2026-12-01T00:00:00.000Z' },
+      { trip_id: 'T002', name: 'China Dec 2026', status: 'Draft' }],
+    letters: [
+      { trip_id: 'T001', letter: 'A', factory_id: 'F001' }, { trip_id: 'T001', letter: 'AA', factory_id: 'F001' },
+      { trip_id: 'T001', letter: 'B', factory_id: 'F002' }, { trip_id: 'T001', letter: 'E', factory_id: 'F003' },
+      { trip_id: 'T001', letter: 'G', factory_id: 'F003' }, { trip_id: 'T002', letter: 'A', factory_id: 'F004' },
+    ],
+    ledger: [
+      { listing_id: '7000000000000000001', factory_id: 'F001', trip_id: 'T001', letter: 'A', source: 'migration' },
+      { listing_id: '7000000000000000002', factory_id: 'F003', trip_id: 'T001', letter: 'G', source: 'migration' },
+      { listing_id: '7000000000000000003', factory_id: 'F003', trip_id: 'T001', letter: 'E', source: 'orders' },
+      { listing_id: '7000000000000000004', factory_id: '', trip_id: 'T001', letter: 'Q', source: 'pin' },
+    ],
+  })
+
+  check('view: the active trip\'s letters, every locked id on its factory\'s FIRST row only, pins left out', () => {
+    const rows = L('ftViewRows_')(ix(INDIA()))
+    eq(rows.map((r) => [r[0], r[1], r[2], r[4]]), [
+      ['A', 'Malani', '7000000000000000001', 'Yes'], ['AA', 'Malani', '', 'Yes'], ['B', 'Samarth', '', 'Yes'],
+      ['E', 'Arawali', '7000000000000000002, 7000000000000000003', 'Yes'], ['G', 'Arawali', '', 'Yes'],
+    ])
+    eq(rows[0][3], 'Malani Jodhpur')
+    eq(/^Trip India Dec 2026 · kept by TikShop/.test(rows[0][5]), true, rows[0][5])
+  })
+
+  check('view: China active keeps India\'s locked ids on letterless rows, so tonight\'s AWB Generator stays right', () => {
+    const f = INDIA()
+    f.trips[0].status = 'Closed'; f.trips[1].status = 'Active'
+    const i = ix(f)
+    const rows = L('ftViewRows_')(i)
+    eq(rows.map((r) => [r[0], r[1], r[2]]), [
+      ['A', 'Jade Kiln', ''],
+      ['', 'Malani', '7000000000000000001'],
+      ['', 'Arawali', '7000000000000000002, 7000000000000000003'],
+    ])
+    eq(/^Locked listings only \(not on trip China Dec 2026\)/.test(rows[1][5]), true)
+    // The old reader, exactly as tonight's tools run it, on this view:
+    const index = gs.factoryIndex_(gs.factoryRowsFromValues_([gs.FACTORIES_HEADERS].concat(rows)).rows)
+    eq(gs.resolveFactory_('7000000000000000001', ['(A) INDIA Live Stream'], index).factory, 'Malani', 'India (A) stays Malani')
+    eq(gs.resolveFactory_('7000000000000000099', ['(A) CHINA Live Stream'], index).factory, 'Jade Kiln', 'a new China (A) is Jade Kiln')
+    eq(L('ftVerifyView_')(i, rows, ['7000000000000000001', '7000000000000000002', '7000000000000000003', '7000000000000000004']), [])
+  })
+
+  check('view: ids past 49,000 characters go on continuation rows, and the old reader still finds every one', () => {
+    const f = INDIA()
+    const ids = []
+    for (let k = 0; k < 2600; k++) ids.push(String(7100000000000000000n + BigInt(k)))
+    ids.forEach((id) => f.ledger.push({ listing_id: id, factory_id: 'F002', trip_id: 'T001', letter: 'B', source: 'migration' }))
+    const i = ix(f)
+    const rows = L('ftViewRows_')(i)
+    const sam = rows.filter((r) => r[1] === 'Samarth')
+    eq(sam.length, 2, 'one letter row and one continuation row')
+    eq([sam[1][0], sam[1][5]], ['', 'continued'])
+    eq(sam.every((r) => r[2].length <= L('FT_CELL_MAX')), true)
+    eq(L('ftVerifyView_')(i, rows, ids), [])
+  })
+
+  // ── regeneration, and foreign edits (5.2, 5.3) ───────────────────────
+  check('regenerate: one setValues over the six columns, extra columns untouched, fingerprint stored as developer metadata', () => {
+    reset()
+    const st = makeSS(Object.assign(truthTabs(INDIA()), { Factories: [['Prefix', 'Factory', 'Listing IDs', 'Pickup profile', 'Active', 'Notes', 'Owner'],
+      ['A', 'Malani', '', '', 'Yes', '', 'keep me'], ['X', 'Old', '', '', 'Yes', '', 'keep too'],
+      ['Y', 'Older', '', '', 'Yes', '', ''], ['Z', 'Oldest', '', '', 'Yes', '', ''], ['W', 'Gone', '', '', 'Yes', '', ''], ['V', 'Gone2', '', '', 'Yes', '', '']] }))
+    open(st)
+    const i = ix(INDIA())
+    const res = L('ftRegenerateView_')(st.ss, i, { skipImport: true })
+    eq(res.rows, 5)
+    const viewWrites = st.writes.filter((w) => w[0] === 'Factories')
+    eq(viewWrites.length, 1, 'one call')
+    eq(viewWrites[0].slice(1), [2, 1, 6, 6], 'padded down over the old rows, columns A:F')
+    eq(st.tabs.Factories[1][6], 'keep me')
+    eq(st.tabs.Factories[6].slice(0, 6).join(''), '', 'the old sixth row blanked, not cleared first')
+    eq(st.meta.Factories.find((m) => m.k === 'tikshop_factories_view_sha').v, res.fingerprint)
+    eq(/^[0-9a-f]{64}$/.test(res.fingerprint), true)
+  })
+
+  check('foreign edit: a new id locks as `sheet`; an id under the wrong factory is kept, warned and shows the conflict', () => {
+    reset()
+    const st = makeSS(Object.assign(truthTabs(INDIA()), { Factories: [['Prefix', 'Factory', 'Listing IDs', 'Pickup profile', 'Active', 'Notes']] }))
+    open(st)
+    L('ftRegenerateView_')(st.ss, ix(INDIA()), { skipImport: true })
+    // Tonight's Manage factories, or a person: a new id on Samarth, and Malani's id moved onto Samarth too.
+    const row = st.tabs.Factories.findIndex((r) => r[0] === 'B')
+    st.tabs.Factories[row][2] = '7000000000000000050, 7000000000000000001'
+    const before = st.appends.length
+    const res = L('ftRegenerateView_')(st.ss, L('ftIndex_')(L('ftReadTruth_')(st.ss).truth), {})
+    eq(res.imported.length, 2, JSON.stringify(res.imported))
+    const added = st.appends.slice(before).map((a) => a[1])
+    eq(added.map((r) => [r[0], r[1], r[6]]), [['7000000000000000050', 'F002', 'sheet'], ['7000000000000000001', 'F002', 'sheet']])
+    eq(/^clash/.test(added[1][10]), true, 'the clash row is history, not a lock')
+    const i = L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
+    const kept = L('ftResolve_')(i, '7000000000000000001', { current: '(A) x' })
+    eq([kept.factory, kept.conflict.source, kept.conflict.says_factory], ['Malani', 'sheet_edit', 'Samarth'], 'never switched')
+    eq(L('ftResolve_')(i, '7000000000000000050', {}).factory, 'Samarth')
+    eq(logRows.some((r) => /TS-TRP-03/.test(r[4])), true, 'warned')
+    // The view puts the id back under Malani.
+    const malani = st.tabs.Factories.find((r) => r[0] === 'A')
+    eq(malani[2].indexOf('7000000000000000001') >= 0, true)
+  })
+
+  check('foreign edit: a letter change changes the active trip\'s map, locks untouched; Active = No removes a letter; pickup copied', () => {
+    reset()
+    const st = makeSS(Object.assign(truthTabs(INDIA()), { Factories: [['Prefix', 'Factory', 'Listing IDs', 'Pickup profile', 'Active', 'Notes']] }))
+    open(st)
+    L('ftRegenerateView_')(st.ss, ix(INDIA()), { skipImport: true })
+    const at = (p) => st.tabs.Factories.findIndex((r) => r[0] === p)
+    st.tabs.Factories[at('A')][1] = 'Samarth'       // A now means Samarth
+    st.tabs.Factories[at('AA')][4] = 'No'           // AA switched off
+    st.tabs.Factories[at('E')][3] = 'Arawali New Pickup'
+    st.tabs.Factories.push(['K', 'Door Knob', '', '', 'Yes', ''])  // a new letter and factory
+    const res = L('ftRegenerateView_')(st.ss, L('ftIndex_')(L('ftReadTruth_')(st.ss).truth), {})
+    const i = L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
+    eq(i.maps.T001.A, 'F002')
+    eq(i.maps.T001.AA, undefined)
+    eq(i.factoryByName['door knob'].factory_id, 'F005', 'the new factory got the next id')
+    eq(i.maps.T001.K, 'F005')
+    eq(i.factoryById.F003.pickup, 'Arawali New Pickup')
+    eq(L('ftResolve_')(i, '7000000000000000001', { current: '(A) x' }).factory, 'Malani', 'the lock made with A is not changed')
+    eq(['trip_letter_changed_from_sheet', 'trip_letter_removed_from_sheet', 'trip_letter_imported', 'factory_pickup_imported'].every((a) => logged(a).length === 1), true,
+      JSON.stringify(logRows.map((r) => r[2])))
+    eq(res.imported.length >= 4, true)
+  })
+
+  // ── migration (section 6) ─────────────────────────────────────────────
+  const migrationWorld = () => {
+    reset()
+    const st = makeSS({ Factories: LEGACY([
+      ['A', 'Malani'], ['AA', 'Malani'], ['B', 'Samarth'], ['G', 'Arawali', '7000000000000000020'], ['E', 'Arawali', '', 'Arawali Pickup'],
+      ['Z', 'Retired Co', '', '', 'No'],
+    ]) })
+    open(st)
+    listings = [
+      { listing_id: '7000000000000000010', shop_id: 'HZ', product_name: '(A) INDIA Live Stream' },
+      { listing_id: '7000000000000000011', shop_id: 'HZ', product_name: '(Q) INDIA Live Stream' },
+      { listing_id: '7000000000000000012', shop_id: 'TM', product_name: 'Bowl with no letter', hidden_at: '2026-12-08T00:00:00.000Z' },
+    ]
+    items = [
+      { listing_id: '7000000000000000013', product_name: '(AA) INDIA Live Stream', created_epoch: 5 },
+      { listing_id: '7000000000000000020', product_name: '(B) renamed after the order', created_epoch: 6 },
+      { listing_id: '7000000000000000010', product_name: '(A) INDIA Live Stream', created_epoch: 7 },
+    ]
+    return st
+  }
+
+  check('migration: the dry run writes nothing and reports what it would do', () => {
+    const st = migrationWorld()
+    const r = L('migrateFactoryTrips_')(true, 'Brien')
+    eq([r.dry_run, r.trip_created, r.activated, r.locks_added, r.pins_added, r.no_letter], [true, true, true, 3, 1, 1])
+    eq(r.factories_created, ['Malani', 'Samarth', 'Arawali', 'Retired Co'])
+    eq(r.letters_added, ['A Malani', 'AA Malani', 'B Samarth', 'G Arawali', 'E Arawali'], 'inactive Z is not a letter')
+    eq(r.verify_mismatches, [])
+    eq([Object.keys(st.tabs).sort(), st.appends.length, st.writes.length], [['Factories'], 0, 0])
+  })
+
+  check('migration: writes the truth, locks as tonight\'s tools resolve, and the old reader on the new view agrees', () => {
+    const st = migrationWorld()
+    const r = L('migrateFactoryTrips_')(false, 'Brien')
+    eq(r.ok, true, JSON.stringify(r.verify_mismatches))
+    eq(r.tabs_created, ['Factory list', 'Trips', 'Trip letters', 'Listing factory'])
+    const trips = st.rows('Trips')
+    eq(trips.map((t) => [t['Trip ID'], t.Trip, t.Status]), [['T001', 'India Dec 2026', 'Active']])
+    const led = ledgerRows()
+    eq(led.map((x) => [x['Listing ID'], x.Factory, x.Letter, x.Source]), [
+      ['7000000000000000020', 'Arawali', '', 'migration'],
+      ['7000000000000000010', 'Malani', 'A', 'migration'],
+      ['7000000000000000011', '', 'Q', 'pin'],
+      ['7000000000000000013', 'Malani', 'AA', 'migration'],
+    ], 'the Listing IDs cell beats the title; (AA) is AA; Q is pinned; no letter is no row')
+    const fl = st.rows('Factory list')
+    eq(fl.map((f) => [f['Factory ID'], f.Factory, f.Active, f['Pickup profile']]), [
+      ['F001', 'Malani', 'Yes', ''], ['F002', 'Samarth', 'Yes', ''], ['F003', 'Arawali', 'Yes', 'Arawali Pickup'], ['F004', 'Retired Co', 'No', ''],
+    ])
+    // The view now carries the locked ids, and tonight's readers get them.
+    const view = gs.factoryRowsFromValues_(st.tabs.Factories.map((x) => x.slice(0, 6))).rows
+    const index = gs.factoryIndex_(view)
+    eq(gs.resolveFactory_('7000000000000000013', [''], index).factory, 'Malani')
+    eq(logged('factory_trips_migrated').length, 1)
+  })
+
+  check('migration: running it again adds nothing', () => {
+    const st = migrationWorld()
+    L('migrateFactoryTrips_')(false, 'Brien')
+    const n = ledgerRows().length
+    const again = L('migrateFactoryTrips_')(false, 'Brien')
+    eq([again.trip_created, again.activated, again.locks_added, again.pins_added, again.factories_created.length, again.letters_added.length],
+      [false, false, 0, 0, 0, 0])
+    eq(again.already_locked, 3)
+    eq(ledgerRows().length, n)
+    eq(st.rows('Trips').length, 1)
+    eq(st.rows('Factory list').length, 4)
+  })
+
+  check('migration as a one-off kind: preview writes nothing, and ONE_OFF_JOB stays null', () => {
+    const st = migrationWorld()
+    const out = L('factoryTripsJob_')({ kind: 'factoryTrips', id: 'ft-test', mode: 'preview' })
+    eq([out.status, out.result.dry_run, Object.keys(st.tabs).length], ['previewed', true, 1])
+    eq(L('ONE_OFF_JOB'), null)
+    eq(/job\.kind === 'factoryTrips'\) return factoryTripsJob_\(job\)/.test(fs.readFileSync(path.join(DIR, 'OneOff.gs'), 'utf8')), true)
+  })
+
+  // ── a migrated world for the API writes ─────────────────────────────
+  const migrated = () => {
+    const st = migrationWorld()
+    L('migrateFactoryTrips_')(false, 'Brien')
+    gs.__setFn('FT_MEMO_', null)
+    CACHE.store = {}
+    logRows = []
+    return st
+  }
+
+  check('saveFactory: new ids are F + next, names unique, nothing deleted', () => {
+    const st = migrated()
+    const f = L('saveFactory_')({ name: 'Jade Kiln', pickup: 'Foshan', phone: '+86 000' }, 'Brien')
+    eq([f.factory_id, f.active], ['F005', true])
+    throws(() => L('saveFactory_')({ name: ' jade   kiln ' }, 'Brien'), /already a factory called Jade Kiln/)
+    L('saveFactory_')({ factory_id: 'F005', name: 'Jade Kiln Co', active: 'No' }, 'Brien')
+    eq(st.rows('Factory list').map((x) => x.Factory).slice(-1), ['Jade Kiln Co'])
+    eq(st.rows('Factory list').length, 5)
+  })
+
+  check('saveTrip: a new trip is Draft; bad, duplicate and inactive letters are refused; a stale version is refused', () => {
+    const st = migrated()
+    const jade = L('saveFactory_')({ name: 'Jade Kiln' }, 'Brien')
+    const t = L('saveTrip_')({ name: 'China Dec 2026', letters: [{ letter: 'a', factory_id: jade.factory_id }, { letter: '(B)', factory_id: 'F002' }] }, 'Brien')
+    eq([t.trip_id, t.status, t.letters.map((l) => l.letter)], ['T002', 'Draft', ['A', 'B']])
+    throws(() => L('saveTrip_')({ name: 'X', letters: [{ letter: 'A1', factory_id: 'F001' }] }, 'B'), /not 1 to 4 letters/)
+    throws(() => L('saveTrip_')({ name: 'X', letters: [{ letter: 'A', factory_id: 'F001' }, { letter: 'a', factory_id: 'F002' }] }, 'B'), /twice/)
+    throws(() => L('saveTrip_')({ name: 'X', letters: [{ letter: 'C', factory_id: 'F004' }] }, 'B'), /inactive/)
+    throws(() => L('saveTrip_')({ name: 'X', letters: [{ letter: 'C', factory_id: 'F099' }] }, 'B'), /unknown/)
+    throws(() => L('saveTrip_')({ name: 'china dec 2026', letters: [] }, 'B'), /already a trip/)
+    throws(() => L('saveTrip_')({ trip_id: 'T002', name: 'China Dec 2026', letters: [], expect_version: 'stale' }, 'B'), /changed .* meanwhile/)
+    const again = L('saveTrip_')({ trip_id: 'T002', name: 'China Dec 2026', letters: [{ letter: 'A', factory_id: jade.factory_id }], expect_version: t.version }, 'B')
+    eq(again.letters.length, 1)
+    eq(st.rows('Trip letters').filter((l) => l['Trip ID'] === 'T001').length, 5, 'India\'s map untouched')
+  })
+
+  check('activateTrip: the dry run counts; a stale expected trip is refused; the swap is one write; old listings lock first', () => {
+    const st = migrated()
+    const jade = L('saveFactory_')({ name: 'Jade Kiln' }, 'Brien')
+    const china = L('saveTrip_')({ name: 'China Dec 2026', letters: [] }, 'Brien')
+    throws(() => L('activateTrip_')({ trip_id: china.trip_id, expect_active_trip_id: 'T001', dry_run: true }, 'B'), /no letters/)
+    L('saveTrip_')({ trip_id: china.trip_id, name: 'China Dec 2026', letters: [{ letter: 'A', factory_id: jade.factory_id }] }, 'Brien')
+    // A listing added after the migration, (B), unlocked: provisional under India today.
+    listings.push({ listing_id: '7000000000000000030', shop_id: 'HZ', product_name: '(B) INDIA late add' })
+    gs.invalidateRead_()
+    const dry = L('activateTrip_')({ trip_id: china.trip_id, expect_active_trip_id: 'T001', dry_run: true }, 'B')
+    eq([dry.dry_run, dry.locked, dry.pinned_to_old, dry.unlocked_with_letter, dry.letters.length], [true, 3, 1, 1, 1])
+    throws(() => L('activateTrip_')({ trip_id: china.trip_id, expect_active_trip_id: 'T009', dry_run: false }, 'B'), /changed meanwhile/)
+    const done = L('activateTrip_')({ trip_id: china.trip_id, expect_active_trip_id: 'T001', dry_run: false }, 'Brien')
+    eq([done.locked_first, done.active_trip_id], [1, 'T002'])
+    eq(st.rows('Trips').map((t) => [t['Trip ID'], t.Status]), [['T001', 'Closed'], ['T002', 'Active']])
+    const i = L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
+    eq(L('ftResolve_')(i, '7000000000000000030', { current: '(B) INDIA late add' }).factory, 'Samarth', 'locked to India before the switch')
+    eq(L('ftResolve_')(i, '7000000000000000010', { current: '(A) INDIA Live Stream' }).factory, 'Malani', 'India (A) stays Malani')
+    eq(L('ftResolve_')(i, '7000000000000000099', { order: '(A) CHINA' }).factory, 'Jade Kiln', 'a new (A) is China\'s')
+    eq(st.tabs.Factories[1].slice(0, 2), ['A', 'Jade Kiln'], 'the view follows the new trip')
+    eq(logged('trip_activated').length, 1)
+    throws(() => L('activateTrip_')({ trip_id: 'T002', expect_active_trip_id: 'T002', dry_run: false }, 'B'), /already the active trip/)
+  })
+
+  check('changeListingFactory: refused when it changed meanwhile; else one manual row, a Log row, the view updated', () => {
+    const st = migrated()
+    throws(() => L('changeListingFactory_')({ listing_id: '7000000000000000010', factory_id: 'F002', expect_factory_id: 'F003' }, 'B'), /changed meanwhile: it is now Malani/)
+    const before = ledgerRows().length
+    const out = L('changeListingFactory_')({ listing_id: '7000000000000000010', factory_id: 'F002', expect_factory_id: 'F001', note: 'wrong letter' }, 'Brien')
+    eq([out.state, out.factory, out.via], ['manual', 'Samarth', 'manual'])
+    const last = ledgerRows().slice(-1)[0]
+    eq([ledgerRows().length - before, last.Source, last.Note, last['Trip ID']], [1, 'manual', 'wrong letter', 'T001'])
+    eq(/Malani -> Samarth/.test(logged('factory_changed')[0][4]), true)
+    const sam = st.tabs.Factories.find((r) => r[1] === 'Samarth' && r[0] === 'B')
+    eq(sam[2].indexOf('7000000000000000010') >= 0, true)
+    throws(() => L('changeListingFactory_')({ listing_id: '7000000000000000010', factory_id: 'F004', expect_factory_id: 'F002' }, 'B'), /inactive/)
+  })
+
+  check('lock hooks: addListing_ locks as `added`; the create path as `created`; a second add appends nothing', () => {
+    const st = migrated()
+    const n = ledgerRows().length
+    L('lockListingsFrom_')([{ listing_id: '7000000000000000040', title: '(B) INDIA new' }], 'added', 'Ela')
+    L('lockListingsFrom_')([{ listing_id: '7000000000000000041', title: '(G) INDIA created' }], 'created', 'Ela')
+    L('lockListingsFrom_')([{ listing_id: '7000000000000000040', title: '(A) renamed' }], 'added', 'Ela')
+    const added = ledgerRows().slice(n)
+    eq(added.map((x) => [x['Listing ID'], x.Factory, x.Source, x.By]), [
+      ['7000000000000000040', 'Samarth', 'added', 'Ela'], ['7000000000000000041', 'Arawali', 'created', 'Ela']])
+    const src = fs.readFileSync(path.join(DIR, 'Product.gs'), 'utf8')
+    eq(/addListing_\(prefix, productId, user\.name, '', \{ source: 'created', title: input\.title \}\)/.test(src), true)
+    const sheetSrc = fs.readFileSync(path.join(DIR, 'Sheet.gs'), 'utf8')
+    eq(/return lockWith\(setListingHidden_\(listingId, false, actor\)\)/.test(sheetSrc), true, 'unhiding locks too')
+  })
+
+  check('lock hooks: an order sync locks listings first met in orders, newest line name first; nothing opened when nothing to lock', () => {
+    const st = migrated()
+    const n = ledgerRows().length
+    L('lockFromOrderLines_')([
+      { listing_id: '7000000000000000050', product_name: '(E) older name', created_epoch: 1 },
+      { listing_id: '7000000000000000050', product_name: '(B) newest name', created_epoch: 9 },
+      { listing_id: '7000000000000000010', product_name: '(B) already locked', created_epoch: 9 },
+    ], 'background sync')
+    eq(ledgerRows().slice(n).map((x) => [x['Listing ID'], x.Factory, x.Source]), [['7000000000000000050', 'Samarth', 'orders']])
+    L('ftTruth_')()
+    const opened = st.opened
+    gs.__setFn('FT_MEMO_', null)
+    L('lockFromOrderLines_')([{ listing_id: '7000000000000000010', product_name: '(A) x', created_epoch: 1 }], 'sync')
+    eq(st.opened, opened, 'decided against the cached truth: the spreadsheet is not opened')
+    eq(/lockFromOrderLines_\(itemRows, actor\);/.test(fs.readFileSync(path.join(DIR, 'Orders.gs'), 'utf8')), true)
+  })
+
+  check('lock hooks: with the truth unreadable nothing is written (the fallback is never locked in)', () => {
+    reset()
+    const st = makeSS({ Factories: LEGACY([['A', 'Malani']]) })
+    open(st)
+    const out = L('lockListingsFrom_')([{ listing_id: '7000000000000000060', title: '(A) x' }], 'added', 'Ela')
+    eq([out.skipped, st.appends.length, st.writes.length], ['legacy', 0, 0])
+  })
+
+  check('Orders: locked, by hand, provisional, Unassigned and a conflict, from the locks; legacy says so', () => {
+    const st = migrated()
+    L('changeListingFactory_')({ listing_id: '7000000000000000013', factory_id: 'F002', expect_factory_id: 'F001' }, 'Brien')
+    gs.__setFn('FT_MEMO_', null)
+    listings.push({ listing_id: '7000000000000000020', shop_id: 'HZ', product_name: '(B) renamed later' })
+    gs.invalidateRead_()
+    const s = gs.withFactories_({ listings: [
+      { listing_id: '7000000000000000010', product_name: '(A) INDIA Live Stream' },
+      { listing_id: '7000000000000000013', product_name: '(AA) INDIA Live Stream' },
+      { listing_id: '7000000000000000070', product_name: '(G) never met' },
+      { listing_id: '7000000000000000071', product_name: '(Q) unknown letter' },
+      { listing_id: '7000000000000000020', product_name: '(G) as sold' },
+    ] })
+    eq(s.listings.map((l) => [l.factory, l.lock, l.factory_via]), [
+      ['Malani', 'locked', 'lock'], ['Samarth', 'manual', 'manual'], ['Arawali', 'unlocked', 'provisional'],
+      ['Unassigned', 'unlocked', ''], ['Arawali', 'locked', 'lock']])
+    eq(s.listings[3].unassigned_reason, 'letter_not_in_trip:Q@India Dec 2026')
+    eq(s.listings[4].conflict.says_factory, 'Samarth', 'the title now says (B)')
+    eq([s.factories.source, s.factories.active_trip], ['truth', 'India Dec 2026'])
+    eq(logRows.some((r) => /TS-TRP-10/.test(r[4])), true, 'the conflict is logged')
+    reset()
+    SSA.openById = () => { throw new Error('offline') }
+    const legacy = gs.withFactories_({ listings: [{ listing_id: '1', product_name: '(K) Door knob' }] })
+    eq([legacy.listings[0].factory, legacy.factories.locks], ['Door Knob', 'legacy'])
+  })
+
+  check('Export by factory: provisional listings are locked before the files are grouped', () => {
+    const st = migrated()
+    const restore = [
+      ['orderSummary_', gs.__setFn('orderSummary_', () => ({ listings: [
+        { listing_id: '7000000000000000080', product_name: '(B) INDIA Live Stream', units: 2 },
+        { listing_id: '7000000000000000010', product_name: '(A) INDIA Live Stream', units: 1 },
+      ] }))],
+      ['reconcileWindow_', gs.__setFn('reconcileWindow_', () => ({ checked: 1, missing: [], units: 0 }))],
+      ['datedExportFolder_', gs.__setFn('datedExportFolder_', () => ({
+        getId: () => 'day', getName: () => 'd', getParents: () => ({ hasNext: () => false }),
+        getFoldersByName: () => ({ hasNext: () => false }),
+        createFolder: (n) => ({ getId: () => 'f', getName: () => n, getParents: () => ({ hasNext: () => false }) }),
+      }))],
+      ['ensureExportTrigger_', gs.__setFn('ensureExportTrigger_', () => true)],
+    ]
+    try {
+      authState.props = {}
+      const b = gs.queueFactoryExports_('HZ', { from_date: '2026-12-03', to_date: '2026-12-08' }, ['Samarth', 'Malani'], 'Brien')
+      eq(b.jobs.map((j) => [j.factory, j.listing_ids]), [['Samarth', ['7000000000000000080']], ['Malani', ['7000000000000000010']]])
+      const lock = ledgerRows().find((x) => x['Listing ID'] === '7000000000000000080')
+      eq([lock.Factory, lock.Source], ['Samarth', 'export'])
+    } finally {
+      restore.forEach(([n, f]) => gs.__setFn(n, f))
+      authState.props = {}
+    }
+  })
+
+  check('readers: factoryTrips lists trips Active first with counts; listingFactories gives history; factories says truth', () => {
+    const st = migrated()
+    L('saveTrip_')({ name: 'China Dec 2026', letters: [{ letter: 'A', factory_id: 'F002' }] }, 'Brien')
+    gs.__setFn('FT_MEMO_', null); CACHE.store = {}
+    const t = L('factoryTripsForClient_')()
+    eq([t.source, t.migrated, t.active_trip_id], ['truth', true, 'T001'])
+    eq(t.trips.map((x) => [x.name, x.status, x.locked_count, x.pinned_count]), [['India Dec 2026', 'Active', 3, 1], ['China Dec 2026', 'Draft', 0, 0]])
+    eq(t.trips[0].letters[0], { letter: 'A', factory_id: 'F001', factory: 'Malani', active: true })
+    eq(t.factories.find((f) => f.name === 'Malani').locked_count, 2)
+    const lf = L('listingFactories_')(['7000000000000000010', '7000000000000000011'], '')
+    eq(lf.listings.map((x) => [x.state, x.factory, x.history.length]), [['locked', 'Malani', 1], ['pinned', 'Unassigned', 1]])
+    throws(() => L('listingFactories_')(Array.from({ length: 201 }, (_, k) => String(1000000000 + k)), ''), /At most 200/)
+    const f = gs.factoriesForClient_()
+    eq([f.source, f.migrated, f.trips.length, f.factory_list.length], ['truth', true, 2, 4])
+    eq(gs.FACTORIES_CACHE_KEY, 'factories:v2')
+  })
+
+  check('API: every factory-trip write is admin only, in WRITE_ACTIONS, and the client list matches', () => {
+    const api = fs.readFileSync(path.join(DIR, 'Api.gs'), 'utf8')
+    const writes = ['saveFactory', 'saveTrip', 'activateTrip', 'changeListingFactory', 'lockListings', 'migrateFactoryTrips', 'rebuildFactoriesView']
+    writes.forEach((a) => {
+      eq(gs.WRITE_ACTIONS[a], 1, a)
+      const block = api.slice(api.indexOf("case '" + a + "':"), api.indexOf("case '" + a + "':") + 200)
+      eq(/if \(!isAdminNow_\(user\)\) return json_\(\{ error: 'Admins only\.' \}, 403\);/.test(block), true, a + ' is admin only')
+    })
+    eq(gs.WRITE_ACTIONS.factoryTrips, undefined, 'a read')
+    eq(gs.WRITE_ACTIONS.listingFactories, undefined, 'a read')
+  })
+
+  delete SSA.openById
+  gs.__setSheetImpl(savedSheetFt)
+  gs.__setFn('FT_MEMO_', null)
+  gs.__resetFactoryMemo()
+  CACHE.store = {}
+  authState.props = {}
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')

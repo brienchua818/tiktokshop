@@ -45,6 +45,16 @@ function driveLinks_() {
   };
 }
 
+/**
+ * One argument from the query string, else the body — the GET-replay rule of
+ * route_ — for a field where '' or false is a real answer, so `params.x ||
+ * body.x` would read past it. Undefined when neither has it.
+ */
+function either_(params, body, name) {
+  if (params && params[name] !== undefined) return params[name];
+  return body ? body[name] : undefined;
+}
+
 /** How a person is named on a file they asked for: name, then email as the id. */
 function requester_(user) {
   var name = String(user.name || '').trim();
@@ -103,7 +113,12 @@ var WRITE_ACTIONS = {
   restoreVariation: 1,
   // Read-modify-write of the word pad's one Script Property: two phones
   // adding a word each must both land (WordPad.gs).
-  wordPadEdit: 1
+  wordPadEdit: 1,
+  // Factory trips (FactoryTrips.gs): the Factory list, Trips and Trip letters
+  // are rewritten whole, and a lock is decided on a fresh read of the ledger,
+  // so each must run alone. Admin only, checked in route_.
+  saveFactory: 1, saveTrip: 1, activateTrip: 1, changeListingFactory: 1, lockListings: 1,
+  migrateFactoryTrips: 1, rebuildFactoriesView: 1
 };
 
 /** Actions callable without an approved role. */
@@ -432,9 +447,84 @@ function route_(action, params, body, user) {
         params.to_date || body.to_date, params.to_time || body.to_time
       )));
 
-    // The shared factory table (the AWB data spreadsheet's Factories tab).
+    // The shared factory table (the AWB data spreadsheet's Factories tab),
+    // plus the factory trips' truth once migrated.
     case 'factories':
       return json_(factoriesForClient_());
+
+    /**
+     * Factory trips (FactoryTrips.gs, docs/factory-trips.md): the master
+     * Factory list, each trip's letter map, and the factory locked onto each
+     * listing id. Reads for anyone; every write is admin only and in
+     * WRITE_ACTIONS. `letters` and `listing_ids` are lists: read from the
+     * body first, then from the query string (a JSON or comma list).
+     */
+    case 'factoryTrips':
+      return json_(factoryTripsForClient_());
+
+    case 'listingFactories':
+      return json_(listingFactories_(
+        body.listing_ids || (params.listing_ids ? String(params.listing_ids).split(',') : []),
+        params.shop_id || body.shop_id || ''
+      ));
+
+    case 'saveFactory':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(saveFactory_({
+        factory_id: params.factory_id || body.factory_id || '',
+        name: params.name || body.name,
+        pickup: either_(params, body, 'pickup'),
+        address: either_(params, body, 'address'),
+        contact: either_(params, body, 'contact'),
+        phone: either_(params, body, 'phone'),
+        active: either_(params, body, 'active'),
+        notes: either_(params, body, 'notes')
+      }, user.name));
+
+    case 'saveTrip':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(saveTrip_({
+        trip_id: params.trip_id || body.trip_id || '',
+        name: params.name || body.name,
+        notes: either_(params, body, 'notes'),
+        letters: body.letters || (params.letters ? JSON.parse(String(params.letters)) : []),
+        expect_version: params.expect_version || body.expect_version || ''
+      }, user.name));
+
+    case 'activateTrip':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(activateTrip_({
+        trip_id: params.trip_id || body.trip_id,
+        expect_active_trip_id: params.expect_active_trip_id || body.expect_active_trip_id || '',
+        lock_previous: either_(params, body, 'lock_previous'),
+        dry_run: either_(params, body, 'dry_run')
+      }, user.name));
+
+    case 'changeListingFactory':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(changeListingFactory_({
+        listing_id: params.listing_id || body.listing_id,
+        factory_id: params.factory_id || body.factory_id,
+        expect_factory_id: either_(params, body, 'expect_factory_id'),
+        note: params.note || body.note || ''
+      }, user.name));
+
+    case 'lockListings':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(lockListings_(
+        body.listing_ids || (params.listing_ids ? String(params.listing_ids).split(',') : []),
+        user.name
+      ));
+
+    // Today's Factories table becomes trip "India Dec 2026" (section 6). A dry
+    // run unless dry_run is false.
+    case 'migrateFactoryTrips':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(migrateFactoryTrips_(either_(params, body, 'dry_run'), user.name));
+
+    case 'rebuildFactoriesView':
+      if (!isAdminNow_(user)) return json_({ error: 'Admins only.' }, 403);
+      return json_(rebuildFactoriesView_(user.name));
 
     /**
      * One purchase order per factory (9 Dec). Not in WRITE_ACTIONS: the

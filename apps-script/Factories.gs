@@ -79,7 +79,8 @@ var FACTORY_DEFAULTS = [
 var UNASSIGNED_FACTORY = 'Unassigned';
 
 /** Ten minutes: an edit to the tab shows within that, and the Orders poll costs one cache read. */
-var FACTORIES_CACHE_KEY = 'factories:v1';
+/** v2 since factory trips (9 Dec): no table cached by the older code is served after release. */
+var FACTORIES_CACHE_KEY = 'factories:v2';
 var FACTORIES_CACHE_TTL_S = 600;
 
 /** This execution's copy, so one request reads the table once. */
@@ -296,7 +297,7 @@ function factoryTable_() {
 /** What the `factories` action answers: the table and where it lives. */
 function factoriesForClient_() {
   var t = factoryTable_();
-  return {
+  var base = {
     factories: factoryIndex_(t.rows).names,
     rows: t.rows,
     source: t.source,
@@ -304,6 +305,13 @@ function factoriesForClient_() {
     warnings: t.warnings || [],
     sheet_url: t.sheet_url || factoriesSheetUrl_()
   };
+  // Plus the factory trips' truth (FactoryTrips.gs), never at the cost of the table.
+  try {
+    return factoriesForTripsClient_(base);
+  } catch (e) {
+    warn_('TS-FAC-23', 'Could not add the factory trips to the factories answer: ' + e);
+    return base;
+  }
 }
 
 /**
@@ -318,6 +326,11 @@ function factoriesForClient_() {
  */
 function withFactories_(summary) {
   if (!summary || !Array.isArray(summary.listings)) return summary;
+  // The factory locked onto each listing id (FactoryTrips.gs, section 3.2).
+  // Only when that truth cannot be read does the old table below decide, as
+  // it did before, and the answer says so ('legacy').
+  var locked = withFactoryLocks_(summary);
+  if (locked) return locked;
   var table = factoryTable_();
   var index = factoryIndex_(table.rows);
   var currentTitles = null;
@@ -345,7 +358,9 @@ function withFactories_(summary) {
     names: index.names,
     source: table.source,
     error: table.error || '',
-    sheet_url: table.sheet_url || factoriesSheetUrl_()
+    sheet_url: table.sheet_url || factoriesSheetUrl_(),
+    // The factory locks could not be read: this is the Factories table (3.7).
+    locks: 'legacy'
   };
   return summary;
 }
@@ -524,6 +539,19 @@ function exportBatchView_(b) {
   };
 }
 
+/** The window's listings as lock entries: the order line's name, else the Listings tab's title. */
+function exportLockEntries_(summary) {
+  var current = null;
+  return ((summary && summary.listings) || []).filter(function (l) { return l && l.listing_id; }).map(function (l) {
+    var title = String(l.product_name || '');
+    if (!titlePrefix_(title)) {
+      if (current === null) current = ftCurrentTitles_();
+      title = current[String(l.listing_id)] || title;
+    }
+    return { listing_id: String(l.listing_id), title: title };
+  });
+}
+
 /** Pending factories of the same shop and window, already queued or running. */
 function duplicateFactories_(q, shopId, wKey, factories) {
   var clash = [];
@@ -611,7 +639,11 @@ function queueFactoryExports_(shopId, win, factories, actor) {
       '. Its progress is on the Orders screen; wait for it to finish, then rebuild from there.');
   }
 
-  var summary = withFactories_(orderSummary_(shopId, w.from_date, w.from_time, w.to_date, w.to_time));
+  var raw = orderSummary_(shopId, w.from_date, w.from_time, w.to_date, w.to_time);
+  // Lock first (factory trips, 3.1 'export'), so a file is never built from a
+  // provisional answer that could still change. Never fails the export.
+  lockListingsQuietly_(exportLockEntries_(raw), 'export', actor);
+  var summary = withFactories_(raw);
   var jobs = [];
   var skipped = [];
   asked.forEach(function (name) {

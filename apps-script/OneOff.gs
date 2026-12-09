@@ -13,7 +13,7 @@
  * -----
  * - ONE_OFF_JOB names the job, and its `kind` says which: 'manuPrices' (done,
  *   kept dormant below), 'renamePrefix', 'orderLookup', 'findProducts'
- *   (read-only), 'codeListing' or 'seedSkuCosts'. A run records its id in the one
+ *   (read-only), 'codeListing', 'seedSkuCosts' or 'factoryTrips'. A run records its id in the one
  *   Script Property ONE_OFF_DONE BEFORE doing anything, so a job runs at most
  *   once, even if it dies half way. A fresh id runs it again. Set ONE_OFF_JOB
  *   to null when nothing is pending.
@@ -294,6 +294,7 @@ function runOneOffJob_(jobOverride) {
       if (job.kind === 'orderLookup') return orderLookup_(job);
       if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
       if (job.kind === 'codeListing') return job.mode === 'apply' ? codeApply_(job) : codePreview_(job);
+      if (job.kind === 'factoryTrips') return factoryTripsJob_(job);
       logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
       return { status: 'refused' };
     });
@@ -303,6 +304,27 @@ function runOneOffJob_(jobOverride) {
     try { logEvent_('one-off', job.id, shop, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000); } catch (ignored) { /* never throw */ }
     return { status: 'error' };
   }
+}
+
+// ── kind 'factoryTrips' ──────────────────────────────────────────────────
+/**
+ * The factory trips migration (docs/factory-trips.md section 6) as a one-off,
+ * for when it should run from the deploy trigger rather than the app's
+ * "Migrate India Dec 2026" button. Same function, same rules: 'preview' is
+ * the dry run (writes nothing), 'apply' writes, and running it again adds
+ * nothing. Job: { kind: 'factoryTrips', id, mode: 'preview' | 'apply' }.
+ * Runs under the lock runOneOffJob_ already holds.
+ */
+function factoryTripsJob_(job) {
+  var apply = job.mode === 'apply';
+  var r = migrateFactoryTrips_(!apply, 'one-off');
+  logEvent_('one-off', job.id, '', (apply ? 'applied' : 'preview') + ': trip ' + r.trip_id + (r.trip_created ? ' (new)' : '') +
+    ', factories ' + r.factories_created.length + ' new / ' + r.factories_reused.length + ' reused, letters ' + r.letters_added.length +
+    (r.letters_conflicting.length ? ' (conflicting: ' + r.letters_conflicting.join('; ') + ')' : '') +
+    ', locks ' + r.locks_added + ', pins ' + r.pins_added + ', already ' + r.already_locked + ', no letter ' + r.no_letter +
+    (r.activated ? ', activated' : r.active_other ? ', ' + r.active_other + ' stays active' : '') +
+    ', mismatches ' + r.verify_mismatches.length, r.ok ? 'ok' : 'warn', 2000);
+  return { status: apply ? 'applied' : 'previewed', result: r };
 }
 
 // ── kind 'orderLookup' (read-only) ───────────────────────────────────────

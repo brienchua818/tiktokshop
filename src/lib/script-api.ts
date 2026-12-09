@@ -323,6 +323,15 @@ const WRITE_ACTIONS = new Set([
   'queueFactoryExports',
   'runNextExportJob',
   'retryExportJobs',
+  // Factory trips (9 Dec): backend WRITE_ACTIONS. A lost reply on a trip
+  // switch or a Change factory may have landed; the screen reloads and asks.
+  'saveFactory',
+  'saveTrip',
+  'activateTrip',
+  'changeListingFactory',
+  'lockListings',
+  'migrateFactoryTrips',
+  'rebuildFactoriesView',
 ])
 
 export interface CallOptions {

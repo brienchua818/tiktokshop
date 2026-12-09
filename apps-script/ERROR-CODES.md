@@ -21,6 +21,7 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 - **DEP** — Self-deploy from GitHub main through the Apps Script API (AutoDeploy.gs)
 - **EXP** — Exports to Drive, photos in the purchase order (Export.gs)
 - **FAC** — The shared Factories table and the one-file-per-factory export queue (Factories.gs)
+- **TRP** — Factory trips: master list, trip letter maps, listing locks, the Factories view (FactoryTrips.gs)
 - **LCK** — The script lock that serialises writes (Lock.gs)
 - **ORD** — Order sync and summaries (Orders.gs)
 - **PRC** — Price changes on a live variation (Product.gs)
@@ -57,22 +58,22 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:777 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:784 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:801 | No such user: |
+| `TS-API-01` | Api.gs:867 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:874 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:891 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:780 | No email given, so there is nobody to change. |
-| `TS-API-06` | Api.gs:179 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:688 | Client upload trouble: |
-| `TS-API-08` | Api.gs:668 | clientLog needs a list of entries. |
+| `TS-API-05` | Api.gs:870 | No email given, so there is nobody to change. |
+| `TS-API-06` | Api.gs:194 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-API-07` | Api.gs:778 | Client upload trouble: |
+| `TS-API-08` | Api.gs:758 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
-| `TS-CST-01` | Product.gs:3938 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
-| `TS-CST-02` | Product.gs:3944 | Cost not saved: Nothing was changed. |
-| `TS-CST-03` | Product.gs:3960 | has no record in this app on this listing (added in Seller Center, or removed), so there is no cost of ours to change. Nothing was changed. |
-| `TS-CST-04` | Product.gs:4012 | The cost of is now , not the shown; it was changed on another phone. Nothing was changed. Check it and set it again. |
-| `TS-CST-05` | Product.gs:4030 | Only of records of took the new cost. Refresh and check it before setting it again. |
-| `TS-CST-06` | Product.gs:3971 | The record of that Orders reads has no sku_id in the SKUs tab, so the app cannot write it. Nothing was changed. Type the cost into that row of the SKUs tab instead. |
-| `TS-CST-07` | Product.gs:3991 | on listing : listed record(s) with no sku_id keep their old cost. Orders does not read them. |
+| `TS-CST-01` | Product.gs:3939 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
+| `TS-CST-02` | Product.gs:3945 | Cost not saved: Nothing was changed. |
+| `TS-CST-03` | Product.gs:3961 | has no record in this app on this listing (added in Seller Center, or removed), so there is no cost of ours to change. Nothing was changed. |
+| `TS-CST-04` | Product.gs:4013 | The cost of is now , not the shown; it was changed on another phone. Nothing was changed. Check it and set it again. |
+| `TS-CST-05` | Product.gs:4031 | Only of records of took the new cost. Refresh and check it before setting it again. |
+| `TS-CST-06` | Product.gs:3972 | The record of that Orders reads has no sku_id in the SKUs tab, so the app cannot write it. Nothing was changed. Type the cost into that row of the SKUs tab instead. |
+| `TS-CST-07` | Product.gs:3992 | on listing : listed record(s) with no sku_id keep their old cost. Orders does not read them. |
 | `TS-DEP-01` | AutoDeploy.gs:565 | Could not read DEPLOY.json from GitHub: |
 | `TS-DEP-02` | AutoDeploy.gs:572 | DEPLOY.json is not valid JSON: |
 | `TS-DEP-03` | AutoDeploy.gs:586 | Could not read TikShopBackend.gs from GitHub: |
@@ -122,28 +123,29 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-EXP-25` | Export.gs:1390 | unit(s) of " an unnamed product " carry no listing id. They are on the Summary but have no sheet of their own. |
 | `TS-EXP-26` | Export.gs:742 | Could not archive the photo for to Drive after 3 tries ( ). The SKU is being listed anyway; the export will fall back to TikTok\u2019s copy of the picture. |
 | `TS-EXP-27` | Export.gs:572 | Non-fatal reason attached to a result (see the line). |
-| `TS-FAC-01` | Factories.gs:282 | Could not read the tab in the AWB data spreadsheet ( ): . Using the built-in factory list instead; check that this script\'s account can open that spreadsheet. |
-| `TS-FAC-02` | Factories.gs:132 | The tab has no "Factory" column, or neither "Prefix" nor "Listing IDs". Its header row reads: / |
-| `TS-FAC-03` | Factories.gs:257 | tab: |
+| `TS-FAC-01` | Factories.gs:283 | Could not read the tab in the AWB data spreadsheet ( ): . Using the built-in factory list instead; check that this script\'s account can open that spreadsheet. |
+| `TS-FAC-02` | Factories.gs:133 | The tab has no "Factory" column, or neither "Prefix" nor "Listing IDs". Its header row reads: / |
+| `TS-FAC-03` | Factories.gs:258 | tab: |
 | `TS-FAC-04` | Export.gs:1509 | Saved " " but could not trash the older copy beside it ( ). Both are in the folder; the newer one is the one to send. |
-| `TS-FAC-05` | Factories.gs:389 | could not be read ( |
-| `TS-FAC-06` | Factories.gs:417 | The export queue would be characters, over the a Script Property can safely hold. Let the batch already running finish, or export fewer factories at once. |
-| `TS-FAC-07` | Factories.gs:595 | Unknown shop: |
-| `TS-FAC-08` | Factories.gs:625 | No orders in that window for , . |
-| `TS-FAC-09` | Factories.gs:610 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
-| `TS-FAC-10` | Factories.gs:546 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
-| `TS-FAC-11` | Factories.gs:688 | Non-fatal reason attached to a result (see the line). |
-| `TS-FAC-12` | Factories.gs:734 | The job has no listings. |
-| `TS-FAC-13` | Factories.gs:865 | That export batch is no longer on record. Start a new export. |
-| `TS-FAC-14` | Factories.gs:579 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
-| `TS-FAC-15` | Factories.gs:922 | The export timer failed: [ ] |
-| `TS-FAC-16` | Factories.gs:634 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
-| `TS-FAC-17` | Factories.gs:598 | The window needs a from and to date (yyyy-MM-dd). |
-| `TS-FAC-18` | Factories.gs:605 | Choose at least one factory to export. |
-| `TS-FAC-19` | Factories.gs:656 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
-| `TS-FAC-20` | Factories.gs:692 | : export stopped without finishing times. |
-| `TS-FAC-21` | Factories.gs:935 | Could not place listings in factories ( |
-| `TS-FAC-22` | Factories.gs:838 | : built, but its outcome could not be recorded ( ). The file is in the batch folder; the job will be built again once it looks stopped. |
+| `TS-FAC-05` | Factories.gs:404 | could not be read ( |
+| `TS-FAC-06` | Factories.gs:432 | The export queue would be characters, over the a Script Property can safely hold. Let the batch already running finish, or export fewer factories at once. |
+| `TS-FAC-07` | Factories.gs:623 | Unknown shop: |
+| `TS-FAC-08` | Factories.gs:657 | No orders in that window for , . |
+| `TS-FAC-09` | Factories.gs:638 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-10` | Factories.gs:574 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
+| `TS-FAC-11` | Factories.gs:720 | Non-fatal reason attached to a result (see the line). |
+| `TS-FAC-12` | Factories.gs:766 | The job has no listings. |
+| `TS-FAC-13` | Factories.gs:897 | That export batch is no longer on record. Start a new export. |
+| `TS-FAC-14` | Factories.gs:607 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
+| `TS-FAC-15` | Factories.gs:954 | The export timer failed: [ ] |
+| `TS-FAC-16` | Factories.gs:666 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
+| `TS-FAC-17` | Factories.gs:626 | The window needs a from and to date (yyyy-MM-dd). |
+| `TS-FAC-18` | Factories.gs:633 | Choose at least one factory to export. |
+| `TS-FAC-19` | Factories.gs:688 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-20` | Factories.gs:724 | : export stopped without finishing times. |
+| `TS-FAC-21` | Factories.gs:967 | Could not place listings in factories ( |
+| `TS-FAC-22` | Factories.gs:870 | : built, but its outcome could not be recorded ( ). The file is in the batch folder; the job will be built again once it looks stopped. |
+| `TS-FAC-23` | Factories.gs:312 | Could not add the factory trips to the factories answer: |
 | `TS-ORD-01` | Orders.gs:59 | Could not read orders: |
 | `TS-ORD-02` | Orders.gs:85 | That range has more than orders. Narrow the dates and sync again. |
 | `TS-ORD-03` | Orders.gs:101 | Not a date: |
@@ -160,11 +162,11 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-ORD-25` | Orders.gs:2121 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
 | `TS-ORD-26` | Orders.gs:1020 | Order line statuses this app does not recognise on : , . They are NOT counted as sold. Add them to LINE_STATUS_MEANING once their meaning is confirmed. |
 | `TS-ORD-27` | Orders.gs:982 | order line(s) on carry no creation time, so they are counted in every window rather than none. |
-| `TS-ORD-28` | Orders.gs:2397 | Could not read returns: |
-| `TS-ORD-29` | Orders.gs:2477 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
+| `TS-ORD-28` | Orders.gs:2403 | Could not read returns: |
+| `TS-ORD-29` | Orders.gs:2483 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
 | `TS-ORD-30` | Orders.gs:2223 |  |
 | `TS-ORD-31` | Orders.gs:1510 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
-| `TS-ORD-32` | Orders.gs:2564 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
+| `TS-ORD-32` | Orders.gs:2570 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
 | `TS-ORD-33` | Orders.gs:333 | Order line statuses this app does not recognise in this window: , . They are NOT counted as sold, so the orders screen and the export short by their units rather than overpaying. Add them to LINE_STATUS_MEANING once thei… |
 | `TS-ORD-34` | Orders.gs:1996 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
 | `TS-ORD-35` | Orders.gs:1957 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
@@ -174,19 +176,19 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-ORD-39` | Orders.gs:579 | Live sales: unknown shop " ". |
 | `TS-ORD-40` | Orders.gs:602 | Live sales cache unavailable: |
 | `TS-ORD-41` | Orders.gs:624 | Could not cache live sales for : |
-| `TS-PRC-01` | Product.gs:3747 | A price change needs a listing and a variation. |
-| `TS-PRC-02` | Product.gs:3750 |  |
-| `TS-PRC-03` | Product.gs:3762 | Unknown listing: |
-| `TS-PRC-04` | Product.gs:3768 | Could not read the listing before changing the price, so nothing was sent. |
-| `TS-PRC-05` | Product.gs:3774 | TikTok changes prices only on a live listing, and this one is not live not live yet . Nothing was sent. |
-| `TS-PRC-06` | Product.gs:3781 | is not live on TikTok, so it has no price to change yet. A variation still in review gets its price when it goes live. Nothing was sent. |
-| `TS-PRC-07` | Product.gs:3808 | The price of is now , not the shown — it was changed on another phone or in Seller Center. Nothing was changed; check it and set it again. |
-| `TS-PRC-08` | Product.gs:3818 | The price of is locked by a promotion running in Seller Center, so it was not changed. End or edit the promotion there first. TikTok said: |
-| `TS-PRC-09` | Product.gs:3822 | TikTok refused the price change for : |
-| `TS-PRC-10` | Product.gs:3830 | TikTok accepted the price change for but the listing could not be read back, so it is not confirmed. Nothing further was sent. Check the price before trying again. |
-| `TS-PRC-11` | Product.gs:3852 | TikTok accepted the price change for but its live listing shows no price rather than . Nothing further was sent. Check Seller Center before trying again. |
-| `TS-PRC-12` | Product.gs:3861 | : is live, but the copy under review still shows . Pushes take the live price (pricedFromLive_). |
-| `TS-PRC-13` | Product.gs:3873 | : is on TikTok, but our row could not be updated: |
+| `TS-PRC-01` | Product.gs:3748 | A price change needs a listing and a variation. |
+| `TS-PRC-02` | Product.gs:3751 |  |
+| `TS-PRC-03` | Product.gs:3763 | Unknown listing: |
+| `TS-PRC-04` | Product.gs:3769 | Could not read the listing before changing the price, so nothing was sent. |
+| `TS-PRC-05` | Product.gs:3775 | TikTok changes prices only on a live listing, and this one is not live not live yet . Nothing was sent. |
+| `TS-PRC-06` | Product.gs:3782 | is not live on TikTok, so it has no price to change yet. A variation still in review gets its price when it goes live. Nothing was sent. |
+| `TS-PRC-07` | Product.gs:3809 | The price of is now , not the shown — it was changed on another phone or in Seller Center. Nothing was changed; check it and set it again. |
+| `TS-PRC-08` | Product.gs:3819 | The price of is locked by a promotion running in Seller Center, so it was not changed. End or edit the promotion there first. TikTok said: |
+| `TS-PRC-09` | Product.gs:3823 | TikTok refused the price change for : |
+| `TS-PRC-10` | Product.gs:3831 | TikTok accepted the price change for but the listing could not be read back, so it is not confirmed. Nothing further was sent. Check the price before trying again. |
+| `TS-PRC-11` | Product.gs:3853 | TikTok accepted the price change for but its live listing shows no price rather than . Nothing further was sent. Check Seller Center before trying again. |
+| `TS-PRC-12` | Product.gs:3862 | : is live, but the copy under review still shows . Pushes take the live price (pricedFromLive_). |
+| `TS-PRC-13` | Product.gs:3874 | : is on TikTok, but our row could not be updated: |
 | `TS-PRD-01` | Product.gs:70 | Image upload failed: |
 | `TS-PRD-02` | Product.gs:384 | Could not read the listing: |
 | `TS-PRD-03` | Product.gs:934 | Unknown listing: |
@@ -220,10 +222,10 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-31` | Product.gs:1270 | : TikTok shows variation(s), the app draws |
 | `TS-PRD-32` | Product.gs:1908 | Identifier is already on this listing, on a different variation. Two phones have reached the same number. Nothing was sent — refresh to pick up the next free identifier and list it again under that. |
 | `TS-PRD-33` | Product.gs:899 | No live version for (nothing buyable yet): |
-| `TS-PRD-34` | Product.gs:4140 | is not a removed variation on this listing. |
-| `TS-PRD-35` | Product.gs:4144 | Unknown shop on : |
-| `TS-PRD-36` | Product.gs:4152 | has no photo on record, and TikTok requires one on every variation. List it again from the app instead. |
-| `TS-PRD-37` | Product.gs:4191 | TikTok refused the restore. |
+| `TS-PRD-34` | Product.gs:4141 | is not a removed variation on this listing. |
+| `TS-PRD-35` | Product.gs:4145 | Unknown shop on : |
+| `TS-PRD-36` | Product.gs:4153 | has no photo on record, and TikTok requires one on every variation. List it again from the app instead. |
+| `TS-PRD-37` | Product.gs:4192 | TikTok refused the restore. |
 | `TS-PRD-38` | Product.gs:487 | On , existing variation(s) had no photo and TikTok refuses an edit without one on every variant: , . They were given the listing\u2019s own main image so this push could go through. Set a proper photo in Seller Center if… |
 | `TS-PRD-39` | Product.gs:970 | Could not update the name of listing : |
 | `TS-PRD-40` | Product.gs:229 | : cost " " not recorded: The variation was listed; add the cost on the SKUs tab. |
@@ -233,15 +235,15 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-44` | Product.gs:2574 | TikTok refused SKU on : / raw |
 | `TS-PRD-45` | Product.gs:2602 | TikTok refused SKU on (not recognised as a SKU limit ; a code about the SKU itself, so final ; this listing treated as full at ): / raw |
 | `TS-PRD-46` | Product.gs:2554 | TikTok refused a -character variant name on : / raw |
-| `TS-SEQ-01` | Product.gs:4065 | An identifier has to be reserved against a listing. |
-| `TS-SHT-01` | Sheet.gs:482 | Unknown shop: |
-| `TS-SHT-04` | Sheet.gs:840 | SKU cache unavailable for : |
-| `TS-SHT-05` | Sheet.gs:858 | Could not cache SKUs for : |
-| `TS-SHT-06` | Sheet.gs:952 | No column called on |
-| `TS-SHT-07` | Sheet.gs:632 | Unknown shop: |
-| `TS-SHT-08` | Sheet.gs:655 | : could not read listing names from TikTok: |
-| `TS-SHT-12` | Sheet.gs:528 | Which listing? No listing id was sent. |
-| `TS-SHT-13` | Sheet.gs:535 | Listing is not on the app\'s list. |
+| `TS-SEQ-01` | Product.gs:4066 | An identifier has to be reserved against a listing. |
+| `TS-SHT-01` | Sheet.gs:488 | Unknown shop: |
+| `TS-SHT-04` | Sheet.gs:852 | SKU cache unavailable for : |
+| `TS-SHT-05` | Sheet.gs:870 | Could not cache SKUs for : |
+| `TS-SHT-06` | Sheet.gs:964 | No column called on |
+| `TS-SHT-07` | Sheet.gs:644 | Unknown shop: |
+| `TS-SHT-08` | Sheet.gs:667 | : could not read listing names from TikTok: |
+| `TS-SHT-12` | Sheet.gs:540 | Which listing? No listing id was sent. |
+| `TS-SHT-13` | Sheet.gs:547 | Listing is not on the app\'s list. |
 | `TS-SIS-01` | Sister.gs:176 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself: delete the property by hand to make a new one (then the old Drive file is stale and every blob must be published… |
 | `TS-SIS-02` | Sister.gs:241 | Non-fatal reason attached to a result (see the line). |
 | `TS-SIS-03` | Sister.gs:297 | The blob is not base64: |
@@ -267,25 +269,61 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-SIS-23` | Sister.gs:625 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
 | `TS-SIS-24` | Sister.gs:631 | Could not move web-app deployment to version : |
 | `TS-SIS-25` | Sister.gs:301 | The blob does not start with , or is too short to be one. |
-| `TS-STK-01` | Product.gs:3524 | Could not read the listing before changing stock, so nothing was sent. |
-| `TS-STK-02` | Product.gs:3235 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
-| `TS-STK-03` | Product.gs:3241 | That variation has no warehouse on TikTok, so its stock cannot be changed. |
-| `TS-STK-04` | Product.gs:3257 | Stock has to be a whole number between 1 and 99,999, and is not. TikTok cannot set a variation to zero from here — remove the variation instead. |
-| `TS-STK-05` | Product.gs:3404 | TikTok refused the stock change: |
-| `TS-STK-06` | Product.gs:3435 | The variation is no longer returned by TikTok after the write, so its stock cannot be confirmed. Nothing further was sent. |
-| `TS-STK-07` | Product.gs:3586 | TikTok accepted the change for but is now reporting rather than . Nothing further was sent. Check Seller Center before trying again. |
-| `TS-STK-08` | Product.gs:3414 | TikTok reported success but refused this SKU: no reason given ( ) |
-| `TS-STK-09` | Product.gs:3385 | This variation stocks in warehouses, so there is no single total to set. Change it in Seller Center, per warehouse. |
-| `TS-STK-10` | Product.gs:3477 | A stock change needs a listing and a variation. |
-| `TS-STK-11` | Product.gs:3516 | Unknown listing: |
-| `TS-STK-12` | Product.gs:3542 | Stock is now , not the shown (sales since) (changed on another phone or in Seller Center) . Nothing was changed — check and set again. |
-| `TS-STK-13` | Product.gs:3499 | This stock change already reached TikTok once and its result was never confirmed, so it was not sent again. Refresh the listing to see what TikTok holds, then change it from there. |
-| `TS-STK-14` | Product.gs:3569 | Only left of on TikTok now, so taking off would leave . Nothing was changed. TikTok cannot set a variation to zero from here — remove the variation instead. |
-| `TS-STK-15` | Product.gs:3679 | Could not check stock request for a repeat: |
-| `TS-STK-16` | Product.gs:3688 | Could not remember stock request : |
-| `TS-STK-17` | Product.gs:3605 | : is on TikTok, but our row could not be updated: |
-| `TS-STK-18` | Product.gs:3428 | TikTok accepted the stock change but it could not be read back, so it may already be on TikTok. Nothing further was sent. |
-| `TS-STK-19` | Product.gs:3400 | TikTok gave no clear answer to the stock change ( ), so it may already be on TikTok. Nothing further was sent. |
+| `TS-STK-01` | Product.gs:3525 | Could not read the listing before changing stock, so nothing was sent. |
+| `TS-STK-02` | Product.gs:3236 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
+| `TS-STK-03` | Product.gs:3242 | That variation has no warehouse on TikTok, so its stock cannot be changed. |
+| `TS-STK-04` | Product.gs:3258 | Stock has to be a whole number between 1 and 99,999, and is not. TikTok cannot set a variation to zero from here — remove the variation instead. |
+| `TS-STK-05` | Product.gs:3405 | TikTok refused the stock change: |
+| `TS-STK-06` | Product.gs:3436 | The variation is no longer returned by TikTok after the write, so its stock cannot be confirmed. Nothing further was sent. |
+| `TS-STK-07` | Product.gs:3587 | TikTok accepted the change for but is now reporting rather than . Nothing further was sent. Check Seller Center before trying again. |
+| `TS-STK-08` | Product.gs:3415 | TikTok reported success but refused this SKU: no reason given ( ) |
+| `TS-STK-09` | Product.gs:3386 | This variation stocks in warehouses, so there is no single total to set. Change it in Seller Center, per warehouse. |
+| `TS-STK-10` | Product.gs:3478 | A stock change needs a listing and a variation. |
+| `TS-STK-11` | Product.gs:3517 | Unknown listing: |
+| `TS-STK-12` | Product.gs:3543 | Stock is now , not the shown (sales since) (changed on another phone or in Seller Center) . Nothing was changed — check and set again. |
+| `TS-STK-13` | Product.gs:3500 | This stock change already reached TikTok once and its result was never confirmed, so it was not sent again. Refresh the listing to see what TikTok holds, then change it from there. |
+| `TS-STK-14` | Product.gs:3570 | Only left of on TikTok now, so taking off would leave . Nothing was changed. TikTok cannot set a variation to zero from here — remove the variation instead. |
+| `TS-STK-15` | Product.gs:3680 | Could not check stock request for a repeat: |
+| `TS-STK-16` | Product.gs:3689 | Could not remember stock request : |
+| `TS-STK-17` | Product.gs:3606 | : is on TikTok, but our row could not be updated: |
+| `TS-STK-18` | Product.gs:3429 | TikTok accepted the stock change but it could not be read back, so it may already be on TikTok. Nothing further was sent. |
+| `TS-STK-19` | Product.gs:3401 | TikTok gave no clear answer to the stock change ( ), so it may already be on TikTok. Nothing further was sent. |
+| `TS-TRP-01` | FactoryTrips.gs:769 | The Factories tab could not be read for hand edits ( |
+| `TS-TRP-02` | FactoryTrips.gs:789 | The Factories tab has letter but no trip is Active; not imported. |
+| `TS-TRP-03` | FactoryTrips.gs:852 | Factories sheet says for listing , locked to ; kept — use Change factory in the app. |
+| `TS-TRP-04` | FactoryTrips.gs:907 | The Factories view changed again while it was being rewritten (another tool saving at the same moment). The truth is unaffected; it is checked again on the next read. |
+| `TS-TRP-05` | FactoryTrips.gs:999 | Could not check the Factories view for hand edits: |
+| `TS-TRP-06` | FactoryTrips.gs:1008 | Factory locks unavailable ( |
+| `TS-TRP-07` | FactoryTrips.gs:1011 |  |
+| `TS-TRP-08` | FactoryTrips.gs:1060 | No trip is Active: listing(s) met by stay Unassigned. |
+| `TS-TRP-09` | FactoryTrips.gs:1085 | Could not lock listing(s) ( ): . They lock on the next write path that meets them. |
+| `TS-TRP-10` | FactoryTrips.gs:1199 | Listing is locked to ( ) but sheet_edit the Factories sheet says its title now says ( ) = ; kept . |
+| `TS-TRP-11` | FactoryTrips.gs:1304 | At most listings at a time ( asked). |
+| `TS-TRP-12` | FactoryTrips.gs:1369 | The factory trip tabs cannot be read ( ). Run "Migrate " under More → Factories & trips first. |
+| `TS-TRP-13` | FactoryTrips.gs:1379 | A factory needs a name. |
+| `TS-TRP-14` | FactoryTrips.gs:1380 | A factory name is at most 80 characters. |
+| `TS-TRP-15` | FactoryTrips.gs:1385 | There is already a factory called . |
+| `TS-TRP-16` | FactoryTrips.gs:1390 | Unknown factory . |
+| `TS-TRP-17` | FactoryTrips.gs:1423 | Row : " " is not 1 to 4 letters A-Z. |
+| `TS-TRP-18` | FactoryTrips.gs:1424 | Letter is there twice. |
+| `TS-TRP-19` | FactoryTrips.gs:1428 | Letter needs a factory ( is unknown) . |
+| `TS-TRP-20` | FactoryTrips.gs:1430 | Letter : is inactive. |
+| `TS-TRP-21` | FactoryTrips.gs:1440 | A trip needs a name, such as "China Dec 2026". |
+| `TS-TRP-22` | FactoryTrips.gs:1445 | There is already a trip called . |
+| `TS-TRP-23` | FactoryTrips.gs:1449 | Unknown trip . |
+| `TS-TRP-24` | FactoryTrips.gs:1452 | Someone changed \'s letters meanwhile. Your edit was not saved; it shows their version now. |
+| `TS-TRP-25` | FactoryTrips.gs:1489 | Unknown trip . |
+| `TS-TRP-26` | FactoryTrips.gs:1493 | The active trip changed meanwhile: it is now none . Nothing was switched. |
+| `TS-TRP-27` | FactoryTrips.gs:1495 | is already the active trip. |
+| `TS-TRP-28` | FactoryTrips.gs:1497 | has no letters yet. Add its letters, then set it active. |
+| `TS-TRP-29` | FactoryTrips.gs:1500 | : letter , points at a factory that is not in the Factory list. |
+| `TS-TRP-30` | FactoryTrips.gs:1557 | Which listing? No listing id was sent. |
+| `TS-TRP-31` | FactoryTrips.gs:1561 | Unknown factory . |
+| `TS-TRP-32` | FactoryTrips.gs:1566 | This listing\'s factory changed meanwhile: it is now . Nothing was changed. |
+| `TS-TRP-33` | FactoryTrips.gs:1568 | is inactive; make it active first. |
+| `TS-TRP-34` | FactoryTrips.gs:1591 | Which listings? No listing id was sent. |
+| `TS-TRP-35` | FactoryTrips.gs:1592 | At most listings at a time ( sent). |
+| `TS-TRP-36` | FactoryTrips.gs:1778 | Migration check: the old reader on the new Factories view disagrees with the lock for listing(s): lock / old , |
 | `TS-TT-01` | TikTok.gs:20 | No app credentials for . Add _APP_KEY and _APP_SECRET in Script Properties. |
 | `TS-TT-02` | TikTok.gs:72 | Set _SERVICE_ID in Script Properties first.\n\n It comes from THIS project\'s app in TikTok Partner Center — next to the App Key and App Secret, or as the number after "service_id=" in the authorisation link Partner Cent… |
 | `TS-TT-03` | TikTok.gs:201 | token exchange failed |

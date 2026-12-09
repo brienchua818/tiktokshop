@@ -1,0 +1,5 @@
+{
+  "format": "sister-deploy-v1",
+  "note": "Written by delivery-scheduler/tools/publish_sister.py. Deployed by apps-script/Sister.gs. Each .enc is encrypted; this file holds no code. No project listed: the backend only makes its key.",
+  "projects": []
+}

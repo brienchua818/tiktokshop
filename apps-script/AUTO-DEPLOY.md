@@ -139,3 +139,52 @@ For the developer: a deploy goes out when `apps-script/TikShopBackend.gs` and
 run are both committed to `main`. Commit them together, always in the same
 commit; `node apps-script/test/run.cjs` fails when the two disagree, on disk
 or in HEAD.
+
+## Sister projects: the Scheduler and the AWB Generator
+
+The same trigger also deploys two other Apps Script projects of Brien's, built
+from the private repository `brienchua818/delivery-scheduler`: the Scheduler
+(both web-app deployments, staff and API) and the AWB Generator. Nobody pastes
+those any more either. Code: `Sister.gs`.
+
+Because this repository is public and that one is not, their code is
+committed here only encrypted:
+
+- `apps-script/sister/DEPLOY.json`: per project its name, script id, build,
+  mode (`preview` or `apply`), how many web-app deployments it must have, the
+  blob's name and sha256, and each file's name, type and sha256. No code.
+- `apps-script/sister/<name>.enc`: the files, encrypted and authenticated
+  (HMAC-SHA256 in counter mode, then HMAC-SHA256 over the whole blob; Apps
+  Script has no AES). Written by `tools/publish_sister.py` in
+  delivery-scheduler.
+
+**The key.** The first current tick after this code is live makes a random
+key, keeps it in Script Property `SISTER_DEPLOY_KEY`, and saves one copy in
+Brien's Drive as **TikShop sister-deploy key (do not share)** (private, not
+shared). The Log tab gets one row, `sister-deploy` / `key`, with that file's
+id, never the key. The key is never made again; if the property is ever
+damaged, the backend refuses (`TS-SIS-01`) until someone deletes it by hand,
+after which every blob must be published again with the new key.
+
+**What a run does.** After a current tick, only for the two script ids fixed
+in `SISTER_ALLOWED`, one project per tick:
+
+- `preview`: checks the blob (sha256, MAC, every file's hash), reads the
+  project's files and deployments, and logs what an apply would change.
+  Changes nothing.
+- `apply`: the same checks, then saves only the named files (every other file
+  and `appsscript.json` sent back as they are), makes a version, moves every
+  versioned web-app deployment to it (same `/exec` URLs), and reads files and
+  deployments back. If anything fails before every deployment moved, the
+  moved ones and the old files are put back, and the `undo` row says which
+  moved.
+
+Every step is a Log tab row with actor `sister-deploy` (`key`, `preview`,
+`content`, `version`, `deploy`, `readback`, `undo`, `refused`, `error`). A
+failed build is tried again at most once an hour. State is one Script
+Property, `SISTER_DEPLOY`. A project whose script properties need changing
+still needs Brien: the API cannot set another project's properties, so such
+values ship as defaults in code.
+
+With `"projects": []` in the manifest (as committed now) the run only makes
+the key.

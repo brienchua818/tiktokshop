@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Sister.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -58,7 +58,10 @@ const stubs = `
       var buf = Buffer.from(Array.isArray(bytes) ? bytes.map(function (b) { return b & 0xff }) : String(bytes))
       return { getBytes: function () { return Array.from(buf) }, getDataAsString: function () { return buf.toString('utf8') } }
     },
-    base64Decode: function () { return [] },
+    // Signed bytes, as Apps Script returns them.
+    base64Decode: function (text) {
+      return Array.from(Buffer.from(String(text || ''), 'base64')).map(function (b) { return b > 127 ? b - 256 : b })
+    },
     // Web-safe base64 as Apps Script does it: the string overload encodes UTF-8,
     // decode returns signed bytes.
     base64EncodeWebSafe: function (text) { return Buffer.from(String(text), 'utf8').toString('base64url') },
@@ -106,8 +109,15 @@ const stubs = `
       return Array.prototype.slice.call(NODE_CRYPTO.createHash('sha256').update(buf).digest())
         .map(function (b) { return b > 127 ? b - 256 : b })
     },
+    // Strings (UTF-8) or Byte[]. A Byte[] must be SIGNED, as Java's byte is:
+    // a 200 passed where -56 belongs is refused here, not silently masked.
     computeHmacSha256Signature: function (value, key) {
-      var mac = NODE_CRYPTO.createHmac('sha256', key).update(value, 'utf8').digest()
+      var bytesOf = function (x) {
+        if (typeof x === 'string') return Buffer.from(x, 'utf8')
+        for (var i = 0; i < x.length; i++) if (!(x[i] >= -128 && x[i] <= 127) || x[i] !== Math.floor(x[i])) throw new Error('not a signed byte at ' + i + ': ' + x[i])
+        return Buffer.from(x.map(function (b) { return b & 0xff }))
+      }
+      var mac = NODE_CRYPTO.createHmac('sha256', bytesOf(key)).update(bytesOf(value)).digest()
       return Array.prototype.slice.call(mac).map(function (b) {
         return b > 127 ? b - 256 : b
       })
@@ -296,7 +306,11 @@ const sandbox = stubs + src + `
     wordPadModelFrom_, wordPadModel_, wordPadTokenize_, wordPadClass_, wordPadNames_,
     wordPadUsage_, wordPadRecent_, WORDPAD_RECENT_MAX,
     WORDPAD_PROP, WORDPAD_MAX_BYTES, wordPadBytes_, WORDPAD_SEEN_PREFIX, WORDPAD_MODEL_KEY, WORDPAD_MODEL_TTL_S, WORDPAD_LIMITS,
-    handle_
+    handle_,
+    // Sister deploy (Sister.gs).
+    runSisterDeploy_, sisterOpen_, bytesOfHex_, ensureSisterKey_, readSisterState_,
+    SISTER_MANIFEST_URL, SISTER_BLOB_BASE, SISTER_KEY_PROP, SISTER_STATE_KEY, SISTER_KEY_FILE_NAME, SISTER_ALLOWED,
+    SISTER_RETRY_MS
   };
 `
 
@@ -10071,6 +10085,8 @@ console.log('\nself-deploy')
       if (thrower === 'before') throw new Error('Exception: Service invoked too many times for one day: urlfetch.')
       if (o.fail && o.fail[key]) return reply(o.fail[key].status, o.fail[key].body || { error: { message: 'stub ' + key } })
       if (url === gs.DEPLOY_MANIFEST_URL) return reply(200, manifest)
+      // Sister deploy (Sister.gs) runs after a current tick: nothing listed.
+      if (url === gs.SISTER_MANIFEST_URL) return reply(404, '404: Not Found')
       if (url === gs.BUNDLE_URL) return reply(200, null, bytes)
       if (url === gs.DEPLOY_REPO_API_URL) return reply(200, o.repo || { id: gs.DEPLOY_REPO_ID, full_name: 'brienchua818/tiktokshop' })
       if (key === 'get /content') return reply(200, { scriptId: 'SCRIPT1', files: w.files })
@@ -10129,6 +10145,10 @@ console.log('\nself-deploy')
     gs.__setSheetImpl(() => ({ appendRow: (r) => w.logRows.push(r) }))
     lockState.refused = false
     delete authState.props[gs.DEPLOY_STATE_KEY]
+    // A sister-deploy key and its Drive file already made, so a current tick's
+    // runSisterDeploy_ only reads its (absent) manifest.
+    authState.props[gs.SISTER_KEY_PROP] = 'f'.repeat(64)
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE' })
     Object.keys(CACHE.store).forEach((k) => { if (k.indexOf('warn:') === 0) delete CACHE.store[k] })
     w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
     w.writes = () => w.api().filter((c) => c.method !== 'get')
@@ -10560,7 +10580,8 @@ console.log('\nself-deploy')
     eq(w.versions, 1)
     eq(w.live.DEP1, 7, 'the live deployment moved by the tick, not by hand')
     eq([w.state().version, w.state().build, w.state().sha256], [7, BUILD, w.manifest.sha256])
-    eq(gs.autoDeployTick(TRIGGER).status, 'current')
+    const cur = gs.autoDeployTick(TRIGGER)
+    eq([cur.status, cur.sister && cur.sister.status], ['current', 'none'], 'a current tick also asks for sister work (none listed)')
     at(Date.now() + 2 * HOUR, () => eq(gs.autoDeployTick(TRIGGER).status, 'current', 'and the hourly live check agrees'))
     eq(w.versions, 1, 'no second version, ever')
   })
@@ -11452,6 +11473,379 @@ console.log('\nword pad')
 
   gs.__setSheetImpl(savedSheet)
   reset()
+}
+
+// --- Sister deploy: the Scheduler and the AWB Generator (Sister.gs) ----------------
+//
+// The code of a PRIVATE repository reaches this PUBLIC one only encrypted,
+// by delivery-scheduler/tools/publish_sister.py. sister-vector.json is that
+// tool's output with a public TEST key: decrypting it here is the proof the
+// two languages agree byte for byte.
+{
+  const crypto = require('crypto')
+  const VEC = JSON.parse(fs.readFileSync(path.join(__dirname, 'sister-vector.json'), 'utf8'))
+  const SCHED = '1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM'
+  const AWB = '1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER'
+  const KEY_HEX = 'a'.repeat(8) + '0123456789abcdef'.repeat(3) + 'f'.repeat(8)
+  const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest()
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
+  // The cipher again, written from the spec in plain node, to make blobs for
+  // the scenarios. The vector above is what ties it to the Python.
+  function seal(keyHex, plaintext, nonce) {
+    const key = Buffer.from(keyHex, 'hex')
+    const kenc = hmac(key, 'enc'), kmac = hmac(key, 'mac')
+    nonce = nonce || crypto.randomBytes(16)
+    const pt = Buffer.from(plaintext, 'utf8')
+    const ct = Buffer.alloc(pt.length)
+    for (let i = 0, n = 0; i < pt.length; i += 32, n++) {
+      const c = Buffer.alloc(4); c.writeUInt32BE(n)
+      const ks = hmac(kenc, Buffer.concat([nonce, c]))
+      for (let j = 0; j < 32 && i + j < pt.length; j++) ct[i + j] = pt[i + j] ^ ks[j]
+    }
+    const blob = Buffer.concat([Buffer.from('SDv1'), nonce, ct, hmac(kmac, Buffer.concat([nonce, ct]))])
+    return blob.toString('base64').replace(/(.{76})/g, '$1\n') + '\n'
+  }
+  const key = () => gs.bytesOfHex_(KEY_HEX)
+  const savedSheetSister = gs.__getSheetImpl()
+  const savedFetchSister = gs.__getUrlFetch()
+  const savedScriptAppSister = gs.__getScriptApp()
+
+  check('sister: the Python vector decrypts here to the very same plaintext (CRLF, non-ASCII kept)', () => {
+    const out = gs.sisterOpen_(gs.bytesOfHex_(VEC.keyHex), VEC.enc)
+    eq(out, VEC.plaintext)
+    eq(JSON.parse(out).files[0].source, 'function doGet() {\r\n  return "café ✓ 送货";\r\n}\r\n')
+    eq(sha(Buffer.from(VEC.enc, 'ascii')), VEC.manifest.blobSha256)
+    eq(VEC.manifest.blobSha256, '4334986b4ae8463deea026cd30fa51a0435745439f37e008c0d2e821a6f42e27', 'pinned in test_publish_sister.py too')
+  })
+
+  check('sister: node\'s seal from the spec gives the Python vector\'s exact bytes', () => {
+    const raw = Buffer.from(VEC.enc.replace(/\s+/g, ''), 'base64')
+    eq(seal(VEC.keyHex, VEC.plaintext, raw.slice(4, 20)), VEC.enc)
+  })
+
+  check('sister: a changed bit anywhere, another key, or no blob at all is refused before decrypting', () => {
+    const raw = Buffer.from(VEC.enc.replace(/\s+/g, ''), 'base64')
+    for (const at of [4, 19, 20, 100, raw.length - 1]) {
+      const bad = Buffer.from(raw); bad[at] ^= 1
+      let err = null
+      try { gs.sisterOpen_(gs.bytesOfHex_(VEC.keyHex), bad.toString('base64')) } catch (e) { err = e }
+      eq(err && err.code, 'TS-SIS-04', 'bit at ' + at)
+    }
+    let err = null
+    try { gs.sisterOpen_(key(), VEC.enc) } catch (e) { err = e }
+    eq(err && err.code, 'TS-SIS-04', 'another key')
+    err = null
+    try { gs.sisterOpen_(key(), Buffer.from('XXv1' + 'x'.repeat(60)).toString('base64')) } catch (e) { err = e }
+    eq(err && err.code, 'TS-SIS-25', 'not a blob')
+  })
+
+  check('sister: 800 KB (the Scheduler\'s size) decrypts; time printed', () => {
+    const big = JSON.stringify({ s: 'function f() {}\r\n'.repeat(42200) }).slice(0, 800000)
+    const enc = seal(KEY_HEX, big)
+    let calls = 0
+    const t = process.hrtime.bigint()
+    eq(gs.sisterOpen_(key(), enc), big)
+    const ms = Number(process.hrtime.bigint() - t) / 1e6
+    calls = Math.ceil(big.length / 32) + 3
+    console.log('         ' + Buffer.byteLength(big) + ' bytes, ' + calls + ' HMAC calls, ' + ms.toFixed(0) + ' ms in node')
+  })
+
+  // ── a world: GitHub raw, the two projects through the API, Drive, the Log ──
+  const OUR_SCRIPT = 'TIKSHOP'
+  const projectFiles = () => [
+    { name: 'appsscript', type: 'JSON', source: '{"timeZone":"Asia/Singapore","webapp":{"access":"DOMAIN"}}' },
+    { name: 'Code', type: 'SERVER_JS', source: 'function old() {}\r\n' },
+    { name: 'TikTokSync', type: 'SERVER_JS', source: 'function sync() {}' },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>old create</p>' },
+    { name: 'PageApp', type: 'HTML', source: '<p>untouched</p>' },
+  ]
+  const newFiles = [
+    { name: 'Code', type: 'SERVER_JS', source: 'function doGet() {}\r\n// café\r\n' },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>new create</p>' },
+    { name: 'PageJtWatch', type: 'HTML', source: '<p>watch</p>' },
+  ]
+  const dep = (id, v, extra) => Object.assign({ deploymentId: id, deploymentConfig: Object.assign({ scriptId: SCHED, versionNumber: v, manifestFileName: 'appsscript', description: 'desc ' + id }, extra || {}),
+    entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/' + id + '/exec' } }] })
+  function blobFor(o) {
+    const doc = { format: 'sister-deploy-v1', project: 'scheduler', scriptId: o.sealScript || SCHED, build: o.sealBuild || 'abc1234 2026-12-09',
+      mode: o.sealMode || o.mode || 'apply', createdAt: o.createdAt || '2026-12-09T08:00:00Z', files: o.files || newFiles }
+    return seal(o.sealKey || KEY_HEX, JSON.stringify(doc))
+  }
+  function sisterWorld(o = {}) {
+    const files = o.files || newFiles
+    const enc = o.enc !== undefined ? o.enc : blobFor(o)
+    const entry = Object.assign({ name: 'scheduler', title: 'Scheduler', scriptId: SCHED, build: 'abc1234 2026-12-09', mode: o.mode || 'apply',
+      deployments: 2, blob: 'scheduler.enc', blobSha256: sha(Buffer.from(enc, 'ascii')),
+      files: files.map((f) => ({ name: f.name, type: f.type, sha256: sha(Buffer.from(f.source, 'utf8')) })) }, o.entry || {})
+    const manifest = o.manifest !== undefined ? o.manifest : { format: 'sister-deploy-v1', projects: [entry] }
+    const w = { calls: [], files: projectFiles(), deps: o.deps || [
+      { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
+      dep('STAFF', 40), dep('API', 40), { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 3 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }],
+      versions: 50, logRows: [], driveFiles: [], puts: [] }
+    const reply = (status, body, raw) => ({
+      getResponseCode: () => status,
+      getContentText: () => (raw !== undefined ? raw : typeof body === 'string' ? body : JSON.stringify(body)),
+      getContent: () => Array.from(Buffer.from(raw !== undefined ? raw : JSON.stringify(body), 'utf8')).map((b) => (b > 127 ? b - 256 : b)),
+    })
+    gs.__setUrlFetch({ fetch: (url, opt = {}) => {
+      const method = String(opt.method || 'get').toLowerCase()
+      const payload = opt.payload ? JSON.parse(opt.payload) : undefined
+      w.calls.push({ url, method, payload, raw: opt.payload })
+      if (url === gs.SISTER_MANIFEST_URL) return manifest === null ? reply(404, '404: Not Found') : reply(200, null, JSON.stringify(manifest))
+      if (url === gs.SISTER_BLOB_BASE + 'scheduler.enc') return reply(200, null, enc)
+      if (url === gs.DEPLOY_REPO_API_URL) return reply(200, { id: gs.DEPLOY_REPO_ID })
+      const base = 'https://script.googleapis.com/v1/projects/' + SCHED
+      if (url.indexOf(base) !== 0) throw new Error('unexpected fetch ' + method + ' ' + url)
+      const key = method + ' ' + url.slice(base.length)
+      if (o.fail && o.fail(key, w)) return reply(500, { error: { message: 'stub ' + key } })
+      if (key === 'get /content') return reply(200, { scriptId: SCHED, files: w.files })
+      if (key === 'put /content') { w.puts.push(payload.files); w.files = payload.files; return reply(200, payload) }
+      if (key === 'post /versions') { w.versions++; return reply(200, { versionNumber: w.versions, description: payload.description }) }
+      if (key.indexOf('get /deployments?') === 0) return reply(200, { deployments: w.deps })
+      if (key.indexOf('get /deployments/') === 0) {
+        const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
+        return d ? reply(200, d) : reply(404, { error: { message: 'no such deployment' } })
+      }
+      if (key.indexOf('put /deployments/') === 0) {
+        const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
+        d.deploymentConfig = Object.assign({}, payload.deploymentConfig)
+        return reply(200, d)
+      }
+      throw new Error('unexpected ' + key)
+    } })
+    gs.__setScriptApp({ getOAuthToken: () => 'oauth-token', getScriptId: () => OUR_SCRIPT })
+    gs.__setDriveApp({ createFile: (name, content) => {
+      if (o.driveThrows) throw new Error('Drive is down')
+      w.driveFiles.push({ name, content }); return { getId: () => 'DRIVEFILE' + w.driveFiles.length } } })
+    gs.__setSheetImpl(() => ({ appendRow: (r) => w.logRows.push(r) }))
+    lockState.refused = false
+    delete authState.props[gs.SISTER_STATE_KEY]
+    if (o.noKey) delete authState.props[gs.SISTER_KEY_PROP]
+    else authState.props[gs.SISTER_KEY_PROP] = KEY_HEX
+    if (!o.noKey && !o.noKeyFile) authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE' })
+    authState.props.AUTO_DEPLOY = JSON.stringify({ repoCheckedAt: Date.now() })
+    w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
+    w.writes = () => w.api().filter((c) => c.method !== 'get')
+    w.rows = () => w.logRows.filter((r) => r[1] === 'sister-deploy')
+    w.state = () => JSON.parse(authState.props[gs.SISTER_STATE_KEY] || '{}')
+    return w
+  }
+  const noKeyAnywhere = (w, keyHex) => {
+    const everywhere = JSON.stringify(w.logRows) + JSON.stringify(w.calls.map((c) => [c.url, c.raw])) + JSON.stringify(w.state())
+    eq(everywhere.indexOf(keyHex), -1, 'the key is in no log row, request or state')
+  }
+
+  check('sister: the first run makes the key, saves it to ONE private Drive file, logs only the file id', () => {
+    const w = sisterWorld({ noKey: true, manifest: null })
+    const r = gs.runSisterDeploy_()
+    const hex = authState.props[gs.SISTER_KEY_PROP]
+    eq(/^[0-9a-f]{64}$/.test(hex), true)
+    eq(r.status, 'none')
+    eq(JSON.stringify(r).indexOf(hex), -1, 'not in the result')
+    eq(w.driveFiles.length, 1)
+    eq(w.driveFiles[0].name, 'TikShop sister-deploy key (do not share)')
+    eq(w.driveFiles[0].content.indexOf('\n' + hex + '\n') >= 0, true, 'the Drive file holds the key on its own line')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+    eq(/file id DRIVEFILE1 /.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(w.state().keyFileId, 'DRIVEFILE1')
+    noKeyAnywhere(w, hex)
+    eq(w.api().length, 0, 'nothing else done without a manifest')
+    // and never again: same key, no second file, no second row
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(authState.props[gs.SISTER_KEY_PROP], hex)
+    eq(w.driveFiles.length, 1)
+    eq(w.rows().length, 1)
+  })
+
+  check('sister: an empty manifest is a no-op that still bootstraps the key', () => {
+    const w = sisterWorld({ noKey: true, manifest: { format: 'sister-deploy-v1', projects: [] } })
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(w.driveFiles.length, 1)
+    eq(w.api().length, 0)
+  })
+
+  check('sister: the committed manifest lists no project, so the live backend only makes the key', () => {
+    const m = JSON.parse(fs.readFileSync(path.join(DIR, 'sister', 'DEPLOY.json'), 'utf8'))
+    eq([m.format, m.projects], ['sister-deploy-v1', []])
+  })
+
+  check('sister: a Drive failure is logged without the key and tried again an hour later, never with a new key', () => {
+    const w = sisterWorld({ noKey: true, manifest: null, driveThrows: true })
+    gs.runSisterDeploy_()
+    const hex = authState.props[gs.SISTER_KEY_PROP]
+    eq(w.rows().map((x) => x[5]), ['error'])
+    eq(/TS-SIS-02/.test(w.rows()[0][4]), true)
+    gs.runSisterDeploy_()
+    eq(w.rows().length, 1, 'not every tick')
+    noKeyAnywhere(w, hex)
+    const s = w.state(); s.keyFileFailAt = Date.now() - gs.SISTER_RETRY_MS - 1
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s)
+    gs.__setDriveApp({ createFile: (name, content) => { w.driveFiles.push({ name, content }); return { getId: () => 'LATER' } } })
+    gs.runSisterDeploy_()
+    eq(authState.props[gs.SISTER_KEY_PROP], hex)
+    eq(w.driveFiles.length, 1)
+    eq(w.driveFiles[0].content.indexOf(hex) >= 0, true)
+  })
+
+  check('sister: a damaged key property is refused, never replaced', () => {
+    const w = sisterWorld({ manifest: null })
+    authState.props[gs.SISTER_KEY_PROP] = 'not a key'
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-01')
+    eq(authState.props[gs.SISTER_KEY_PROP], 'not a key')
+    eq(w.driveFiles.length, 0)
+  })
+
+  check('sister: preview verifies the blob, reads content and deployments, logs them, writes NOTHING', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    const r = gs.runSisterDeploy_()
+    eq(r.status, 'previewed')
+    eq(w.writes().length, 0)
+    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50'])
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['preview', 'ok'])
+    for (const want of ['MAC ok', 'Code (SERVER_JS', 'PageApp (HTML', 'PageJtWatch (new)', 'STAFF v40', 'API v40', 'Nothing changed']) {
+      if (row[4].indexOf(want) < 0) throw new Error('missing ' + want + ' in ' + row[4])
+    }
+    eq(row[4].indexOf('HEADDEP'), -1, 'HEAD is not a deployment to move')
+    eq(gs.runSisterDeploy_().status, 'current', 'done once per build and mode')
+  })
+
+  check('sister: apply replaces only the named files, keeps appsscript.json and the rest, moves BOTH web apps, reads back', () => {
+    const w = sisterWorld()
+    const before = projectFiles()
+    const r = gs.runSisterDeploy_()
+    eq(r.status, 'applied')
+    eq(r.version, 51)
+    eq(w.puts.length, 1)
+    const put = w.puts[0]
+    eq(put.map((f) => f.name), ['appsscript', 'Code', 'TikTokSync', 'PageJtCreate', 'PageApp', 'PageJtWatch'])
+    eq(put[0], before[0], 'appsscript.json sent back as it was')
+    eq(put[2], before[2]); eq(put[4], before[4])
+    eq(put[1].source, 'function doGet() {}\r\n// café\r\n', 'CRLF kept')
+    eq(put[3].source, '<p>new create</p>')
+    const moves = w.writes().filter((c) => c.method === 'put' && c.url.indexOf('/deployments/') >= 0)
+    eq(moves.map((c) => [c.url.replace(/^.*\/deployments\//, ''), c.payload.deploymentConfig]), [
+      ['STAFF', { scriptId: SCHED, versionNumber: 51, manifestFileName: 'appsscript', description: 'desc STAFF' }],
+      ['API', { scriptId: SCHED, versionNumber: 51, manifestFileName: 'appsscript', description: 'desc API' }]])
+    eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 3, 'not a web app: untouched')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['content', 'ok'], ['version', 'ok'], ['deploy', 'ok'], ['readback', 'ok']])
+    eq(/STAFF v40->v51, API v40->v51/.test(w.rows()[2][4]), true, w.rows()[2][4])
+    eq(/confirmed: 3 files hash as published, 2 deployments on v51/.test(w.rows()[3][4]), true, w.rows()[3][4])
+    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(w.state().busyUntil, 0)
+    noKeyAnywhere(w, KEY_HEX)
+    const n = w.calls.length
+    eq(gs.runSisterDeploy_().status, 'current')
+    eq(w.calls.length, n + 1, 'the next tick reads the manifest only')
+  })
+
+  check('sister: a script id not on the allow-list is refused before any blob or API call', () => {
+    const w = sisterWorld({ entry: { scriptId: '1someOtherProjectId' } })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-07')
+    eq(w.api().length, 0)
+    eq(w.calls.some((c) => c.url.indexOf('.enc') >= 0), false)
+  })
+
+  check('sister: a tampered blob whose hash the manifest was edited to match is refused by the MAC; no API call; retried hourly', () => {
+    const good = blobFor({})
+    const raw = Buffer.from(good.replace(/\s+/g, ''), 'base64'); raw[60] ^= 4
+    const w = sisterWorld({ enc: raw.toString('base64') })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04')
+    eq(w.api().length, 0)
+    eq(/TS-SIS-04/.test(w.rows()[0][4]), true)
+    eq(gs.runSisterDeploy_().status, 'current', 'not again within the hour')
+    eq(w.rows().length, 1)
+    const s = w.state(); s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s)
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04', 'tried again after an hour')
+  })
+
+  check('sister: a blob sealed for the other project, another build or mode, or with another key is refused', () => {
+    for (const [o, code] of [[{ sealScript: AWB }, 'TS-SIS-12'], [{ sealBuild: 'old 2026-11-01' }, 'TS-SIS-12'],
+      [{ sealMode: 'preview' }, 'TS-SIS-12'], [{ sealKey: 'b'.repeat(64) }, 'TS-SIS-04']]) {
+      const w = sisterWorld(o)
+      eq(gs.runSisterDeploy_().code, code, JSON.stringify(o))
+      eq(w.api().length, 0)
+    }
+  })
+
+  check('sister: a file that does not hash to the manifest is refused', () => {
+    const w = sisterWorld({ entry: { files: newFiles.map((f) => ({ name: f.name, type: f.type, sha256: 'e'.repeat(64) })) } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-13')
+    eq(w.api().length, 0)
+  })
+
+  check('sister: an old blob replayed after a newer one is refused', () => {
+    const w = sisterWorld({ createdAt: '2026-12-01T00:00:00Z' })
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'K', projects: { [SCHED]: { createdAt: '2026-12-05T00:00:00Z', done: 'x|apply' } } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-18')
+    eq(w.writes().length, 0)
+  })
+
+  check('sister: a deployment count other than the manifest\'s is refused before any change', () => {
+    const w = sisterWorld({ deps: [dep('STAFF', 40)] })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-20')
+    eq(w.writes().length, 0)
+  })
+
+  check('sister: the second deployment refusing puts the first back and the old files back, and logs which moved', () => {
+    const w = sisterWorld({ fail: (key) => key === 'put /deployments/API' })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24')
+    eq(w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber, 40, 'STAFF back on v40')
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'old files back')
+    const undo = w.rows().filter((x) => x[2] === 'undo')[0]
+    eq(/moved before the failure: STAFF v40->v51 \| STAFF back on v40; the old files put back/.test(undo[4]), true, undo[4])
+    eq(w.state().projects[SCHED].failed, 'abc1234 2026-12-09|apply')
+  })
+
+  check('sister: a version that cannot be made puts the old files back; nothing moved', () => {
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq(w.writes().filter((c) => c.url.indexOf('/deployments/') >= 0).length, 0)
+  })
+
+  check('sister: appsscript.json in the blob is refused by the manifest check', () => {
+    const files = newFiles.concat([{ name: 'appsscript', type: 'HTML', source: '{}' }])
+    const w = sisterWorld({ files })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-08')
+    eq(w.api().length, 0)
+  })
+
+  check('sister: a broken manifest is logged once an hour, not every tick', () => {
+    const w = sisterWorld({ manifest: { format: 'nope' } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-06')
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().length, 1)
+  })
+
+  check('sister: never throws, even when the Log tab and the network both fail', () => {
+    sisterWorld()
+    gs.__setUrlFetch({ fetch: () => { throw new Error('network') } })
+    gs.__setSheetImpl(() => { throw new Error('Sheets down') })
+    eq(gs.runSisterDeploy_().status, 'none', 'no answer from GitHub reads as nothing to do')
+  })
+
+  check('sister: autoDeployTick runs it only on a current tick, beside the one-off job, guarded', () => {
+    const src = fs.readFileSync(path.join(DIR, 'AutoDeploy.gs'), 'utf8')
+    const body = src.slice(src.indexOf('function autoDeployTick'), src.indexOf('function runningBuild_'))
+    if (!/result\.status === 'current' && typeof runSisterDeploy_ === 'function'\) \{\s*try \{\s*result\.sister = runSisterDeploy_\(startedAt\);/.test(body)) throw new Error(body)
+    if (body.indexOf('runSisterDeploy_') < body.indexOf('runOneOffJob_()')) throw new Error('after the one-off job')
+  })
+
+  check('sister: the allow-list is exactly the Scheduler and the AWB Generator', () => {
+    eq(Object.keys(gs.SISTER_ALLOWED).sort(), [SCHED, AWB].sort())
+  })
+
+  gs.__setSheetImpl(savedSheetSister)
+  gs.__setUrlFetch(savedFetchSister)
+  gs.__setScriptApp(savedScriptAppSister)
+  delete authState.props[gs.SISTER_KEY_PROP]
+  delete authState.props[gs.SISTER_STATE_KEY]
+  delete authState.props.AUTO_DEPLOY
+  gs.__setDriveApp({})
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')

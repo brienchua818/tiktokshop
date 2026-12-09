@@ -1,0 +1,47 @@
+{
+  "note": "Cross-language test vector made by delivery-scheduler/tools/test_publish_sister.py with a PUBLIC test key. Not a real key, not real code.",
+  "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "enc": "U0R2MWRlZmdoaWprbG1ub3BxcnPI+0YHwutA3J7dOH8YjmxihFTOcjpOEZugkyI54QfV4ZK4ZJyv\nt+kjh+VDhTLqawIoZhbZdXtHEDluqMzpvJcsd17HLsyWrzXqmAJBFxbHlewr6PURaEWCSiFfyKxz\n9YLYjPAPYraEPDwI3FgwpA0U0tUSZxMMm25YJPxnxHjs/28HapnXb2q6D90DIYIRgyd2ri9SnFQs\n29NhXromCvuovAIhfLrdGLU4eWBdeBCW8ywOydpUbE4mdvZHpvjCbd7UNquzF/Bs4EEkCL4rcYff\nOHkCuaSdIen6UHBLHBhJdmhL7UVwCi7XWMEdwuDlzGpdJAWjSBpO47V7CRO9tgAQs04Hw09hTZI5\ndJJnxjhmfM50LY+2oQH6Gu6MtTpj1DgridJaHO039OHxWRu8ku//atDxhhYVmc2Hy+xeOcsHd+WR\nZMadLfxsnAgfShiZ1oM+wd60K20JiZYZTwh7AiMIwDDtmz7iI4omQXDwaBJbC24HGteW/6HtFQe3\nCaEYM4iz6nW/ISFhqsw7JClqanPBW8mGHnDPHOijgrJgrgV2HayDIg6GdrzRVU/7v9qHKcHghsYN\n7JThDZjAnmzvZjoBVHcTMXAjEHb6goJQqTnVHV3P3GoRvl/BZbAqtXuXk7zp1kgbq+IXdJC0Be/R\n6qi2uQFEx6tJMXTTqNFCYK8mGM2RHvjz4AidEFA28YZyAnHcvN1rGvJ0ujjLYqfSgr9IA1bre4l2\nQqT3oqhES8HwObmEYTENGmyKIZlIG+jxSMvc7vxPRI3a6ERYWNhwkIkDgobd0r2YSE3ZREywb8ep\ngpqj+xc=\n",
+  "plaintext": "{\"format\":\"sister-deploy-v1\",\"project\":\"scheduler\",\"scriptId\":\"1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM\",\"build\":\"test 2026-12-09\",\"mode\":\"preview\",\"createdAt\":\"2026-12-09T08:00:00Z\",\"files\":[{\"name\":\"Code\",\"type\":\"SERVER_JS\",\"source\":\"function doGet() {\\r\\n  return \\\"café ✓ 送货\\\";\\r\\n}\\r\\n\"},{\"name\":\"PageJtCreate\",\"type\":\"HTML\",\"source\":\"<p>Create</p>\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n\"},{\"name\":\"PageJtWatch\",\"type\":\"HTML\",\"source\":\"<p>Watch — 观察</p>\\n\"},{\"name\":\"PageJtReprint\",\"type\":\"HTML\",\"source\":\"\"}]}",
+  "manifest": {
+    "name": "scheduler",
+    "title": "Scheduler",
+    "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
+    "build": "test 2026-12-09",
+    "mode": "preview",
+    "createdAt": "2026-12-09T08:00:00Z",
+    "deployments": 2,
+    "blob": "scheduler.enc",
+    "blobSha256": "4334986b4ae8463deea026cd30fa51a0435745439f37e008c0d2e821a6f42e27",
+    "files": [
+      {
+        "name": "Code",
+        "type": "SERVER_JS",
+        "sha256": "9df00a15cea6df7060e29e556f1978629aeec0d534c54469e0007a3c0982a387",
+        "bytes": 53,
+        "path": "scheduler-gas/Code.gs"
+      },
+      {
+        "name": "PageJtCreate",
+        "type": "HTML",
+        "sha256": "2c587b91ed240389e7c2bdd733ad1b3b18b5232d023fd5a478413111998f4b8e",
+        "bytes": 85,
+        "path": "scheduler-gas/PageJtCreate.html"
+      },
+      {
+        "name": "PageJtWatch",
+        "type": "HTML",
+        "sha256": "9945034c574d4155f91d07e57dee92fedff3fe447fc4edefc4a3d9a679fb9bb9",
+        "bytes": 24,
+        "path": "scheduler-gas/PageJtWatch.html"
+      },
+      {
+        "name": "PageJtReprint",
+        "type": "HTML",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0,
+        "path": "scheduler-gas/PageJtReprint.html"
+      }
+    ]
+  }
+}

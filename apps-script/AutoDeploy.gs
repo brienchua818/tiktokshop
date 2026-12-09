@@ -158,6 +158,7 @@ var BUILD_STAMP_RE = /^var BACKEND_BUILD = '([^'\n]*)';$/m;
  */
 function autoDeployTick(e) {
   if (!isTriggerRun_(e, DEPLOY_TRIGGER_FN)) return { status: 'refused' };
+  var startedAt = Date.now();
   var result;
   try {
     result = checkForDeploy_();
@@ -169,6 +170,17 @@ function autoDeployTick(e) {
   // never half way through a deploy. It never throws.
   if (result && result.status === 'current' && typeof runOneOffJob_ === 'function') {
     result.oneOff = runOneOffJob_();
+  }
+  // The Scheduler and the AWB Generator (Sister.gs), on the same terms: only
+  // on current code, and a failure there never touches this deploy. It never
+  // throws either; the try is for a bundle that predates it.
+  if (result && result.status === 'current' && typeof runSisterDeploy_ === 'function') {
+    try {
+      result.sister = runSisterDeploy_(startedAt);
+    } catch (err) {
+      console.error('sister-deploy: ' + err);
+      result.sister = { status: 'error' };
+    }
   }
   return result;
 }

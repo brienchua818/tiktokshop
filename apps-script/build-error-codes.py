@@ -29,6 +29,7 @@ AREAS = {
     'PRD': 'Products, variations, pushes (Product.gs)',
     'SEQ': 'Identifier reservation, so two phones never share one (Product.gs)',
     'SHT': 'The data spreadsheet (Sheet.gs)',
+    'SIS': 'Sister deploy: the Scheduler and the AWB Generator, encrypted, through the Apps Script API (Sister.gs)',
     'STK': 'Stock changes on a live variation (Product.gs)',
     'TT': 'TikTok API transport, tokens, authorisation (TikTok.gs)',
     'WPD': 'The word pad: shared words and team predictions (WordPad.gs)',

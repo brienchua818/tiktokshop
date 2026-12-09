@@ -84,9 +84,16 @@ export default function Calendar({
     const step: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
     if (!(e.key in step)) return
     e.preventDefault()
-    const next = addDays(value, step[e.key]!)
+    // Move from the day that has focus (after the month arrows it need not be
+    // the chosen one).
+    const from = (e.target as HTMLElement).dataset?.date ?? value
+    const next = addDays(from, step[e.key]!)
     if (!allowed(next)) return
     focusNext.current = next
+    // Show the new day's month in this same render, so the focus effect below
+    // finds its button; otherwise the month changes one render later, the
+    // button that had focus unmounts and focus falls to <body>.
+    setMonth(monthOf(next))
     onChange(next)
   }
 
@@ -96,6 +103,11 @@ export default function Calendar({
   const cells: (string | null)[] = [...Array<null>(lead).fill(null)]
   for (let d = 1; d <= daysIn(month); d++) cells.push(`${month}-${String(d).padStart(2, '0')}`)
   while (cells.length % 7) cells.push(null)
+  // The one day Tab lands on: the chosen day when it is in this month, else
+  // today, else the first day that can be picked, so the grid can always be
+  // reached by keyboard after the month arrows or a swipe.
+  const days = cells.filter((d): d is string => !!d)
+  const tabStop = [value, today].find((d) => days.includes(d) && allowed(d)) ?? days.find(allowed)
 
   return (
     <div className="w-full max-w-[340px] mx-auto select-none" role="group" aria-label={label}>
@@ -131,7 +143,12 @@ export default function Calendar({
       </div>
       <div
         ref={grid}
-        className="grid grid-cols-7 touch-pan-y"
+        className="grid grid-cols-7"
+        // Inline, not the touch-pan-y utility: index.css gives every element
+        // `touch-action: manipulation` unlayered, which beats any utility. With
+        // `manipulation` the browser takes the sideways pan and cancels the
+        // pointer, so a swipe never changed the month on a touch screen.
+        style={{ touchAction: 'pan-y' }}
         onPointerDown={onPointerDown}
         onPointerUp={onPointerUp}
         onPointerCancel={() => (swipe.current = null)}
@@ -157,7 +174,7 @@ export default function Calendar({
                 type="button"
                 data-date={d}
                 disabled={!ok}
-                tabIndex={selected ? 0 : -1}
+                tabIndex={d === tabStop ? 0 : -1}
                 aria-pressed={selected}
                 aria-current={isToday ? 'date' : undefined}
                 aria-label={`${WEEKDAY_NAMES[weekday(d)]} ${day} ${MONTHS[m! - 1]} ${y}${isToday ? ', today' : ''}`}

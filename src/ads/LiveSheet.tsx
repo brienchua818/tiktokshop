@@ -76,14 +76,16 @@ export default function LiveSheet({
     setPart(p)
   }
 
+  // On a phone on its side the line and Apply share one row, to leave the
+  // wheel its height.
   const footer = (
-    <>
+    <div className="space-y-2 landscape-phone:space-y-0 landscape-phone:flex landscape-phone:items-center landscape-phone:gap-3">
       {problem ? (
-        <p className="text-sm text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2" role="alert">
+        <p className="landscape-phone:flex-1 min-w-0 text-sm text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2" role="alert">
           {problem}
         </p>
       ) : (
-        <p className="text-sm text-fg2 px-1" aria-live="polite">
+        <p className="landscape-phone:flex-1 min-w-0 text-sm text-fg2 px-1" aria-live="polite">
           {windowLabel(draft, now)}
         </p>
       )}
@@ -91,15 +93,19 @@ export default function LiveSheet({
         type="button"
         disabled={!!problem}
         onClick={() => onApply(draft.to === 'now' ? draft : { from: draft.from, to: floorMinute(draft.to) })}
-        className="w-full min-h-12 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 text-sm font-bold text-white"
+        className="w-full landscape-phone:w-44 landscape-phone:shrink-0 min-h-12 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-40 text-sm font-bold text-white"
       >
         Apply
       </button>
-    </>
+    </div>
   )
 
   return (
     <Sheet title="Live session" onClose={onClose} footer={footer} wide>
+      {/* A phone on its side: these controls on the left, the picker in use
+          on the right, so the wheel is on screen whole (index.css). */}
+      <div className="space-y-3 landscape-phone:grid landscape-phone:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] landscape-phone:gap-4 landscape-phone:items-start landscape-phone:space-y-0">
+      <div className="space-y-3">
       <p className="text-xs text-muted -mt-1">Figures for just the time you were live. Singapore time.</p>
 
       <div className="flex gap-2" role="group" aria-label="Quick picks">
@@ -141,9 +147,10 @@ export default function LiveSheet({
           }}
         />
       </div>
+      </div>
 
-      <div className="md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] md:gap-6 md:items-center pt-1">
-        <div className={part === 'date' ? '' : 'hidden md:block'}>
+      <div className="tablet:grid tablet:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] tablet:gap-6 tablet:items-center pt-1 landscape-phone:pt-0">
+        <div className={part === 'date' ? '' : 'hidden tablet:block'}>
           <Calendar
             value={at.date}
             today={today}
@@ -152,9 +159,10 @@ export default function LiveSheet({
             label={`${edge === 'from' ? 'From' : 'To'} date`}
           />
         </div>
-        <div className={part === 'time' ? '' : 'hidden md:block'}>
+        <div className={part === 'time' ? '' : 'hidden tablet:block'}>
           <TimeWheel hour={at.hour} minute={at.minute} onChange={(h, m) => set(at.date, h, m)} label={edge === 'from' ? 'From' : 'To'} />
         </div>
+      </div>
       </div>
     </Sheet>
   )

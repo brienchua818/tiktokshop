@@ -93,6 +93,25 @@ describe('the wheel', () => {
     expect(spy).toHaveBeenLastCalledWith(1)
   })
 
+  it('does not snap or take a row while a finger is still on the column', async () => {
+    const spy = vi.fn()
+    await render(<Harness spy={spy} />)
+    const w = spin('From hour')
+    await act(async () => {
+      w.dispatchEvent(new Event('touchstart'))
+      w.scrollTop = 5 * ROW + 15 // a slow drag that rests between rows
+      w.dispatchEvent(new Event('scroll'))
+      w.dispatchEvent(new Event('scrollend'))
+    })
+    await wait(SETTLE_MS * 3)
+    expect(spy).not.toHaveBeenCalled()
+    expect(w.scrollTop).toBe(5 * ROW + 15) // left under the finger
+    await act(async () => { w.dispatchEvent(new Event('touchend')) })
+    await wait(SETTLE_MS + 30)
+    expect(spy).toHaveBeenLastCalledWith(6)
+    expect(w.scrollTop).toBe(5 * ROW)
+  })
+
   it('moves with the arrow keys, Page keys, Home and End', async () => {
     const spy = vi.fn()
     await render(<Harness spy={spy} />)
@@ -189,6 +208,37 @@ describe('the calendar', () => {
     spy.mockClear()
     await key('ArrowDown') // the 15th is in the future
     expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('lets the swipe pan sideways on a touch screen (inline, past the global manipulation rule)', async () => {
+    await render(<Calendar value="2026-12-07" today="2026-12-09" onChange={() => {}} label="From date" />)
+    const grid = day('2026-12-15').closest('.grid') as HTMLElement
+    expect(grid.style.touchAction).toBe('pan-y')
+  })
+
+  it('keeps keyboard focus on the new day when an arrow key crosses into another month', async () => {
+    function Controlled({ start }: { start: string }) {
+      const [v, setV] = useState(start)
+      return <Calendar value={v} today="2026-12-09" onChange={setV} label="From date" />
+    }
+    await render(<Controlled start="2026-11-30" />)
+    day('2026-11-30').focus()
+    await act(async () => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+    expect(el.textContent).toContain('December 2026')
+    expect(document.activeElement).toBe(day('2026-12-01'))
+    await act(async () => { day('2026-12-02').focus() })
+    await act(async () => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
+    expect(el.textContent).toContain('November 2026')
+    expect(document.activeElement).toBe(day('2026-11-25'))
+  })
+
+  it('keeps one day in the grid reachable by Tab after the month arrows', async () => {
+    await render(<Calendar value="2026-12-07" today="2026-12-09" onChange={() => {}} label="From date" />)
+    const tabbable = () => days().filter((b) => b.tabIndex === 0).map((b) => b.dataset.date)
+    expect(tabbable()).toEqual(['2026-12-07'])
+    const prev = [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Previous month')!
+    await act(async () => prev.click())
+    expect(tabbable()).toEqual(['2026-11-01'])
   })
 })
 

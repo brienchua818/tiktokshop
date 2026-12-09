@@ -87,18 +87,63 @@ export function Wheel<T extends string | number>({
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const onScroll = () => {
-      setShown(clamp(Math.round(el.scrollTop / ROW), latest.current.items.length))
+    // A finger (or a mouse dragging the scroll bar) still on the column: a
+    // slow drag that rests to line up a minute must not be snapped away or
+    // saved mid-gesture. Settle only once it lets go.
+    let touching = false
+    const settleLater = () => {
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(commit, SETTLE_MS)
     }
+    const onScroll = () => {
+      setShown(clamp(Math.round(el.scrollTop / ROW), latest.current.items.length))
+      if (touching) {
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = null
+        return
+      }
+      settleLater()
+    }
     // Where the browser says when a flick has finished, take it then.
-    const onEnd = () => commit()
+    const onEnd = () => {
+      if (!touching) commit()
+    }
+    const onDown = () => {
+      touching = true
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = null
+    }
+    const onUp = () => {
+      if (!touching) return
+      touching = false
+      // The snap or the flick after the lift scrolls and restarts this;
+      // when nothing moves, this takes the row in the band.
+      settleLater()
+    }
+    // Touch events, not pointer events, for a finger: a touch that pans
+    // gets pointercancel at once, long before the finger lifts.
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') onDown()
+    }
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') onUp()
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('scrollend', onEnd)
+    el.addEventListener('touchstart', onDown, { passive: true })
+    el.addEventListener('touchend', onUp, { passive: true })
+    el.addEventListener('touchcancel', onUp, { passive: true })
+    el.addEventListener('pointerdown', onPointerDown)
+    // On the window: the mouse may be let go outside the column.
+    window.addEventListener('pointerup', onPointerUp)
     return () => {
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('scrollend', onEnd)
+      el.removeEventListener('touchstart', onDown)
+      el.removeEventListener('touchend', onUp)
+      el.removeEventListener('touchcancel', onUp)
+      el.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointerup', onPointerUp)
       if (timer.current) clearTimeout(timer.current)
     }
   }, [commit])

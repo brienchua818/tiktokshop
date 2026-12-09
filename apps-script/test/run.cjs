@@ -8809,7 +8809,7 @@ const PRICE_CASES = [
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
     check('one-off: pending are the E1-E5 cost currency fix (10 Dec), first, then the read-only scope check', () => {
-      eq(gs.__lookup('ONE_OFF_JOB').map((j) => j.id), ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10'])
+      eq(gs.__lookup('ONE_OFF_JOB').map((j) => j.id), ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10b'])
       eq(gs.__lookup('ONE_OFF_JOB')[1].kind, 'scopeCheck')
     })
 
@@ -9700,8 +9700,8 @@ const PRICE_CASES = [
       eq(out.status, 'list')
       eq(out.results.map((r) => r.status), ['applied', 'checked'])
       const starts = oneOffLog().filter((r) => r[5] === 'start').map((r) => r[2])
-      eq(starts, ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10'], 'E1-E5 first')
-      eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10')
+      eq(starts, ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10b'], 'E1-E5 first')
+      eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10b')
       const n = calls.length
       const again = run(list)
       eq(again.results.map((r) => r.status), ['done', 'done'])
@@ -9713,7 +9713,7 @@ const PRICE_CASES = [
       const third = run(list)
       eq(third.results.map((r) => r.status), ['done', 'checked'])
       eq(eCostLines().length, 0, 'E1-E5 not run twice')
-      eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10')
+      eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10b')
     })
   }
 }

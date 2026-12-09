@@ -77,7 +77,7 @@ var ONE_OFF_JOB = [{
   listingId: '1734973177672599534', identifiers: ['E1', 'E2', 'E3', 'E4', 'E5'],
   cost: '5', from: 'SGD', to: 'USD'
 }, {
-  kind: 'scopeCheck', id: 'scope-check-2026-12-10', mode: 'preview', shop: 'ALL'
+  kind: 'scopeCheck', id: 'scope-check-2026-12-10b', mode: 'preview', shop: 'ALL'
 }];
 /**
  * The ids of the jobs that have run, comma-joined, newest last. It held one id

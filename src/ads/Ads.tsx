@@ -3,7 +3,21 @@ import Icon from '../ui/Icon'
 import { CheckedAge } from '../ui/CheckedAge'
 import SpendChart from './Chart'
 import { CampaignSheet, ToggleSheet, TopUpSheet } from './sheets'
-import { changeLog, loadDashboard, onChangeLog, RANGES, type AdsRange, type CampaignView, type ChangeEntry, type Dashboard, type FullSource, type ShopView } from './dashboard'
+import LiveSheet from './LiveSheet'
+import {
+  changeLog,
+  loadDashboard,
+  onChangeLog,
+  PERIODS,
+  RANGES,
+  type AdsRange,
+  type CampaignView,
+  type ChangeEntry,
+  type Dashboard,
+  type FullSource,
+  type ShopView,
+} from './dashboard'
+import { defaultWindow, loadLiveWindow, saveLiveWindow, windowLabel, type LiveWindow } from './window'
 import { sharedMockAds } from './mock'
 import { canControlAds } from './access'
 import { money, pct, sgd, sgdShort, target, times } from './metrics'
@@ -29,14 +43,17 @@ import { ADS_SHOPS, type AdsShopKey } from './types'
 type ShopPick = AdsShopKey | 'all'
 const KEY = 'tikshop.ads'
 
-function loadPick(): { shop: ShopPick; range: AdsRange } {
+function loadPick(): { shop: ShopPick; range: AdsRange; live: LiveWindow | null } {
+  // Live comes back only with a recent window to show (window.ts); a live
+  // window from days ago opens on Today instead.
+  const live = loadLiveWindow(Date.now())
   try {
     const s = JSON.parse(localStorage.getItem(KEY) ?? '{}') as { shop?: string; range?: string }
     const shop = (['HZ', 'TM', 'PM', 'all'] as const).find((x) => x === s.shop) ?? 'all'
-    const range = RANGES.find((r) => r.id === s.range)?.id ?? '7d'
-    return { shop, range }
+    const range = s.range === 'live' ? (live ? 'live' : 'today') : (RANGES.find((r) => r.id === s.range)?.id ?? '7d')
+    return { shop, range, live }
   } catch {
-    return { shop: 'all', range: '7d' }
+    return { shop: 'all', range: '7d', live }
   }
 }
 
@@ -55,6 +72,12 @@ export default function Ads({
   const start = useRef(loadPick()).current
   const [shop, setShop] = useState<ShopPick>(start.shop)
   const [range, setRange] = useState<AdsRange>(start.range)
+  // The Live window last applied (window.ts), and whether its sheet is open.
+  const [live, setLive] = useState<LiveWindow | null>(start.live)
+  const [liveOpen, setLiveOpen] = useState(false)
+  // A source without hourly figures (none today; a real client before its
+  // hourly report is wired) offers the whole-day periods only.
+  const canLive = !!source.reportHourly && !!source.totalGmvBetween
   const [data, setData] = useState<Dashboard | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -71,7 +94,7 @@ export default function Ads({
     const mine = ++seq.current
     setBusy(true)
     try {
-      const d = await loadDashboard(source, shop === 'all' ? ADS_SHOPS.map((s) => s.key) : [shop], range)
+      const d = await loadDashboard(source, shop === 'all' ? ADS_SHOPS.map((s) => s.key) : [shop], range, Date.now(), live ?? undefined)
       if (mine !== seq.current) return
       setData(d)
       setError('')
@@ -81,7 +104,7 @@ export default function Ads({
     } finally {
       if (mine === seq.current) setBusy(false)
     }
-  }, [source, shop, range])
+  }, [source, shop, range, live])
 
   useEffect(() => {
     void load()
@@ -98,8 +121,17 @@ export default function Ads({
   const openView = open && open.kind !== 'topup' ? allCampaigns.find((v) => v.campaign.campaign_id === open.id) : undefined
   const topUpShop = open?.kind === 'topup' ? data?.shops.find((s) => s.shop === open.shop) : undefined
   const title = shop === 'all' ? 'All shops' : (ADS_SHOPS.find((s) => s.key === shop)?.brand ?? shop)
-  const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? ''
-  const period = range === 'today' ? 'Today' : `Last ${rangeLabel}`
+  const liveLabel = live ? windowLabel(live, data?.range === 'live' ? data.checkedAt : Date.now()) : ''
+  const rangeLabel = range === 'live' ? liveLabel : (RANGES.find((r) => r.id === range)?.label ?? '')
+  const period = range === 'today' ? 'Today' : range === 'live' ? liveLabel : `Last ${rangeLabel}`
+  const closeLive = useCallback(() => setLiveOpen(false), [])
+  const applyLive = useCallback((w: LiveWindow) => {
+    saveLiveWindow(w)
+    setLive(w)
+    setRange('live')
+    setLiveOpen(false)
+  }, [])
+  const pickPeriod = (v: AdsRange) => (v === 'live' ? setLiveOpen(true) : setRange(v))
 
   return (
     <div className="space-y-3 pb-2">
@@ -126,8 +158,29 @@ export default function Ads({
             options={[...ADS_SHOPS.map((s) => [s.key, s.key] as [ShopPick, string]), ['all', 'All']]}
             onPick={setShop}
           />
-          <Segments label="Period" value={range} options={RANGES.map((r) => [r.id, r.label] as [AdsRange, string])} onPick={setRange} />
+          <Segments
+            label="Period"
+            value={range}
+            options={PERIODS.filter((p) => canLive || p.id !== 'live').map((p) => [p.id, p.label] as [AdsRange, string])}
+            onPick={pickPeriod}
+          />
         </div>
+        {range === 'live' && live && (
+          // The window being shown, in words; tap to change it.
+          <button
+            type="button"
+            onClick={() => setLiveOpen(true)}
+            aria-label={`${liveLabel}. Change the live window`}
+            className="w-full min-h-11 flex items-center gap-2 rounded-xl bg-raised border border-line2 pl-3.5 pr-2 text-left"
+          >
+            <span className="h-2 w-2 rounded-full bg-accent shrink-0" aria-hidden="true" />
+            <span className="flex-1 min-w-0 text-sm font-semibold text-fg truncate tabular-nums">{liveLabel}</span>
+            <span className="text-sm text-accent shrink-0 inline-flex items-center gap-0.5">
+              Change
+              <Icon name="chevron-right" size={16} />
+            </span>
+          </button>
+        )}
         <div className="flex items-center justify-between gap-2 px-1 min-h-11">
           {data ? (
             <CheckedAge at={data.checkedAt} warnAfterMs={STALE_MS} short={false} word="Last checked" title="When these figures were read" />
@@ -164,16 +217,21 @@ export default function Ads({
             <div className="order-1">
               <Tiles d={data} rangeLabel={rangeLabel} />
             </div>
-            <section className="order-4 bg-raised border border-line2 rounded-[20px] p-3 space-y-3" aria-label="Spend against GMV by day">
+            <section
+              className="order-4 bg-raised border border-line2 rounded-[20px] p-3 space-y-3"
+              aria-label={`Spend against GMV by ${data.seriesUnit}`}
+            >
               <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-semibold text-fg truncate">Spend vs GMV · last {data.series.length} days</p>
+                <p className="text-sm font-semibold text-fg truncate">
+                  Spend vs GMV · {data.range === 'live' ? `by ${data.seriesUnit}` : `last ${data.series.length} days`}
+                </p>
                 <span className="flex gap-3 text-[11px] text-faint shrink-0">
                   <Key className="bg-muted">Spend</Key>
                   <Key className="bg-accent">GMV</Key>
                 </span>
               </div>
               <div className="pt-3">
-                <SpendChart series={data.series} />
+                <SpendChart series={data.series} unit={data.seriesUnit} />
               </div>
             </section>
             {shop === 'all' && (
@@ -187,6 +245,7 @@ export default function Ads({
             <div className="order-5">
               <Campaigns
                 views={allCampaigns}
+                live={data.range === 'live'}
                 showShop={shop === 'all'}
                 control={control}
                 onOpen={(id) => setOpen({ kind: 'campaign', id })}
@@ -220,6 +279,7 @@ export default function Ads({
         <ToggleSheet view={openView} shopCampaigns={shopCampaigns(openView)} source={source} who={who} by={by} onClose={close} onChanged={() => void load()} />
       )}
       {topUpShop && control && <TopUpSheet shop={topUpShop} onClose={close} />}
+      {liveOpen && <LiveSheet initial={live ?? defaultWindow(Date.now())} onApply={applyLive} onClose={closeLive} />}
     </div>
   )
 }
@@ -404,12 +464,15 @@ const ROW_GRID = 'grid grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr
 
 function Campaigns({
   views,
+  live,
   showShop,
   control,
   onOpen,
   onToggle,
 }: {
   views: CampaignView[]
+  /** Live: the rows show the window's spend and ROAS, not today's. */
+  live: boolean
   showShop: boolean
   control: boolean
   onOpen: (id: string) => void
@@ -431,13 +494,13 @@ function Campaigns({
           <span>Campaign</span>
           <span className="text-right">Budget /day</span>
           <span className="text-right">ROI target</span>
-          <span className="text-right">Spent today</span>
-          <span className="text-right">ROAS today</span>
+          <span className="text-right">{live ? 'Spent live' : 'Spent today'}</span>
+          <span className="text-right">{live ? 'ROAS live' : 'ROAS today'}</span>
           <span className="text-center">On</span>
         </div>
         <ul className="space-y-2 lg:space-y-0">
           {views.map((v) => (
-            <CampaignRow key={v.campaign.campaign_id} v={v} showShop={showShop} control={control} onOpen={onOpen} onToggle={onToggle} />
+            <CampaignRow key={v.campaign.campaign_id} v={v} live={live} showShop={showShop} control={control} onOpen={onOpen} onToggle={onToggle} />
           ))}
         </ul>
       </div>
@@ -451,12 +514,14 @@ function Campaigns({
  */
 function CampaignRow({
   v,
+  live,
   showShop,
   control,
   onOpen,
   onToggle,
 }: {
   v: CampaignView
+  live: boolean
   showShop: boolean
   control: boolean
   onOpen: (id: string) => void
@@ -478,12 +543,12 @@ function CampaignRow({
       <span className="row-start-1 col-start-2 lg:row-auto lg:col-auto lg:order-last flex justify-center pr-2 lg:pr-0">
         <Switch on={on} disabled={!control} label={`${c.campaign_name}: ${on ? 'on' : 'off'}`} onToggle={() => onToggle(c.campaign_id)} />
       </span>
-      {/* Spend and ROAS here are today's; the sheet shows the chosen period's, and says which. */}
+      {/* Spend and ROAS here are today's (the live window's, on Live); the sheet shows the chosen period's, and says which. */}
       <dl className="col-span-2 grid grid-cols-4 gap-2 max-w-lg px-3.5 pb-3 pt-1 lg:contents">
         <Stat label="Budget/day" value={money(c.budget)} />
         <Stat label="ROI target" value={target(c.roas_bid)} />
-        <Stat label="Spent today" value={sgd(v.today.spend)} />
-        <Stat label="ROAS today" value={times(v.today.roas)} />
+        <Stat label={live ? 'Spent live' : 'Spent today'} value={sgd((live ? v.range : v.today).spend)} />
+        <Stat label={live ? 'ROAS live' : 'ROAS today'} value={times((live ? v.range : v.today).roas)} />
       </dl>
     </li>
   )

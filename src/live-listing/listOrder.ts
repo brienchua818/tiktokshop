@@ -68,11 +68,26 @@ const ORDER_KEY = 'tikshop.listOrder.'
 const ORDER_MAX = 5000
 
 /**
+ * Orders this browser could not store (storage blocked, or full), per shop,
+ * so an Arrange still lasts until the app is closed, across shop switches.
+ * An order that did get stored is not held here: storage is the one copy.
+ */
+const unsaved = new Map<string, string[]>()
+
+/** Tests only: forget the orders held for this visit. */
+export function forgetUnsavedOrders(): void {
+  unsaved.clear()
+}
+
+/**
  * This phone's own order of one shop's list: listing ids, top first. Null
- * when none was saved, or storage is blocked or holds something unreadable:
- * the list is then newest first, as before Arrange existed.
+ * when none was saved, or storage holds something unreadable: the list is
+ * then newest first, as before Arrange existed. With storage blocked, the
+ * order arranged during this visit (if any).
  */
 export function readOrder(shopId: string): string[] | null {
+  const held = unsaved.get(shopId)
+  if (held) return held.slice()
   try {
     const raw = localStorage.getItem(ORDER_KEY + shopId)
     if (!raw) return null
@@ -87,10 +102,14 @@ export function readOrder(shopId: string): string[] | null {
 
 /** Remember this phone's order of one shop's list. Blocked storage: kept for this visit only. */
 export function saveOrder(shopId: string, ids: readonly string[]): void {
+  const kept = ids.slice(0, ORDER_MAX)
   try {
-    localStorage.setItem(ORDER_KEY + shopId, JSON.stringify(ids.slice(0, ORDER_MAX)))
+    localStorage.setItem(ORDER_KEY + shopId, JSON.stringify(kept))
+    unsaved.delete(shopId)
   } catch {
-    /* not remembered: the order still applies until the app is closed */
+    // Not remembered by the browser: held in memory, so the order still
+    // applies (this shop and any other) until the app is closed.
+    unsaved.set(shopId, kept)
   }
 }
 

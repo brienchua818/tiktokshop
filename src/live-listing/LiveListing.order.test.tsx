@@ -28,6 +28,7 @@ vi.mock('./ListingDetail', () => ({ default: () => <div>DETAIL</div> }))
 
 import LiveListing from './LiveListing'
 import { ApiError } from '../lib/api'
+import { forgetUnsavedOrders } from './listOrder'
 
 const ROWS = [
   { listing_id: '1', shop_id: 'HZ', product_name: '(B10) Knobs', supplier: '', created_at: '2026-11-03T00:00:00Z' },
@@ -80,6 +81,7 @@ beforeEach(() => {
   act(() => roots.splice(0).forEach((r) => r.unmount()))
   document.body.innerHTML = ''
   localStorage.clear()
+  forgetUnsavedOrders()
   // This phone already arranged HOUZE as 1, 2, 3 (4 is hidden).
   localStorage.setItem(KEY('HZ'), JSON.stringify(['1', '2', '3', '4']))
   for (const f of [hideListings, hideListing, orderSummary, listings, listingNames]) f.mockReset()
@@ -226,6 +228,39 @@ describe('arranging: this phone’s own order', () => {
       await click(button(el, 'Arrange'))
       await click(button(el, 'Move to top: (B2) Marble'))
       expect(order(el)).toEqual(['2', '1', '3'])
+    } finally {
+      restore()
+    }
+  })
+
+  it('storage blocked: HOUZE, then TABLE MATTERS, then back keeps HOUZE as arranged, names asked in that order', async () => {
+    listings.mockImplementation(async (shopId: string) =>
+      shopId === 'TM'
+        ? [{ listing_id: '7', shop_id: 'TM', product_name: 'Plates', supplier: '', created_at: '2026-11-01T00:00:00Z' }]
+        : ROWS.map((r) => ({ ...r })),
+    )
+    const restore = blockStorage()
+    try {
+      const el = document.createElement('div')
+      document.body.appendChild(el)
+      const root = createRoot(el)
+      roots.push(root)
+      const show = async (shopId: string) => {
+        await act(async () => {
+          root.render(<LiveListing shop={{ shop_id: shopId, brand: shopId, authorised: true } as never} onQueueChange={() => {}} />)
+        })
+        await flush()
+      }
+      await show('HZ')
+      await click(button(el, 'Arrange'))
+      await click(button(el, 'Move to top: (B2) Marble'))
+      expect(order(el)).toEqual(['2', '1', '3'])
+      await show('TM')
+      expect(order(el)).toEqual(['7'])
+      listingNames.mockClear()
+      await show('HZ')
+      expect(order(el)).toEqual(['2', '1', '3'])
+      expect(listingNames).toHaveBeenLastCalledWith('HZ', ['2', '1', '3'])
     } finally {
       restore()
     }

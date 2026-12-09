@@ -7,6 +7,7 @@ import {
   keepShown,
   moveTo,
   naturalCompare,
+  forgetUnsavedOrders,
   readOrder,
   readSort,
   saveOrder,
@@ -104,7 +105,10 @@ describe('Arrange moves, on this phone', () => {
 })
 
 describe('the order is kept per shop on this device', () => {
-  beforeEach(() => localStorage.clear())
+  beforeEach(() => {
+    localStorage.clear()
+    forgetUnsavedOrders()
+  })
   it('round-trips, one per shop', () => {
     expect(readOrder('HZ')).toBeNull()
     saveOrder('HZ', ['2', '1'])
@@ -120,16 +124,33 @@ describe('the order is kept per shop on this device', () => {
     localStorage.setItem('tikshop.listOrder.HZ', '[1, "", "B"]')
     expect(readOrder('HZ')).toEqual(['B'])
   })
-  it('blocked storage: nothing saved, nothing thrown, the list newest first', () => {
+  it('blocked storage: nothing saved or thrown, the list newest first until arranged', () => {
     const restore = blockStorage()
     try {
-      expect(() => saveOrder('HZ', ['A'])).not.toThrow()
-      expect(readOrder('HZ')).toBeNull()
       const list = [L('A', { created_at: '2026-11-01T00:00:00Z' }), L('B', { created_at: '2026-11-02T00:00:00Z' })]
+      expect(readOrder('HZ')).toBeNull()
       expect(ids(sortListings(list, 'mine', { saved: readOrder('HZ') }))).toEqual(['B', 'A'])
     } finally {
       restore()
     }
+  })
+  it('blocked storage: an Arrange lasts the visit, per shop, across shop switches', () => {
+    const restore = blockStorage()
+    try {
+      expect(() => saveOrder('HZ', ['A', 'B'])).not.toThrow()
+      saveOrder('TM', ['9'])
+      // HZ, then TM, then back to HZ: each keeps its own order.
+      expect(readOrder('HZ')).toEqual(['A', 'B'])
+      expect(readOrder('TM')).toEqual(['9'])
+      const list = [L('A', { created_at: '2026-11-01T00:00:00Z' }), L('B', { created_at: '2026-11-02T00:00:00Z' })]
+      expect(ids(sortListings(list, 'mine', { saved: readOrder('HZ') }))).toEqual(['A', 'B'])
+    } finally {
+      restore()
+    }
+    // Once storage works again, a save goes there and the held copy is dropped.
+    saveOrder('HZ', ['B', 'A'])
+    expect(readOrder('HZ')).toEqual(['B', 'A'])
+    expect(localStorage.getItem('tikshop.listOrder.HZ')).toBe('["B","A"]')
   })
 })
 

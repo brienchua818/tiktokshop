@@ -73,35 +73,35 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-CST-05` | Product.gs:4030 | Only of records of took the new cost. Refresh and check it before setting it again. |
 | `TS-CST-06` | Product.gs:3971 | The record of that Orders reads has no sku_id in the SKUs tab, so the app cannot write it. Nothing was changed. Type the cost into that row of the SKUs tab instead. |
 | `TS-CST-07` | Product.gs:3991 | on listing : listed record(s) with no sku_id keep their old cost. Orders does not read them. |
-| `TS-DEP-01` | AutoDeploy.gs:565 | Could not read DEPLOY.json from GitHub: |
-| `TS-DEP-02` | AutoDeploy.gs:572 | DEPLOY.json is not valid JSON: |
-| `TS-DEP-03` | AutoDeploy.gs:586 | Could not read TikShopBackend.gs from GitHub: |
-| `TS-DEP-04` | AutoDeploy.gs:646 | The bundle is not stamped with build (it says ) ; refusing to deploy it. |
-| `TS-DEP-05` | AutoDeploy.gs:717 | Could not read this project \'s version through the Apps Script API: |
-| `TS-DEP-06` | AutoDeploy.gs:707 | script files carry No script file carries the BACKEND_BUILD stamp, so which one to replace is not clear. Keep the backend in exactly one file. |
-| `TS-DEP-07` | AutoDeploy.gs:933 | Could not save the new code: |
-| `TS-DEP-08` | AutoDeploy.gs:738 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
-| `TS-DEP-09` | AutoDeploy.gs:781 | Could not list deployments: |
-| `TS-DEP-10` | AutoDeploy.gs:757 | Could not move the web app to version : |
-| `TS-DEP-11` | AutoDeploy.gs:808 | web-app deployments exist and the one recorded at install is not among them. Run installAutoDeploy again (AUTO-DEPLOY.md). This project has no versioned web-app deployment to update. |
-| `TS-DEP-12` | AutoDeploy.gs:997 | The Apps Script API is not enabled in this script\'s Google Cloud project. Open the link in this message in a browser signed in as you, click Enable, wait a minute and run installAutoDeploy again. |
-| `TS-DEP-13` | AutoDeploy.gs:576 | DEPLOY.json lacks build, sha256 or lines. |
-| `TS-DEP-14` | AutoDeploy.gs:651 | The bundle lacks , ; deploying it would break the backend or remove the updater. Refusing. |
-| `TS-DEP-15` | AutoDeploy.gs:1005 | Could not read this project through the Apps Script API: |
-| `TS-DEP-16` | AutoDeploy.gs:1001 | The Apps Script API is turned off for your account. Turn on "Google Apps Script API" at https://script.google.com/home/usersettings , wait a minute, then run installAutoDeploy again. ( ) |
-| `TS-DEP-17` | AutoDeploy.gs:465 | Auto-deploy: for 30 minutes DEPLOY.json on main (build ) has named a bundle main does not hold. TikShopBackend.gs and DEPLOY.json must be committed together, from one build-single-file.py run. Nothing is deployed until t… |
-| `TS-DEP-18` | AutoDeploy.gs:659 | The bundle does not compile ( |
-| `TS-DEP-19` | AutoDeploy.gs:609 | Could not confirm github.com/brienchua818/tiktokshop is still this backend\'s repository: (a redirect: the account or repository was renamed. Auto-deploy does not follow it; see AUTO-DEPLOY.md) |
-| `TS-DEP-20` | AutoDeploy.gs:619 | github.com/brienchua818/tiktokshop is repository , not , the one this backend is built from. The name now belongs to another repository; refusing to deploy from it. |
-| `TS-DEP-21` | AutoDeploy.gs:829 | No versioned web-app deployment of this project has the URL . Copy it from Deploy → Manage deployments (it ends in /exec) and run again. |
-| `TS-DEP-22` | AutoDeploy.gs:842 | web-app deployments exist and the editor cannot tell which one the app uses. Either archive the stale ones (Deploy → Manage deployments → Archive) and run installAutoDeploy again, or name the live one: add a file with fu… |
-| `TS-DEP-23` | AutoDeploy.gs:918 | — and the previous code could not be put back ( ), so the editor holds build while the web app runs the previous version. The next run converges them. |
-| `TS-DEP-24` | AutoDeploy.gs:839 | This project has no versioned web-app deployment yet. Deploy it once by hand (Deploy → New deployment → Web app), then run installAutoDeploy. |
-| `TS-DEP-25` | AutoDeploy.gs:684 | The Apps Script API did not answer ( ): |
-| `TS-DEP-26` | AutoDeploy.gs:893 |  |
-| `TS-DEP-27` | AutoDeploy.gs:728 | Could not tell which version web-app deployment runs: it names none |
-| `TS-DEP-28` | AutoDeploy.gs:385 | Version , which the web app runs, has no script file " " and none carrying the BACKEND_BUILD stamp, so HEAD cannot be matched to it. |
-| `TS-DEP-29` | AutoDeploy.gs:425 | Could not put the code the web app runs (build unstamped , version ) back in the editor: |
+| `TS-DEP-01` | AutoDeploy.gs:570 | Could not read DEPLOY.json from GitHub: |
+| `TS-DEP-02` | AutoDeploy.gs:577 | DEPLOY.json is not valid JSON: |
+| `TS-DEP-03` | AutoDeploy.gs:591 | Could not read TikShopBackend.gs from GitHub: |
+| `TS-DEP-04` | AutoDeploy.gs:651 | The bundle is not stamped with build (it says ) ; refusing to deploy it. |
+| `TS-DEP-05` | AutoDeploy.gs:722 | Could not read this project \'s version through the Apps Script API: |
+| `TS-DEP-06` | AutoDeploy.gs:712 | script files carry No script file carries the BACKEND_BUILD stamp, so which one to replace is not clear. Keep the backend in exactly one file. |
+| `TS-DEP-07` | AutoDeploy.gs:938 | Could not save the new code: |
+| `TS-DEP-08` | AutoDeploy.gs:743 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-DEP-09` | AutoDeploy.gs:786 | Could not list deployments: |
+| `TS-DEP-10` | AutoDeploy.gs:762 | Could not move the web app to version : |
+| `TS-DEP-11` | AutoDeploy.gs:813 | web-app deployments exist and the one recorded at install is not among them. Run installAutoDeploy again (AUTO-DEPLOY.md). This project has no versioned web-app deployment to update. |
+| `TS-DEP-12` | AutoDeploy.gs:1002 | The Apps Script API is not enabled in this script\'s Google Cloud project. Open the link in this message in a browser signed in as you, click Enable, wait a minute and run installAutoDeploy again. |
+| `TS-DEP-13` | AutoDeploy.gs:581 | DEPLOY.json lacks build, sha256 or lines. |
+| `TS-DEP-14` | AutoDeploy.gs:656 | The bundle lacks , ; deploying it would break the backend or remove the updater. Refusing. |
+| `TS-DEP-15` | AutoDeploy.gs:1010 | Could not read this project through the Apps Script API: |
+| `TS-DEP-16` | AutoDeploy.gs:1006 | The Apps Script API is turned off for your account. Turn on "Google Apps Script API" at https://script.google.com/home/usersettings , wait a minute, then run installAutoDeploy again. ( ) |
+| `TS-DEP-17` | AutoDeploy.gs:470 | Auto-deploy: for 30 minutes DEPLOY.json on main (build ) has named a bundle main does not hold. TikShopBackend.gs and DEPLOY.json must be committed together, from one build-single-file.py run. Nothing is deployed until t… |
+| `TS-DEP-18` | AutoDeploy.gs:664 | The bundle does not compile ( |
+| `TS-DEP-19` | AutoDeploy.gs:614 | Could not confirm github.com/brienchua818/tiktokshop is still this backend\'s repository: (a redirect: the account or repository was renamed. Auto-deploy does not follow it; see AUTO-DEPLOY.md) |
+| `TS-DEP-20` | AutoDeploy.gs:624 | github.com/brienchua818/tiktokshop is repository , not , the one this backend is built from. The name now belongs to another repository; refusing to deploy from it. |
+| `TS-DEP-21` | AutoDeploy.gs:834 | No versioned web-app deployment of this project has the URL . Copy it from Deploy → Manage deployments (it ends in /exec) and run again. |
+| `TS-DEP-22` | AutoDeploy.gs:847 | web-app deployments exist and the editor cannot tell which one the app uses. Either archive the stale ones (Deploy → Manage deployments → Archive) and run installAutoDeploy again, or name the live one: add a file with fu… |
+| `TS-DEP-23` | AutoDeploy.gs:923 | — and the previous code could not be put back ( ), so the editor holds build while the web app runs the previous version. The next run converges them. |
+| `TS-DEP-24` | AutoDeploy.gs:844 | This project has no versioned web-app deployment yet. Deploy it once by hand (Deploy → New deployment → Web app), then run installAutoDeploy. |
+| `TS-DEP-25` | AutoDeploy.gs:689 | The Apps Script API did not answer ( ): |
+| `TS-DEP-26` | AutoDeploy.gs:898 |  |
+| `TS-DEP-27` | AutoDeploy.gs:733 | Could not tell which version web-app deployment runs: it names none |
+| `TS-DEP-28` | AutoDeploy.gs:390 | Version , which the web app runs, has no script file " " and none carrying the BACKEND_BUILD stamp, so HEAD cannot be matched to it. |
+| `TS-DEP-29` | AutoDeploy.gs:430 | Could not put the code the web app runs (build unstamped , version ) back in the editor: |
 | `TS-EXP-01` | Export.gs:760 | Unknown listing: |
 | `TS-EXP-02` | Export.gs:1275 | Unknown shop: |
 | `TS-EXP-04` | Export.gs:1310 | No orders in that window for those listings. |
@@ -242,41 +242,42 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-SHT-08` | Sheet.gs:655 | : could not read listing names from TikTok: |
 | `TS-SHT-12` | Sheet.gs:528 | Which listing? No listing id was sent. |
 | `TS-SHT-13` | Sheet.gs:535 | Listing is not on the app\'s list. |
-| `TS-SIS-01` | Sister.gs:273 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself. To recover: delete that property by hand (Project Settings > Script Properties). The next run makes a new key, w… |
-| `TS-SIS-02` | Sister.gs:384 | Non-fatal reason attached to a result (see the line). |
-| `TS-SIS-03` | Sister.gs:456 | The blob is not base64: |
-| `TS-SIS-04` | Sister.gs:468 | The blob\'s MAC does not verify: it was changed, damaged, or sealed with another key. Nothing was decrypted or deployed. |
-| `TS-SIS-05` | Sister.gs:503 | apps-script/sister/DEPLOY.json is not valid JSON: |
-| `TS-SIS-06` | Sister.gs:506 | apps-script/sister/DEPLOY.json is not a manifest. |
-| `TS-SIS-07` | Sister.gs:515 | Manifest project " " names script , which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed. |
-| `TS-SIS-08` | Sister.gs:533 | Manifest project " " lacks a build, mode (preview or apply), blob, blobSha256, keyFp, files, deployments or deploymentIds (one id per deployment), or names appsscript.json, which is never deployed. Publish it again with … |
-| `TS-SIS-09` | Sister.gs:728 | Could not read apps-script/sister/ : . |
-| `TS-SIS-10` | Sister.gs:732 | is characters, over the limit. |
-| `TS-SIS-11` | Sister.gs:734 | does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not committed together). |
-| `TS-SIS-12` | Sister.gs:742 | The blob was sealed for another project, build, mode or key than the manifest says (it says / ). Refusing. |
-| `TS-SIS-13` | Sister.gs:759 | The decrypted files do not match the manifest: ; . |
-| `TS-SIS-14` | Sister.gs:779 | The Apps Script API did not answer ( ): |
-| `TS-SIS-15` | Sister.gs:798 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
-| `TS-SIS-16` | Sister.gs:813 | Could not list the project\'s deployments: |
-| `TS-SIS-17` | Sister.gs:877 | The project has a file named ; the blob\'s is . Refusing. |
-| `TS-SIS-18` | Sister.gs:1029 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
-| `TS-SIS-19` | Sister.gs:1034 | The project has no versioned web-app deployment to move. |
-| `TS-SIS-20` | Sister.gs:1035 | . Refusing before any change. |
-| `TS-SIS-21` | Sister.gs:1045 | appsscript.json would change; it is never deployed this way. Refusing. |
-| `TS-SIS-22` | Sister.gs:1118 | Could not save the files: |
-| `TS-SIS-23` | Sister.gs:1128 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
-| `TS-SIS-24` | Sister.gs:1143 | Could not move web-app deployment to version : |
-| `TS-SIS-25` | Sister.gs:460 | The blob does not start with , or is too short to be one. |
-| `TS-SIS-26` | Sister.gs:1037 | Nothing was changed. |
-| `TS-SIS-27` | Sister.gs:717 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
-| `TS-SIS-28` | Sister.gs:1040 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
-| `TS-SIS-29` | Sister.gs:496 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
-| `TS-SIS-30` | Sister.gs:625 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
-| `TS-SIS-31` | Sister.gs:695 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
-| `TS-SIS-32` | Sister.gs:748 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
-| `TS-SIS-33` | Sister.gs:1245 | + fail_( , + problems.join( )).message : + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ), problems.length ? : |
-| `TS-SIS-34` | Sister.gs:1085 |  |
-| `TS-SIS-35` | Sister.gs:1424 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
+| `TS-SIS-01` | Sister.gs:514 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself. To recover: delete that property by hand (Project Settings > Script Properties). The next run makes a new key, w… |
+| `TS-SIS-02` | Sister.gs:625 | Non-fatal reason attached to a result (see the line). |
+| `TS-SIS-03` | Sister.gs:945 | The blob is not base64: |
+| `TS-SIS-04` | Sister.gs:959 | The blob\'s MAC does not verify: it was changed, damaged, or sealed with another key. Nothing was decrypted or deployed. |
+| `TS-SIS-05` | Sister.gs:988 | apps-script/sister/DEPLOY.json is not valid JSON: |
+| `TS-SIS-06` | Sister.gs:991 | apps-script/sister/DEPLOY.json is not a manifest. |
+| `TS-SIS-07` | Sister.gs:1000 | Manifest project " " names script , which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed. |
+| `TS-SIS-08` | Sister.gs:1018 | Manifest project " " lacks a build, mode (preview or apply), blob, blobSha256, keyFp, files, deployments or deploymentIds (one id per deployment), or names appsscript.json, which is never deployed. Publish it again with … |
+| `TS-SIS-09` | Sister.gs:1239 | Could not read apps-script/sister/ : . |
+| `TS-SIS-10` | Sister.gs:1243 | is characters, over the limit. |
+| `TS-SIS-11` | Sister.gs:1248 | does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not committed together). |
+| `TS-SIS-12` | Sister.gs:1257 | The blob was sealed for another project, build, mode or key than the manifest says (it says / ). Refusing. |
+| `TS-SIS-13` | Sister.gs:1274 | The decrypted files do not match the manifest: ; . |
+| `TS-SIS-14` | Sister.gs:1294 | The Apps Script API did not answer ( ): |
+| `TS-SIS-15` | Sister.gs:1313 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
+| `TS-SIS-16` | Sister.gs:1328 | Could not list the project\'s deployments: |
+| `TS-SIS-17` | Sister.gs:1392 | The project has a file named ; the blob\'s is . Refusing. |
+| `TS-SIS-18` | Sister.gs:1547 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
+| `TS-SIS-19` | Sister.gs:1552 | The project has no versioned web-app deployment to move. |
+| `TS-SIS-20` | Sister.gs:1553 | . Refusing before any change. |
+| `TS-SIS-21` | Sister.gs:1563 | appsscript.json would change; it is never deployed this way. Refusing. |
+| `TS-SIS-22` | Sister.gs:1640 | Could not save the files: |
+| `TS-SIS-23` | Sister.gs:1651 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-SIS-24` | Sister.gs:1667 | Could not move web-app deployment to version : |
+| `TS-SIS-25` | Sister.gs:949 | The blob does not start with , or is too short to be one. |
+| `TS-SIS-26` | Sister.gs:1555 | Nothing was changed. |
+| `TS-SIS-27` | Sister.gs:1227 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
+| `TS-SIS-28` | Sister.gs:1558 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
+| `TS-SIS-29` | Sister.gs:981 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
+| `TS-SIS-30` | Sister.gs:1131 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
+| `TS-SIS-31` | Sister.gs:1205 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
+| `TS-SIS-32` | Sister.gs:1263 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
+| `TS-SIS-33` | Sister.gs:1770 | + fail_( , + problems.join( )).message : + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ) + sisterTimings_(), problems.length ? : |
+| `TS-SIS-34` | Sister.gs:1604 |  |
+| `TS-SIS-35` | Sister.gs:1949 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
+| `TS-SIS-36` | Sister.gs:466 | out of time in phase after s (the run stops itself at minutes from the tick\'s start, before Apps Script\'s six-minute limit ends it without a word). Not a refusal of the blob: tried again next tick. |
 | `TS-STK-01` | Product.gs:3524 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:3235 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:3241 | That variation has no warehouse on TikTok, so its stock cannot be changed. |

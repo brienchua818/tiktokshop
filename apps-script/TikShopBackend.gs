@@ -12493,6 +12493,11 @@ function autoDeployTick(e) {
     } catch (err) {
       console.error('sister-deploy: ' + err);
       result.sister = { status: 'error' };
+      // It never throws by design; if it ever does, the Log says so rather than only the execution log.
+      try {
+        logEvent_('sister-deploy', 'error', '', 'runSisterDeploy_ threw (a bug; nothing it did after that is known): ' +
+          String((err && err.message) || err).slice(0, 500), 'error', 1000);
+      } catch (ignored) { /* never throw from the trigger */ }
     }
   }
   return result;
@@ -13399,7 +13404,9 @@ function deployStatus_() {
     last_retry: s.lastRetryAt ? new Date(s.lastRetryAt).toISOString() : '',
     last_retry_rate_limited: !!s.lastRetryRateLimited,
     in_flight: !!s.inflight,
-    trigger: trigger
+    trigger: trigger,
+    // The Scheduler and the AWB Generator (Sister.gs): where the last run got to. Never the key.
+    sister: typeof sisterStatus_ === 'function' ? sisterStatus_() : null
   };
 }
 
@@ -15772,8 +15779,10 @@ function seedSkuCosts_(job) {
  * runOneOffJob_(). It never throws. With no key yet it makes one (and the
  * Drive file) first; once a day it checks the Drive file is still there and
  * writes a new one if it is not. Then at most ONE project with work per tick
- * (the run stays well inside six minutes), and only a scriptId on
- * SISTER_ALLOWED:
+ * (the run stops itself at SISTER_STOP_BY_MS, TS-SIS-36, before Apps Script's
+ * six-minute limit can kill it silently; every phase is saved to the state,
+ * and a run that was killed anyway is reported by the next), and only a
+ * scriptId on SISTER_ALLOWED:
  *
  *   preview  verify the blob, read the editor (HEAD), every web-app
  *            deployment and the version(s) they run, log what an apply would
@@ -15855,6 +15864,25 @@ var SISTER_CLAIM_MS = 7 * 60 * 1000;
 var SISTER_WRITE_BY_MS = 3 * 60 * 1000;
 /** A bigger blob is refused: about 4x the Scheduler's 800 KB. */
 var SISTER_MAX_BLOB_CHARS = 4 * 1024 * 1024;
+/**
+ * The time guard: past this long from the TICK's start (autoDeployTick's
+ * startedAt), a run stops itself (TS-SIS-36) between phases, every 1024
+ * keystream blocks, and before each write, rather than be killed by Apps
+ * Script at six minutes with no row written and its claim left standing.
+ * Leaves 1.5 minutes for an undo and the rows.
+ */
+var SISTER_STOP_BY_MS = 4.5 * 60 * 1000;
+/** After this many runs of one blob in a row stopped by the time guard, it is a refusal (with the back-off). */
+var SISTER_MAX_TIMEOUTS = 6;
+/** The silent returns ('none' on a manifest that vanished, a repository-check retry): at most one row per this long. */
+var SISTER_QUIET_LOG_MS = 60 * 60 * 1000;
+
+/**
+ * The run that holds the claim in THIS execution: { t0, phase, phaseStart,
+ * phases: [[name, ms]], scriptId }. Null outside one, so sisterOpen_ called
+ * on its own (tests, the editor) has no markers and no guard.
+ */
+var SISTER_RUN_ = null;
 
 /** Called by autoDeployTick when the code is current. Never throws; never returns the key. */
 function runSisterDeploy_(startedAt) {
@@ -15869,7 +15897,8 @@ function runSisterDeploy_(startedAt) {
       if (e && e.retry) return sisterManifestRetry_(e, Date.now());
       throw e;
     }
-    sisterManifestReached_();
+    sisterManifestReached_(manifest);
+    if (!manifest) sisterManifestGone_(Date.now());
     var listed = manifest ? manifest.projects : [];
     if (!key) return listed.length ? { status: 'nokey' } : { status: 'none', key: false };
     var state = readSisterState_();
@@ -15882,23 +15911,41 @@ function runSisterDeploy_(startedAt) {
       if (drift) idle.drift = drift;
       return idle;
     }
-    var claimed = updateSisterState_(function (s) {
-      if (s.busyUntil && s.busyUntil > now) return false;
-      s.busyUntil = now + SISTER_CLAIM_MS;
-    });
-    if (!claimed) return { status: 'busy' };
+    var claim = sisterClaim_(work, now, t0);
+    if (!claim || claim.busy) return { status: 'busy' };
+    var out = { status: 'error' };
+    SISTER_RUN_ = { t0: t0, phase: '', phaseStart: Date.now(), phases: [], scriptId: work.restore || work.p.scriptId };
     try {
-      if (work.restore) return sisterConverge_(work.restore, now);
+      if (work.restore) {
+        sisterPhase_('converge', true);
+        out = sisterConverge_(work.restore, now);
+        return out;
+      }
       try {
+        sisterPhase_('repo');
         checkRepoIdentity_(now);
       } catch (e) {
-        // GitHub's weather (rate limit, 5xx): asked again next tick, quietly.
-        if (e && e.retry) return { status: 'retry', code: codeOf_(e) };
+        if (e && e.outOfTime) { out = sisterOutOfTime_(work.p, e); return out; }
+        // GitHub's weather (rate limit, 5xx): asked again next tick; a row at most hourly.
+        if (e && e.retry) { out = sisterRepoRetry_(e, Date.now()); return out; }
         throw e;
       }
-      return sisterProject_(work.p, key, t0);
+      out = sisterProject_(work.p, key, t0);
+      return out;
     } finally {
-      saveSisterState_(function (s) { s.busyUntil = 0; });
+      var end = Date.now();
+      var phases = SISTER_RUN_ ? SISTER_RUN_.phases.concat(SISTER_RUN_.phase ? [[SISTER_RUN_.phase, end - SISTER_RUN_.phaseStart]] : []) : [];
+      SISTER_RUN_ = null;
+      saveSisterState_(function (s) {
+        s.busyUntil = 0;
+        if (s.run) {
+          s.run.phase = 'done';
+          s.run.phaseAt = end;
+          s.run.ms = end - t0;
+          s.run.phases = sisterPhasesText_(phases);
+          s.run.outcome = (out && out.status) || 'error';
+        }
+      });
     }
   } catch (e) {
     var line = '[' + codeOf_(e) + '] ' + (e && e.message ? e.message : e);
@@ -15914,6 +15961,118 @@ function runSisterDeploy_(startedAt) {
     } catch (ignored) { /* never throw into the deploy trigger */ }
     return { status: 'error', code: codeOf_(e) };
   }
+}
+
+/**
+ * Take the run's claim (busyUntil). Under the same write:
+ *   - a previous run that never finished (its phase is not 'done' and its
+ *     claim has expired: Apps Script killed it) is found, and reported in an
+ *     error row naming its last phase;
+ *   - a claim still held is reported in ONE 'busy' row per claim, so a stuck
+ *     claim is never silent for seven minutes;
+ *   - this run is recorded (state.run) for the phase markers and the status.
+ * Then a 'start' row. Returns { busy } or { ok }; null when the lock was busy.
+ */
+function sisterClaim_(work, now, t0) {
+  var p = work.p || null;
+  var scriptId = work.restore || p.scriptId;
+  var k = p ? sisterKeyOf_(p) : 'converge';
+  var mode = p ? p.mode : 'converge';
+  var killed = null;
+  var holder = null;
+  var logStart = true;
+  var got = updateSisterState_(function (s) {
+    if (s.busyUntil && s.busyUntil > now) {
+      if (s.busyLoggedFor === s.busyUntil) return false;
+      s.busyLoggedFor = s.busyUntil;
+      holder = { until: s.busyUntil, run: s.run ? JSON.parse(JSON.stringify(s.run)) : null };
+      return { busy: true };
+    }
+    var prev = s.run;
+    if (prev && prev.phase && prev.phase !== 'done') killed = JSON.parse(JSON.stringify(prev));
+    // A blob retried or deferred every tick (the CDN, GitHub's weather) says 'start' once an hour, not every five minutes.
+    if (!killed && prev && prev.key === k && (prev.outcome === 'retry' || prev.outcome === 'deferred') && s.startLoggedKey === k &&
+        s.startLoggedAt && now - s.startLoggedAt < SISTER_QUIET_LOG_MS) logStart = false;
+    if (logStart) { s.startLoggedAt = now; s.startLoggedKey = k; }
+    s.busyUntil = now + SISTER_CLAIM_MS;
+    s.busyLoggedFor = 0;
+    s.run = { scriptId: scriptId, name: SISTER_ALLOWED[scriptId] || '?', mode: mode, blob: p ? p.blob : '', build: p ? p.build : '',
+      key: k, startedAt: now, tickAt: t0, phase: 'claimed', phaseAt: now, ms: now - t0, phases: '', outcome: '' };
+    if (killed) {
+      s.lastError = ('[TS-SIS-36] previous run (started ' + sisterIso_(killed.startedAt) + ') never finished; last phase ' +
+        killed.phase).slice(0, 300);
+      s.lastErrorAt = now;
+    }
+    return { ok: true };
+  });
+  if (!got) return null;
+  var title = (SISTER_ALLOWED[scriptId] || '?') + ' (' + scriptId.slice(0, 8) + '…)' + (p ? ' build ' + p.build : '');
+  if (got.busy) {
+    var r = holder.run || {};
+    logEvent_('sister-deploy', 'busy', '', title + ': not started: another run holds the claim until ' + sisterIso_(holder.until) +
+      ' (' + (r.name || '?') + ' ' + (r.mode || '') + ', started ' + sisterIso_(r.startedAt) + ', phase ' + (r.phase || '?') +
+      ' at ' + Math.round((Number(r.ms) || 0) / 1000) + ' s). If it was killed, the claim lapses then and the next run ' +
+      'says where it stopped. One row per claim.', 'warn', 1000);
+    return got;
+  }
+  if (killed) {
+    logEvent_('sister-deploy', 'error', '', '[TS-SIS-36] previous run started ' + sisterIso_(killed.startedAt) + ' (' +
+      (killed.name || '?') + ' ' + (killed.mode || '') + (killed.blob ? ' ' + killed.blob : '') + ') never finished; last phase ' +
+      killed.phase + ' after ' + Math.round((Number(killed.ms) || 0) / 1000) + ' s (likely killed by the 6-min limit). ' +
+      'Phases done: ' + (killed.phases || 'none') + '. This run starts again.', 'error', 1000);
+  }
+  if (logStart) {
+    logEvent_('sister-deploy', 'start', '', title + ': ' + mode + (p ? ' of ' + p.blob : '') + ', claimed ' +
+      Math.round((now - t0) / 1000) + ' s into the tick.', 'ok', 1000);
+  }
+  return got;
+}
+
+/**
+ * The time guard stopped the run (TS-SIS-36). Not a refusal of the blob:
+ * logged, recorded, and tried again next tick (no hour back-off). After
+ * SISTER_MAX_TIMEOUTS in a row for one blob it is a refusal like any other.
+ */
+function sisterOutOfTime_(p, err) {
+  var k = sisterKeyOf_(p);
+  var st0 = (readSisterState_().projects || {})[p.scriptId] || {};
+  if (st0.timeoutKey === k && (Number(st0.timeoutCount) || 0) + 1 >= SISTER_MAX_TIMEOUTS) {
+    // Out of time SISTER_MAX_TIMEOUTS runs in a row: not the weather; a refusal, with the back-off.
+    err.message += ' (' + SISTER_MAX_TIMEOUTS + ' runs in a row: now a refusal)';
+    return sisterFailed_(p, err);
+  }
+  var count = 1;
+  var line = '[' + codeOf_(err) + '] ' + err.message;
+  saveSisterState_(function (s) {
+    s.projects = s.projects || {};
+    var st = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
+    count = st.timeoutKey === k ? (Number(st.timeoutCount) || 0) + 1 : 1;
+    st.timeoutKey = k;
+    st.timeoutCount = count;
+    st.lastError = line.slice(0, 300);
+    st.lastErrorAt = Date.now();
+  });
+  sisterLog_(p, 'timeout', line + ' (' + count + ' in a row; at ' + SISTER_MAX_TIMEOUTS + ' it is a refusal with the ' +
+    'hour back-off).' + sisterTimings_(), 'error');
+  return { status: 'timeout', code: codeOf_(err), count: count, phase: err.phase };
+}
+
+/** The repository check could not be made (GitHub's weather): retried next tick; a 'waiting' row at most hourly. */
+function sisterRepoRetry_(err, now) {
+  var logNow = false;
+  saveSisterState_(function (s) {
+    if (s.repoRetryLoggedAt && now - s.repoRetryLoggedAt < SISTER_QUIET_LOG_MS) return false;
+    s.repoRetryLoggedAt = now;
+    logNow = true;
+  });
+  var line = '[' + codeOf_(err) + '] ' + err.message;
+  if (logNow) {
+    logEvent_('sister-deploy', 'waiting', '', 'The repository check (is brienchua818/tiktokshop still this repository?) got no ' +
+      'answer from GitHub: ' + line + '. Nothing is deployed until it answers; asked again every tick, this row at most hourly.', 'warn', 1000);
+  } else {
+    console.warn('sister-deploy (will retry): ' + line);
+  }
+  return { status: 'retry', code: codeOf_(err) };
 }
 
 /**
@@ -15937,7 +16096,10 @@ function sisterNextWork_(listed, state, now) {
   return due.length ? { p: due[0] } : null;
 }
 
-/** The manifest could not be read (GitHub 0/429/5xx): retry next tick; one 'waiting' row after 30 minutes. */
+/**
+ * The manifest could not be read (GitHub 0/429/5xx): retry next tick; one
+ * 'waiting' row after 30 minutes, then one an hour while it lasts.
+ */
 function sisterManifestRetry_(err, now) {
   var warn = false;
   var since = now;
@@ -15946,7 +16108,10 @@ function sisterManifestRetry_(err, now) {
       s.manifestRetrySince = now;
       s.manifestRetryWarned = false;
     } else if (!s.manifestRetryWarned && now - s.manifestRetrySince >= SISTER_WAIT_WARN_MS) {
-      s.manifestRetryWarned = true;
+      s.manifestRetryWarned = now;
+      warn = true;
+    } else if (s.manifestRetryWarned && now - Number(s.manifestRetryWarned) >= SISTER_QUIET_LOG_MS) {
+      s.manifestRetryWarned = now;
       warn = true;
     }
     since = s.manifestRetrySince;
@@ -15960,10 +16125,93 @@ function sisterManifestRetry_(err, now) {
   return { status: 'retry', code: codeOf_(err) };
 }
 
-/** The manifest answered again: forget an outage (one state write, only when there was one). */
-function sisterManifestReached_() {
-  if (!readSisterState_().manifestRetrySince) return;
-  saveSisterState_(function (s) { s.manifestRetrySince = 0; s.manifestRetryWarned = false; });
+/**
+ * The manifest answered again: forget an outage (one state write, only when
+ * there was one), and remember once that a manifest has been seen, so a
+ * later 404 is a vanished manifest worth a row (sisterManifestGone_).
+ */
+function sisterManifestReached_(manifest) {
+  var s0 = readSisterState_();
+  var seen = !!(manifest && manifest.projects && manifest.projects.length) && !s0.manifestSeenAt;
+  if (!s0.manifestRetrySince && !seen) return;
+  saveSisterState_(function (s) {
+    s.manifestRetrySince = 0;
+    s.manifestRetryWarned = false;
+    if (seen) s.manifestSeenAt = Date.now();
+  });
+}
+
+/**
+ * DEPLOY.json answered 404 ('none'): quiet on a backend that never saw a
+ * manifest listing a project, but once one was seen, a row at most hourly,
+ * so a manifest that vanished (or a URL that broke) is not silent.
+ */
+function sisterManifestGone_(now) {
+  var s0 = readSisterState_();
+  if (!s0.manifestSeenAt || (s0.noneLoggedAt && now - s0.noneLoggedAt < SISTER_QUIET_LOG_MS)) return;
+  saveSisterState_(function (s) { s.noneLoggedAt = now; });
+  logEvent_('sister-deploy', 'none', '', 'apps-script/sister/DEPLOY.json answered 404 on main (it was there ' +
+    sisterIso_(s0.manifestSeenAt) + ' or later): nothing is deployed until it is back. This row at most hourly.', 'warn', 1000);
+}
+
+// ── where a run is: phase markers and the time guard ────────────────
+
+/**
+ * Enter phase `name`: the previous phase's time is recorded, the time guard
+ * checked (unless `noCheck`), and the phase saved to the SISTER_DEPLOY state
+ * (state.run) so a run Apps Script kills still says where it was. Cheap: one
+ * short-lock read-modify-write of one property. No-op outside a claimed run.
+ */
+function sisterPhase_(name, noCheck) {
+  var r = SISTER_RUN_;
+  if (!r) return;
+  var now = Date.now();
+  if (r.phase) r.phases.push([r.phase, now - r.phaseStart]);
+  r.phase = name;
+  r.phaseStart = now;
+  if (!noCheck) sisterCheckTime_(name);
+  var summary = sisterPhasesText_(r.phases);
+  try {
+    var saved = updateSisterState_(function (s) {
+      if (!s.run) return false;
+      s.run.phase = name;
+      s.run.phaseAt = now;
+      s.run.ms = now - r.t0;
+      s.run.phases = summary;
+    }, 500);
+    if (saved === undefined) console.warn('sister-deploy: phase ' + name + ' not saved (the lock was busy)');
+  } catch (e) {
+    console.warn('sister-deploy: phase ' + name + ' not saved: ' + String((e && e.message) || e).slice(0, 200));
+  }
+}
+
+/** Throws TS-SIS-36 when the claimed run is past SISTER_STOP_BY_MS from the tick's start. */
+function sisterCheckTime_(phase) {
+  var r = SISTER_RUN_;
+  if (!r) return;
+  var el = Date.now() - r.t0;
+  if (el <= SISTER_STOP_BY_MS) return;
+  throw fail_('TS-SIS-36', 'out of time in phase ' + phase + ' after ' + Math.round(el / 1000) + ' s (the run stops itself ' +
+    'at ' + (SISTER_STOP_BY_MS / 60000) + ' minutes from the tick\'s start, before Apps Script\'s six-minute limit ends it ' +
+    'without a word). Not a refusal of the blob: tried again next tick.', { outOfTime: true, phase: phase });
+}
+
+/** "fetch 120 ms, sha 31 ms, ..." for the rows. */
+function sisterPhasesText_(phases) {
+  return phases.map(function (x) { return x[0] + ' ' + x[1] + ' ms'; }).join(', ');
+}
+
+/** The phase timings so far, closing the current phase, as a row suffix: " [timings: ...; 2.4 s since the tick started]". */
+function sisterTimings_() {
+  var r = SISTER_RUN_;
+  if (!r) return '';
+  var now = Date.now();
+  var list = r.phases.concat(r.phase ? [[r.phase, now - r.phaseStart]] : []);
+  return ' [timings: ' + (sisterPhasesText_(list) || 'none') + '; ' + ((now - r.t0) / 1000).toFixed(1) + ' s since the tick started]';
+}
+
+function sisterIso_(ms) {
+  return ms ? new Date(Number(ms)).toISOString() : '?';
 }
 
 // ── the key ───────────────────────────────────────────────────────────
@@ -16164,43 +16412,287 @@ function sameBytes_(a, b) {
   return diff === 0;
 }
 
+// ── pure-JS SHA-256 / HMAC-SHA256 ─────────────────────────────────────
+//
+// Why not Utilities: the first real 1 MB preview was killed by the six-minute
+// limit inside the keystream. Each Utilities.computeHmacSha256Signature call
+// is a JS -> Java -> JS round trip of byte arrays; 24,000 of them (one per 32
+// bytes) plus million-element JS arrays took minutes. Here every keystream
+// block is two SHA-256 compressions on typed arrays with the HMAC key's
+// inner and outer states computed ONCE, so the bytes never leave JS. The
+// output is byte for byte HMAC-SHA256 (the Python vector test pins it).
+
+var SISTER_SHA_K_ = null;
+var SISTER_SHA_W_ = null;
+var SISTER_SHA_IV_ = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+
+function sisterShaTables_() {
+  if (SISTER_SHA_K_) return;
+  SISTER_SHA_K_ = new Int32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  SISTER_SHA_W_ = new Int32Array(64);
+}
+
+/** One SHA-256 compression of the 16 words already in W[0..15] into state H (Int32Array(8)). */
+function sisterShaRounds_(H, W) {
+  var K = SISTER_SHA_K_;
+  var t, x, y;
+  for (t = 16; t < 64; t++) {
+    x = W[t - 15];
+    y = W[t - 2];
+    W[t] = (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) + W[t - 7] +
+      (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10)) + W[t - 16] | 0;
+  }
+  var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+  var t1, t2;
+  for (t = 0; t < 64; t++) {
+    t1 = h + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + K[t] + W[t] | 0;
+    t2 = (((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c)) | 0;
+    h = g; g = f; f = e; e = d + t1 | 0; d = c; c = b; b = a; a = t1 + t2 | 0;
+  }
+  H[0] = H[0] + a | 0; H[1] = H[1] + b | 0; H[2] = H[2] + c | 0; H[3] = H[3] + d | 0;
+  H[4] = H[4] + e | 0; H[5] = H[5] + f | 0; H[6] = H[6] + g | 0; H[7] = H[7] + h | 0;
+}
+
+/** Compress the 64 bytes of `bytes` (Uint8Array or byte array; signed is fine) at offset `o` into H. */
+function sisterShaBlock_(H, bytes, o) {
+  var W = SISTER_SHA_W_;
+  for (var t = 0; t < 16; t++, o += 4) {
+    W[t] = ((bytes[o] & 255) << 24) | ((bytes[o + 1] & 255) << 16) | ((bytes[o + 2] & 255) << 8) | (bytes[o + 3] & 255);
+  }
+  sisterShaRounds_(H, W);
+}
+
+/**
+ * Finish a SHA-256 whose state H0 has already absorbed `prefixLen` bytes (a
+ * multiple of 64) over msg[from..to). Returns the 32-byte digest (Uint8Array).
+ */
+function sisterShaFinish_(H0, prefixLen, msg, from, to) {
+  var H = new Int32Array(H0);
+  var n = to - from;
+  var o = from;
+  for (; o + 64 <= to; o += 64) sisterShaBlock_(H, msg, o);
+  var rest = to - o;
+  var tail = new Uint8Array(rest + 9 > 64 ? 128 : 64);
+  for (var i = 0; i < rest; i++) tail[i] = msg[o + i] & 255;
+  tail[rest] = 0x80;
+  var bits = (prefixLen + n) * 8;
+  var L = tail.length;
+  tail[L - 1] = bits & 255;
+  tail[L - 2] = (bits >>> 8) & 255;
+  tail[L - 3] = (bits >>> 16) & 255;
+  tail[L - 4] = (bits >>> 24) & 255;
+  tail[L - 5] = Math.floor(bits / 4294967296) & 255;
+  for (i = 0; i < L; i += 64) sisterShaBlock_(H, tail, i);
+  var out = new Uint8Array(32);
+  for (i = 0; i < 8; i++) {
+    out[4 * i] = H[i] >>> 24; out[4 * i + 1] = (H[i] >>> 16) & 255; out[4 * i + 2] = (H[i] >>> 8) & 255; out[4 * i + 3] = H[i] & 255;
+  }
+  return out;
+}
+
+/** An HMAC-SHA256 key's inner and outer states, computed once: { i, o } (Int32Array(8) each). */
+function sisterHmacKey_(key) {
+  sisterShaTables_();
+  var k = key;
+  if (k.length > 64) k = sisterShaFinish_(new Int32Array(SISTER_SHA_IV_), 0, key, 0, key.length);
+  var ip = new Uint8Array(64);
+  var op = new Uint8Array(64);
+  for (var i = 0; i < 64; i++) {
+    var b = i < k.length ? k[i] & 255 : 0;
+    ip[i] = b ^ 0x36;
+    op[i] = b ^ 0x5c;
+  }
+  var hi = new Int32Array(SISTER_SHA_IV_);
+  var ho = new Int32Array(SISTER_SHA_IV_);
+  sisterShaBlock_(hi, ip, 0);
+  sisterShaBlock_(ho, op, 0);
+  return { i: hi, o: ho };
+}
+
+/** HMAC-SHA256 of msg[from..to) (whole msg when omitted) under a sisterHmacKey_ state. Uint8Array(32). */
+function sisterHmac_(st, msg, from, to) {
+  if (from == null) { from = 0; to = msg.length; }
+  var inner = sisterShaFinish_(st.i, 64, msg, from, to);
+  return sisterShaFinish_(st.o, 64, inner, 0, 32);
+}
+
+/**
+ * out[i] = ct[from + i] XOR keystream, where keystream block n is
+ * HMAC(Kenc, nonce | uint32be(n)). Two compressions per 32 bytes, no
+ * allocation in the loop. `check` (optional) is called every 1024 blocks.
+ */
+function sisterKeystreamXor_(st, nonce, ct, from, to, out, check) {
+  sisterShaTables_();
+  var W = SISTER_SHA_W_;
+  var H = new Int32Array(8);
+  var Hi = st.i, Ho = st.o;
+  var n0 = ((nonce[0] & 255) << 24) | ((nonce[1] & 255) << 16) | ((nonce[2] & 255) << 8) | (nonce[3] & 255);
+  var n1 = ((nonce[4] & 255) << 24) | ((nonce[5] & 255) << 16) | ((nonce[6] & 255) << 8) | (nonce[7] & 255);
+  var n2 = ((nonce[8] & 255) << 24) | ((nonce[9] & 255) << 16) | ((nonce[10] & 255) << 8) | (nonce[11] & 255);
+  var n3 = ((nonce[12] & 255) << 24) | ((nonce[13] & 255) << 16) | ((nonce[14] & 255) << 8) | (nonce[15] & 255);
+  var len = to - from;
+  for (var i = 0, n = 0; i < len; i += 32, n++) {
+    if ((n & 1023) === 0 && n && check) check();
+    // inner: 64 key bytes already absorbed, then nonce(16) | n(4), padded: 84 bytes = 672 bits
+    W[0] = n0; W[1] = n1; W[2] = n2; W[3] = n3; W[4] = n; W[5] = 0x80000000 | 0;
+    W[6] = 0; W[7] = 0; W[8] = 0; W[9] = 0; W[10] = 0; W[11] = 0; W[12] = 0; W[13] = 0; W[14] = 0; W[15] = 672;
+    H[0] = Hi[0]; H[1] = Hi[1]; H[2] = Hi[2]; H[3] = Hi[3]; H[4] = Hi[4]; H[5] = Hi[5]; H[6] = Hi[6]; H[7] = Hi[7];
+    sisterShaRounds_(H, W);
+    // outer: 64 key bytes, then the 32-byte inner digest, padded: 96 bytes = 768 bits
+    W[0] = H[0]; W[1] = H[1]; W[2] = H[2]; W[3] = H[3]; W[4] = H[4]; W[5] = H[5]; W[6] = H[6]; W[7] = H[7];
+    W[8] = 0x80000000 | 0; W[9] = 0; W[10] = 0; W[11] = 0; W[12] = 0; W[13] = 0; W[14] = 0; W[15] = 768;
+    H[0] = Ho[0]; H[1] = Ho[1]; H[2] = Ho[2]; H[3] = Ho[3]; H[4] = Ho[4]; H[5] = Ho[5]; H[6] = Ho[6]; H[7] = Ho[7];
+    sisterShaRounds_(H, W);
+    var end = len - i < 32 ? len - i : 32;
+    var o = from + i;
+    if (end === 32) {
+      for (var w = 0; w < 8; w++) {
+        var h = H[w], q = o + 4 * w, r = i + 4 * w;
+        out[r] = ct[q] ^ (h >>> 24);
+        out[r + 1] = ct[q + 1] ^ (h >>> 16);
+        out[r + 2] = ct[q + 2] ^ (h >>> 8);
+        out[r + 3] = ct[q + 3] ^ h;
+      }
+    } else {
+      for (var j = 0; j < end; j++) out[i + j] = ct[o + j] ^ (H[j >> 2] >>> (24 - 8 * (j & 3)));
+    }
+  }
+  return out;
+}
+
+/**
+ * Strict standard base64 (whitespace skipped, '=' padding only at the end)
+ * straight into a Uint8Array: no million-element JS array. Throws (plain Error) when it is not base64.
+ */
+function sisterBase64Bytes_(text) {
+  var map = new Int16Array(256);
+  var abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  var i;
+  for (i = 0; i < 256; i++) map[i] = -1;
+  for (i = 0; i < 64; i++) map[abc.charCodeAt(i)] = i;
+  map[32] = map[9] = map[10] = map[13] = map[12] = map[11] = -2;
+  map[61] = -3;
+  var s = String(text);
+  var out = new Uint8Array(Math.floor(s.length * 3 / 4) + 3);
+  var acc = 0, bits = 0, k = 0, pad = 0;
+  for (i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    var v = c < 256 ? map[c] : -1;
+    if (v >= 0) {
+      if (pad) throw new Error('data after "=" padding');
+      acc = (acc << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out[k++] = (acc >>> bits) & 255;
+      }
+    } else if (v === -3) {
+      pad++;
+    } else if (v !== -2) {
+      throw new Error('character ' + i + ' is not a base64 character');
+    }
+  }
+  if (pad > 2 || bits >= 6) throw new Error('its length or padding is wrong');
+  return out.subarray(0, k);
+}
+
+/**
+ * UTF-8 bytes (Uint8Array) to a string, in chunks. A malformed sequence
+ * becomes U+FFFD per maximal subpart, as the WHATWG decoder (and node's
+ * Buffer) does. Only a published, MAC-verified plaintext reaches it.
+ */
+function sisterUtf8_(b) {
+  var parts = [];
+  var buf = new Uint16Array(16388);
+  var n = 0;
+  var len = b.length;
+  for (var i = 0; i < len;) {
+    var c = b[i];
+    var cp;
+    if (c < 0x80) {
+      cp = c;
+      i++;
+    } else {
+      var need = 0, lo = 0x80, hi = 0xbf;
+      if (c >= 0xc2 && c <= 0xdf) { need = 1; cp = c & 0x1f; }
+      else if (c >= 0xe0 && c <= 0xef) { need = 2; cp = c & 0x0f; if (c === 0xe0) lo = 0xa0; if (c === 0xed) hi = 0x9f; }
+      else if (c >= 0xf0 && c <= 0xf4) { need = 3; cp = c & 0x07; if (c === 0xf0) lo = 0x90; if (c === 0xf4) hi = 0x8f; }
+      if (!need) {
+        cp = 0xfffd;
+        i++;
+      } else {
+        var j = 1;
+        for (; j <= need; j++) {
+          var d = i + j < len ? b[i + j] : -1;
+          if (d < lo || d > hi) break;
+          lo = 0x80;
+          hi = 0xbf;
+          cp = (cp << 6) | (d & 0x3f);
+        }
+        if (j <= need) cp = 0xfffd;
+        i += j;
+      }
+    }
+    if (cp > 0xffff) {
+      cp -= 0x10000;
+      buf[n++] = 0xd800 | (cp >> 10);
+      buf[n++] = 0xdc00 | (cp & 0x3ff);
+    } else {
+      buf[n++] = cp;
+    }
+    if (n >= 16384) {
+      parts.push(String.fromCharCode.apply(null, buf.subarray(0, n)));
+      n = 0;
+    }
+  }
+  if (n) parts.push(String.fromCharCode.apply(null, buf.subarray(0, n)));
+  return parts.join('');
+}
+
 /**
  * Verify and decrypt one blob (its base64 text). Returns the plaintext
- * string. Throws TS-SIS-03 / -04 when it is not a blob or the tag does not
- * verify; nothing is decrypted then.
+ * string. Throws TS-SIS-03 / -25 / -04 when it is not base64, not a blob, or
+ * the tag does not verify; nothing is decrypted then. Pure JS over typed
+ * arrays (see above); phase markers and the time guard (sisterPhase_,
+ * sisterCheckTime_) apply only inside a claimed run.
  */
 function sisterOpen_(keyBytes, base64Text) {
+  sisterPhase_('base64');
   var raw;
   try {
-    raw = Utilities.base64Decode(String(base64Text).replace(/\s+/g, ''));
+    raw = sisterBase64Bytes_(base64Text);
   } catch (e) {
-    throw fail_('TS-SIS-03', 'The blob is not base64: ' + String(e).slice(0, 100));
+    throw fail_('TS-SIS-03', 'The blob is not base64: ' + String((e && e.message) || e).slice(0, 100));
   }
   var magic = asciiBytes_(SISTER_MAGIC);
-  if (raw.length < magic.length + 16 + 32 || !sameBytes_(raw.slice(0, magic.length), magic)) {
+  if (raw.length < magic.length + 16 + 32 || !sameBytes_(raw.subarray(0, magic.length), magic)) {
     throw fail_('TS-SIS-25', 'The blob does not start with ' + SISTER_MAGIC + ', or is too short to be one.');
   }
-  var nonce = raw.slice(magic.length, magic.length + 16);
-  var ct = raw.slice(magic.length + 16, raw.length - 32);
-  var tag = raw.slice(raw.length - 32);
-  var kenc = hmac_(keyBytes, asciiBytes_('enc'));
-  var kmac = hmac_(keyBytes, asciiBytes_('mac'));
-  if (!sameBytes_(hmac_(kmac, nonce.concat(ct)), tag)) {
+  var key = sisterHmacKey_(keyBytes);
+  var kenc = sisterHmacKey_(sisterHmac_(key, asciiBytes_('enc')));
+  var kmac = sisterHmacKey_(sisterHmac_(key, asciiBytes_('mac')));
+  var ctFrom = magic.length + 16;
+  var ctTo = raw.length - 32;
+  sisterPhase_('mac');
+  // nonce | ct is one contiguous run of raw: hashed in place, never copied.
+  if (!sameBytes_(sisterHmac_(kmac, raw, magic.length, ctTo), raw.subarray(ctTo))) {
     throw fail_('TS-SIS-04', 'The blob\'s MAC does not verify: it was changed, damaged, or sealed with ' +
       'another key. Nothing was decrypted or deployed.');
   }
-  var pt = new Array(ct.length);
-  var block = nonce.concat([0, 0, 0, 0]);
-  for (var i = 0, n = 0; i < ct.length; i += 32, n++) {
-    block[16] = signedByte_(n >>> 24);
-    block[17] = signedByte_(n >>> 16);
-    block[18] = signedByte_(n >>> 8);
-    block[19] = signedByte_(n);
-    var ks = hmac_(kenc, block);
-    var end = Math.min(32, ct.length - i);
-    for (var j = 0; j < end; j++) pt[i + j] = signedByte_(ct[i + j] ^ ks[j]);
-  }
-  return Utilities.newBlob(pt).getDataAsString('UTF-8');
+  sisterPhase_('keystream');
+  var pt = new Uint8Array(ctTo - ctFrom);
+  sisterKeystreamXor_(kenc, raw.subarray(magic.length, ctFrom), raw, ctFrom, ctTo, pt,
+    function () { sisterCheckTime_('keystream'); });
+  sisterPhase_('parse');
+  return sisterUtf8_(pt);
 }
 
 // ── the manifest ───────────────────────────────────────────────────────
@@ -16285,7 +16777,14 @@ function sisterTitle_(p) {
 }
 
 function sisterLog_(p, action, detail, result) {
-  logEvent_('sister-deploy', action, '', sisterTitle_(p) + ': ' + detail, result, 3000);
+  var text = sisterTitle_(p) + ': ' + detail;
+  // A long row (a preview listing many files) is cut in the middle, so its timings at the end are kept.
+  var at = text.lastIndexOf(' [timings: ');
+  if (text.length > 3000 && at > 0) {
+    var tail = text.slice(at);
+    text = text.slice(0, 3000 - tail.length - 1) + '…' + tail;
+  }
+  logEvent_('sister-deploy', action, '', text, result, 3000);
 }
 
 function sisterHours_(ms) {
@@ -16299,6 +16798,7 @@ function sisterProject_(p, key, t0) {
   try {
     var verified = sisterVerifiedFiles_(p, key);
     var out = p.mode === 'apply' ? sisterApply_(p, verified, t0) : sisterPreview_(p, verified);
+    sisterPhase_('record', true);
     if (out.status === 'deferred') return sisterDeferred_(p);
     var now = Date.now();
     var saved = saveSisterState_(function (s) {
@@ -16311,6 +16811,8 @@ function sisterProject_(p, key, t0) {
       st.retryKey = '';
       st.deferKey = '';
       st.deferCount = 0;
+      st.timeoutKey = '';
+      st.timeoutCount = 0;
       if (p.mode === 'apply') {
         st.build = p.build;
         st.version = out.version;
@@ -16329,35 +16831,46 @@ function sisterProject_(p, key, t0) {
     return out;
   } catch (e) {
     if (e && e.retry) return sisterRetry_(p, e);
-    var reason = ('[' + codeOf_(e) + '] ' + (e && e.message ? e.message : e)).replace(/[.\s]*$/, '.');
-    var count = 1;
-    saveSisterState_(function (s) {
-      s.projects = s.projects || {};
-      var st = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
-      count = st.failed === k ? (Number(st.failCount) || 1) + 1 : 1;
-      st.failed = k;
-      st.failCount = count;
-      st.failedAt = Date.now();
-      st.lastError = reason.slice(0, 300);
-      st.deferCount = 0;
-    });
-    var tail;
-    if (count >= SISTER_MAX_FAILS) {
-      tail = ' ' + '[' + 'TS-SIS-30] ' + fail_('TS-SIS-30', 'Given up on this blob after ' + count + ' tries: it is not ' +
-        'tried again. Fix the cause, then publish again (a new blob starts over).').message;
-    } else {
-      tail = ' Tried again in ' + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + ' (try ' + count + ' of ' +
-        SISTER_MAX_FAILS + ').';
-    }
-    sisterLog_(p, p.mode === 'apply' ? 'refused' : 'preview', 'FAILED, nothing more done: ' + reason + tail, 'error');
-    return { status: count >= SISTER_MAX_FAILS ? 'gaveup' : 'failed', code: codeOf_(e) };
+    if (e && e.outOfTime) return sisterOutOfTime_(p, e);
+    return sisterFailed_(p, e);
   }
+}
+
+/** A refusal: recorded as failed for this blob, with the back-off (1 h, 2 h, 4 h) and the give-up. Logged. */
+function sisterFailed_(p, e) {
+  var k = sisterKeyOf_(p);
+  var reason = ('[' + codeOf_(e) + '] ' + (e && e.message ? e.message : e)).replace(/[.\s]*$/, '.');
+  var count = 1;
+  saveSisterState_(function (s) {
+    s.projects = s.projects || {};
+    var st = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
+    count = st.failed === k ? (Number(st.failCount) || 1) + 1 : 1;
+    st.failed = k;
+    st.failCount = count;
+    st.failedAt = Date.now();
+    st.lastError = reason.slice(0, 300);
+    st.lastErrorAt = Date.now();
+    st.deferCount = 0;
+    st.timeoutKey = '';
+    st.timeoutCount = 0;
+  });
+  var tail;
+  if (count >= SISTER_MAX_FAILS) {
+    tail = ' ' + '[' + 'TS-SIS-30] ' + fail_('TS-SIS-30', 'Given up on this blob after ' + count + ' tries: it is not ' +
+      'tried again. Fix the cause, then publish again (a new blob starts over).').message;
+  } else {
+    tail = ' Tried again in ' + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + ' (try ' + count + ' of ' +
+      SISTER_MAX_FAILS + ').';
+  }
+  sisterLog_(p, p.mode === 'apply' ? 'refused' : 'preview', 'FAILED, nothing more done: ' + reason + tail + sisterTimings_(), 'error');
+  return { status: count >= SISTER_MAX_FAILS ? 'gaveup' : 'failed', code: codeOf_(e) };
 }
 
 /**
  * Not a failure: the CDN served a DEPLOY.json and a blob that do not match
  * yet, or GitHub / Google did not answer before anything was written. Asked
- * again next tick; one 'waiting' row once it has lasted 30 minutes.
+ * again next tick; one 'waiting' row once it has lasted 30 minutes, then one
+ * an hour while it lasts.
  */
 function sisterRetry_(p, err) {
   var now = Date.now();
@@ -16372,7 +16885,11 @@ function sisterRetry_(p, err) {
       st.retrySince = now;
       st.retryWarned = false;
     } else if (!st.retryWarned && now - st.retrySince >= SISTER_WAIT_WARN_MS) {
-      st.retryWarned = true;
+      st.retryWarned = now;
+      warn = true;
+    } else if (st.retryWarned && now - Number(st.retryWarned) >= SISTER_QUIET_LOG_MS) {
+      // Still not over: once an hour, so a retry that lasts all evening is never silent.
+      st.retryWarned = now;
       warn = true;
     }
     since = st.retrySince || now;
@@ -16440,6 +16957,7 @@ function sisterVerifiedFiles_(p, key) {
       (key.fileId ? ', id ' + key.fileId : '') + ', whose text says "Fingerprint: ' + key.fp + '"). Publish again with ' +
       'that file\'s key. Nothing was decrypted.');
   }
+  sisterPhase_('fetch');
   var res = githubFetch_(SISTER_BLOB_BASE + p.blob);
   var status = res ? res.getResponseCode() : 0;
   if (status !== 200) {
@@ -16451,12 +16969,16 @@ function sisterVerifiedFiles_(p, key) {
   }
   var body = res.getContentText('UTF-8');
   if (body.length > SISTER_MAX_BLOB_CHARS) throw fail_('TS-SIS-10', p.blob + ' is ' + body.length + ' characters, over the limit.');
-  if (sha256Hex_(res.getContent()) !== p.blobSha256) {
+  sisterPhase_('sha');
+  // The text, hashed as UTF-8 by Utilities in one call: base64 is ASCII, so these are the bytes GitHub served,
+  // without the response's bytes as a million-element JS array.
+  if (textSha256_(body) !== p.blobSha256) {
     throw fail_('TS-SIS-11', p.blob + ' does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file ' +
       'for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not ' +
       'committed together).', { retry: true });
   }
   var plain = JSON.parse(sisterOpen_(key.bytes, body));
+  sisterPhase_('filehash');
   if (!plain || plain.format !== SISTER_FORMAT || plain.scriptId !== p.scriptId || plain.build !== p.build ||
       plain.mode !== p.mode || typeof plain.createdAt !== 'string' || !Array.isArray(plain.files) ||
       plain.keyFp !== key.fp) {
@@ -16635,7 +17157,9 @@ function sisterWebappSection_(files) {
  *   idProblem   the deployments are not the ones sealed in the blob (TS-SIS-20)
  */
 function sisterAssess_(p, verified, st) {
+  sisterPhase_('content');
   var head = sisterContent_(p);
+  sisterPhase_('deployments');
   var webApps = sisterWebApps_(p);
   var versions = [];
   webApps.forEach(function (d) { if (versions.indexOf(d.version) < 0) versions.push(d.version); });
@@ -16674,6 +17198,7 @@ function sisterAssess_(p, verified, st) {
   });
 
   var base = versions.length ? deployed[versions[0]] : head;
+  sisterPhase_('assess');
   return {
     head: head, webApps: webApps, versions: versions, deployed: deployed, base: base,
     plan: sisterNextFiles_(base, verified.files), headDrift: headDrift, handEdits: handEdits, idProblem: idProblem,
@@ -16738,7 +17263,7 @@ function sisterPreview_(p, verified) {
     (a.plan.changed.length ? a.plan.changed.join(', ') : 'nothing (already the same)') + ' [' + sizes.join('; ') + ']. ' +
     'Web-app deployments: ' + (sisterWebAppsText_(a.webApps) || 'none') + '. appsscript.json has a webapp section: ' +
     a.webapp + '. ' + (refusals.length ? 'An apply would ' + (blocking.length ? 'REFUSE' : 'go ahead') + ': ' +
-    refusals.join(' | ') + '. ' : 'An apply would go ahead. ') + 'Nothing changed.',
+    refusals.join(' | ') + '. ' : 'An apply would go ahead. ') + 'Nothing changed.' + sisterTimings_(),
     blocking.length || a.webapp !== 'yes' ? 'warn' : 'ok');
   return { status: 'previewed', files: a.base.length, deployments: a.webApps.length, refusals: refusals };
 }
@@ -16774,12 +17299,13 @@ function sisterApply_(p, verified, t0) {
   var live = sisterAlreadyLive_(p, a, newHashes);
   if (live) {
     sisterLog_(p, 'current', 'already live: every web-app deployment runs v' + live + ' ("sister-deploy ' + p.build +
-      '"), which holds these files. No version made, nothing moved.', 'ok');
+      '"), which holds these files. No version made, nothing moved.' + sisterTimings_(), 'ok');
     var liveMap = {};
     webApps.forEach(function (d) { liveMap[d.id] = live; });
     return { status: 'applied', version: live, moved: 0, createdAt: verified.createdAt, fileHashes: newHashes, deployments: liveMap };
   }
   if (Date.now() - t0 > SISTER_WRITE_BY_MS) return { status: 'deferred' };
+  sisterPhase_('write');
 
   if (a.handEdits.length) {
     sisterLog_(p, 'force', 'published with --force: overwriting what was changed by hand: ' + a.handEdits.join(', '), 'warn');
@@ -16817,7 +17343,9 @@ function sisterApply_(p, verified, t0) {
     err.retry = false; // past the first write: a refusal, never a quiet retry
     // The failure is in the Log before anything else is tried: a run cut off inside the undo still says why.
     sisterLog_(p, 'failed', '[' + codeOf_(err) + '] ' + err.message + ' | undoing: putting back what was live before ' +
-      'this blob (' + Object.keys(inf.deployed || {}).map(function (id) { return id + ' v' + inf.deployed[id]; }).join(', ') + ')', 'error');
+      'this blob (' + Object.keys(inf.deployed || {}).map(function (id) { return id + ' v' + inf.deployed[id]; }).join(', ') + ')' +
+      sisterTimings_(), 'error');
+    sisterPhase_('undo', true);
     var back = sisterPutBack_(p, inf, webApps, original);
     var found = back.notes;
     var allBack = back.allBack;
@@ -16835,6 +17363,7 @@ function sisterApply_(p, verified, t0) {
 
   try {
     if (headPlan.changed.length) {
+      sisterCheckTime_('write');
       var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: headPlan.files });
       if (!put.ok) throw fail_('TS-SIS-22', 'Could not save the files: ' + apiReason_(put));
     }
@@ -16843,6 +17372,7 @@ function sisterApply_(p, verified, t0) {
     version = sisterReusableVersion_(p, st, k, headPlan.files);
     var reused = !!version;
     if (!version) {
+      sisterPhase_('version');
       var ver = sisterApi_(p.scriptId, 'post', '/versions', { description: 'sister-deploy ' + p.build });
       version = ver.ok && ver.body ? Number(ver.body.versionNumber) || 0 : 0;
       if (!version) {
@@ -16860,6 +17390,7 @@ function sisterApply_(p, verified, t0) {
         moved.push({ dep: d, from: Number((inf.deployed || {})[d.id]) || d.version, to: version, already: true });
         return;
       }
+      sisterPhase_('move');
       var r = sisterMove_(p, d, version);
       if (!r.ok) throw fail_('TS-SIS-24', 'Could not move web-app deployment ' + d.id + ' to version ' + version + ': ' + apiReason_(r));
       moved.push({ dep: d, from: d.version, to: version });
@@ -16872,6 +17403,7 @@ function sisterApply_(p, verified, t0) {
   sisterLog_(p, 'deploy', 'every web-app deployment moved: ' +
     moved.map(function (m) { return m.dep.id + ' v' + m.from + '->v' + m.to; }).join(', '), 'ok');
   try {
+    sisterPhase_('readback', true);
     sisterReadBack_(p, verified.files, webApps, version);
   } catch (e) {
     // Every deployment has moved: a read-back trouble is reported, never a failed deploy.
@@ -16965,7 +17497,7 @@ function sisterReadBack_(p, files, webApps, version) {
   });
   sisterLog_(p, 'readback', problems.length ? '[TS-SIS-33] ' + fail_('TS-SIS-33', 'MISMATCH: ' + problems.join('; ')).message :
     'confirmed: ' + files.length + ' files hash as published, ' + webApps.length + ' web-app deployments on v' + version +
-    ' with their /exec URLs unchanged' + (notes.length ? ' (' + notes.join('; ') + ')' : ''), problems.length ? 'error' : 'ok');
+    ' with their /exec URLs unchanged' + (notes.length ? ' (' + notes.join('; ') + ')' : '') + sisterTimings_(), problems.length ? 'error' : 'ok');
   return problems;
 }
 
@@ -17152,6 +17684,53 @@ function sisterDriftCheck_(now) {
   } catch (e) {
     console.warn('sister-deploy drift check: ' + String((e && e.message) || e).slice(0, 200));
     return null;
+  }
+}
+
+// ── for the About screen (deployStatus_) ──────────────────────────────
+
+/**
+ * The sister block of deployStatus_: the claim, where the last run got to,
+ * the last error, and per project done / failed / last error. Built from
+ * named fields only, so nothing else in the state (and never the key, which
+ * is not in it) reaches the app.
+ */
+function sisterStatus_() {
+  try {
+    var s = readSisterState_();
+    var run = s.run || null;
+    var projects = {};
+    Object.keys(s.projects || {}).forEach(function (id) {
+      if (!sisterAllowed_(id)) return;
+      var st = s.projects[id] || {};
+      projects[SISTER_ALLOWED[id]] = {
+        script_id: id,
+        done: st.done || '',
+        done_at: st.doneAt ? sisterIso_(st.doneAt) : '',
+        failed: st.failed || '',
+        fail_count: Number(st.failCount) || 0,
+        failed_at: st.failedAt ? sisterIso_(st.failedAt) : '',
+        last_error: st.lastError || '',
+        timeouts: Number(st.timeoutCount) || 0,
+        in_flight: !!st.inflight,
+        version: Number(st.version) || 0
+      };
+    });
+    return {
+      busy_until: s.busyUntil && s.busyUntil > Date.now() ? sisterIso_(s.busyUntil) : '',
+      run: run ? {
+        project: run.name || '', mode: run.mode || '', blob: run.blob || '', build: run.build || '',
+        started_at: run.startedAt ? sisterIso_(run.startedAt) : '',
+        phase: run.phase || '', phase_at: run.phaseAt ? sisterIso_(run.phaseAt) : '',
+        ms: Number(run.ms) || 0, phases: run.phases || '', outcome: run.outcome || ''
+      } : null,
+      last_error: s.lastError || '',
+      last_error_at: s.lastErrorAt ? sisterIso_(s.lastErrorAt) : '',
+      key_fp: s.keyFp || '',
+      projects: projects
+    };
+  } catch (e) {
+    return { error: String((e && e.message) || e).slice(0, 200) };
   }
 }
 
@@ -18016,4 +18595,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '1ef017d-dirty 2026-12-09';
+var BACKEND_BUILD = 'e141e32-dirty 2026-12-09';

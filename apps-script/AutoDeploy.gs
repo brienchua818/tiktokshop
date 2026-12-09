@@ -180,6 +180,11 @@ function autoDeployTick(e) {
     } catch (err) {
       console.error('sister-deploy: ' + err);
       result.sister = { status: 'error' };
+      // It never throws by design; if it ever does, the Log says so rather than only the execution log.
+      try {
+        logEvent_('sister-deploy', 'error', '', 'runSisterDeploy_ threw (a bug; nothing it did after that is known): ' +
+          String((err && err.message) || err).slice(0, 500), 'error', 1000);
+      } catch (ignored) { /* never throw from the trigger */ }
     }
   }
   return result;
@@ -1086,6 +1091,8 @@ function deployStatus_() {
     last_retry: s.lastRetryAt ? new Date(s.lastRetryAt).toISOString() : '',
     last_retry_rate_limited: !!s.lastRetryRateLimited,
     in_flight: !!s.inflight,
-    trigger: trigger
+    trigger: trigger,
+    // The Scheduler and the AWB Generator (Sister.gs): where the last run got to. Never the key.
+    sister: typeof sisterStatus_ === 'function' ? sisterStatus_() : null
   };
 }

@@ -311,6 +311,7 @@ const sandbox = stubs + src + `
     runSisterDeploy_, sisterOpen_, bytesOfHex_, ensureSisterKey_, readSisterState_, sisterKeyFp_,
     SISTER_MANIFEST_URL, SISTER_BLOB_BASE, SISTER_KEY_PROP, SISTER_STATE_KEY, SISTER_KEY_FILE_NAME, SISTER_ALLOWED,
     SISTER_RETRY_MS, SISTER_WAIT_WARN_MS, SISTER_DRIFT_EVERY_MS, SISTER_WRITE_BY_MS, SISTER_MAX_FAILS,
+    SISTER_STOP_BY_MS, SISTER_MAX_TIMEOUTS, SISTER_QUIET_LOG_MS,
     // Factories and the one-file-per-factory export queue (9 Dec).
     factoryRowsFromValues_, factoryIndex_, titlePrefix_, resolveFactory_, factoryTable_, withFactories_,
     summaryWithFactories_, factoriesForClient_, defaultFactoryRows_, FACTORY_DEFAULTS, FACTORIES_HEADERS, UNASSIGNED_FACTORY,
@@ -12206,7 +12207,9 @@ console.log('\nword pad')
     w.enc = enc
     w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
     w.writes = () => w.api().filter((c) => c.method !== 'get')
-    w.rows = () => w.logRows.filter((r) => r[1] === 'sister-deploy')
+    // The 'start' row each claimed run writes (and its tests) are checked through allRows(); rows() is the rest.
+    w.allRows = () => w.logRows.filter((r) => r[1] === 'sister-deploy')
+    w.rows = () => w.allRows().filter((r) => r[2] !== 'start')
     w.state = () => JSON.parse(authState.props[gs.SISTER_STATE_KEY] || '{}')
     return w
   }
@@ -13074,6 +13077,304 @@ console.log('\nword pad')
     for (const want of ['delete that property by hand', 'NEW Drive file', 'STALE', 'fingerprint', 'TS-SIS-27']) {
       if (t01.indexOf(want) < 0) throw new Error('TS-SIS-01 text lacks ' + want)
     }
+  })
+
+  // ── 10 Dec: the first real 1 MB preview went silent (killed by the six-minute limit in the keystream) ──
+  const L = (name) => gs.__lookup(name)
+  const realNow = Date.now
+  const bigFiles = (kb) => [{ name: 'Code', type: 'SERVER_JS', source: ('function big() { return "café ✓"; }\r\n').repeat(Math.ceil(kb * 1024 / 38)) },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>new create</p>' }]
+  // Jump the clock the moment a phase marker for `phase` is saved to the state (as the run would see time pass in it).
+  function jumpAtPhase(phase, ms) {
+    const plain = authState.props
+    let jumped = false
+    authState.props = new Proxy(plain, { set(t, k, v) {
+      t[k] = v
+      if (!jumped && k === gs.SISTER_STATE_KEY) {
+        const run = JSON.parse(v).run
+        if (run && run.phase === phase) { jumped = true; Date.now = () => realNow() + ms }
+      }
+      return true
+    } })
+    return () => { authState.props = plain; Date.now = realNow; return jumped }
+  }
+
+  check('sister speed: the pure-JS HMAC-SHA256 is node\'s, byte for byte, at every padding edge and for a long key', () => {
+    const mk = L('sisterHmacKey_'), mac = L('sisterHmac_')
+    for (const keyLen of [0, 1, 32, 64, 65, 200]) {
+      const k = crypto.randomBytes(keyLen)
+      const st = mk(new Uint8Array(k))
+      for (const n of [0, 1, 20, 31, 32, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000, 4097]) {
+        const m = crypto.randomBytes(n)
+        eq(Buffer.from(mac(st, new Uint8Array(m))).toString('hex'), hmac(k, m).toString('hex'), keyLen + '/' + n)
+      }
+    }
+    // signed bytes (Utilities' shape) for the key and a sub-range of a bigger buffer
+    const k = crypto.randomBytes(32), m = crypto.randomBytes(300)
+    const signed = Array.from(k).map((b) => (b > 127 ? b - 256 : b))
+    eq(Buffer.from(mac(mk(signed), new Uint8Array(m), 7, 250)).toString('hex'), hmac(k, m.subarray(7, 250)).toString('hex'))
+  })
+
+  check('sister speed: the keystream is HMAC(Kenc, nonce | uint32be(i)) for whole and partial blocks; the guard runs every 1024 blocks', () => {
+    const kenc = crypto.randomBytes(32), nonce = crypto.randomBytes(16)
+    for (const n of [0, 1, 31, 32, 33, 64, 1000, 32 * 1024 + 5]) {
+      const ct = crypto.randomBytes(n + 9)
+      const out = new Uint8Array(n)
+      let checks = 0
+      L('sisterKeystreamXor_')(L('sisterHmacKey_')(new Uint8Array(kenc)), new Uint8Array(nonce), new Uint8Array(ct), 4, 4 + n, out, () => checks++)
+      const want = Buffer.alloc(n)
+      for (let i = 0, b = 0; i < n; i += 32, b++) {
+        const c = Buffer.alloc(4); c.writeUInt32BE(b)
+        const ks = hmac(kenc, Buffer.concat([nonce, c]))
+        for (let j = 0; j < 32 && i + j < n; j++) want[i + j] = ct[4 + i + j] ^ ks[j]
+      }
+      eq(Buffer.from(out).toString('hex'), want.toString('hex'), String(n))
+      eq(checks, Math.max(0, Math.floor((Math.ceil(n / 32) - 1) / 1024)), 'checks at ' + n)
+    }
+  })
+
+  check('sister speed: base64 straight to bytes (whitespace skipped, strict), UTF-8 back to text exactly as Buffer does', () => {
+    const b64 = L('sisterBase64Bytes_'), utf8 = L('sisterUtf8_')
+    for (const n of [0, 1, 2, 3, 4, 5, 100, 1001]) {
+      const b = crypto.randomBytes(n)
+      eq(Buffer.from(b64(b.toString('base64').replace(/(.{7})/g, '$1\r\n '))).toString('hex'), b.toString('hex'), String(n))
+    }
+    for (const bad of ['QUJD!', 'QQ==QQ', 'Q', 'QUJD====', 'QUJé']) {
+      let err = null
+      try { gs.sisterOpen_(key(), bad) } catch (e) { err = e }
+      eq(err && err.code, 'TS-SIS-03', bad)
+    }
+    const text = 'a\r\nb café ✓ 送货 😀 \u0000 end' + 'x'.repeat(40000) + '😀'
+    eq(utf8(new Uint8Array(Buffer.from(text, 'utf8'))), text)
+    for (const raw of [[0xff], [0xc3], [0xe2, 0x9c], [0xed, 0xa0, 0x80], [0xc0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0x61, 0x80, 0x62],
+      [0xe0, 0x80, 0x80], [0xf0, 0x80, 0x80, 0x80], [0xe2, 0x41], [0xf0, 0x9f, 0x98], [0xf5, 0x80]]) {
+      eq(utf8(new Uint8Array(raw)), Buffer.from(raw).toString('utf8'), JSON.stringify(raw))
+    }
+  })
+
+  check('sister speed: no Utilities call per block, no getContent() byte array, no base64Decode array on the hot path', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    const open = src.slice(src.indexOf('function sisterOpen_'), src.indexOf('// ── the manifest'))
+    for (const bad of ['Utilities.', 'hmac_(', 'newBlob', 'base64Decode', '.concat(']) {
+      if (open.indexOf(bad) >= 0) throw new Error('sisterOpen_ uses ' + bad)
+    }
+    const files = src.slice(src.indexOf('function sisterVerifiedFiles_'), src.indexOf('function sisterApi_'))
+    if (files.indexOf('getContent()') >= 0) throw new Error('the blob is hashed through getContent()')
+    if (files.indexOf('textSha256_(body) !== p.blobSha256') < 0) throw new Error('the blob text is not hashed with computeDigest(text, UTF_8)')
+  })
+
+  check('sister speed: a 1 MB blob verifies and decrypts in node well inside the budget, and under 3 s with --jitless', () => {
+    const big = JSON.stringify({ s: 'function f() { return "café ✓ 送货"; }\r\n'.repeat(26000) })
+    const enc = seal(KEY_HEX, big)
+    const t = process.hrtime.bigint()
+    eq(gs.sisterOpen_(key(), enc), big)
+    const ms = Number(process.hrtime.bigint() - t) / 1e6
+    if (ms > 1500) throw new Error('1 MB took ' + ms.toFixed(0) + ' ms in node (JIT)')
+    const out = require('child_process').execFileSync(process.execPath, ['--jitless', path.join(__dirname, 'sister-bench.cjs'), String(1024 * 1024)],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const r = JSON.parse(out.trim().split('\n').pop())
+    eq([r.bytes, r.jitless], [1048576, true])
+    if (r.ms >= 3000) throw new Error('1 MB took ' + r.ms + ' ms --jitless: ' + out)
+    console.log('         ' + Buffer.byteLength(big) + ' bytes in ' + ms.toFixed(0) + ' ms (JIT); 1 MB --jitless ' + r.ms + ' ms ' + r.phases)
+  })
+
+  check('sister visibility: a claimed run logs a start row, saves every phase while it holds the claim, and times them in the row', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    const seen = []
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => { const r = w.state().run; seen.push([r && r.phase, w.state().busyUntil > Date.now()]); return real(url, opt) } })
+    eq(gs.runSisterDeploy_(Date.now() - 12000).status, 'previewed')
+    const start = w.allRows().filter((x) => x[2] === 'start')
+    eq(start.length, 1)
+    eq(/Scheduler \(1xXu1aHk…\) build abc1234 2026-12-09: preview of scheduler\.enc, claimed 1[12] s into the tick\./.test(start[0][4]), true, start[0][4])
+    eq(w.allRows()[0][2], 'start', 'first')
+    // the blob fetch ran in phase 'fetch', the reads in 'content' / 'deployments', all while the claim was held
+    eq(seen.filter((x) => x[0]).map((x) => x.join(':')), ['fetch:true', 'content:true', 'deployments:true', 'deployments:true'])
+    const run = w.state().run
+    eq([run.phase, run.outcome, run.mode, run.blob, run.name], ['done', 'previewed', 'preview', 'scheduler.enc', 'Scheduler'])
+    const names = run.phases.split(', ').map((x) => x.split(' ')[0])
+    for (const want of ['repo', 'fetch', 'sha', 'base64', 'mac', 'keystream', 'parse', 'filehash', 'content', 'deployments', 'assess']) {
+      if (names.indexOf(want) < 0) throw new Error('no phase ' + want + ' in ' + run.phases)
+    }
+    eq(run.ms >= 12000, true)
+    eq(/\[timings: repo \d+ ms, fetch \d+ ms, sha \d+ ms, base64 \d+ ms, mac \d+ ms, keystream \d+ ms, parse \d+ ms, filehash \d+ ms, content \d+ ms, deployments \d+ ms, assess \d+ ms; 1[23]\.\d s since the tick started\]$/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(w.state().busyUntil, 0)
+  })
+
+  check('sister visibility: applied and failed rows carry the timings too', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    eq(/confirmed: .*\[timings: .*keystream \d+ ms.*move \d+ ms.*readback \d+ ms; \d+\.\d s since the tick started\]$/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    const good = blobFor({}); const raw = Buffer.from(good.replace(/\s+/g, ''), 'base64'); raw[60] ^= 4
+    const w2 = sisterWorld({ enc: raw.toString('base64') })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04')
+    eq(/FAILED.*TS-SIS-04.*\[timings: .*mac \d+ ms; /.test(w2.rows()[0][4]), true, w2.rows()[0][4])
+    eq(w2.state().run.outcome, 'failed')
+  })
+
+  check('sister visibility: a run Apps Script killed mid-phase is reported by the next run: last phase, when, how far in', () => {
+    // The state as a killed run leaves it: snapshot taken INSIDE the run (phase 'content', claim held), never finished.
+    const w = sisterWorld({ mode: 'preview' })
+    let snap = null
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => { if (!snap && /\/content$/.test(url)) snap = authState.props[gs.SISTER_STATE_KEY]; return real(url, opt) } })
+    gs.runSisterDeploy_(Date.now() - 200000)
+    gs.__setUrlFetch({ fetch: real })
+    const killed = JSON.parse(snap)
+    eq([killed.run.phase, killed.busyUntil > Date.now()], ['content', true])
+    // its claim still holds: one busy row, then quiet
+    authState.props[gs.SISTER_STATE_KEY] = snap
+    w.logRows.length = 0
+    eq(gs.runSisterDeploy_().status, 'busy')
+    eq(gs.runSisterDeploy_().status, 'busy')
+    eq(w.allRows().map((x) => [x[2], x[5]]), [['busy', 'warn']])
+    eq(/another run holds the claim until .*Scheduler preview, started .*phase content at 20\d s/.test(w.allRows()[0][4]), true, w.allRows()[0][4])
+    // the claim lapses (seven minutes): the next run says where the killed one stopped, then does its work
+    setState((s) => { s.busyUntil = Date.now() - 1 })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    const err = w.allRows().filter((x) => x[2] === 'error')
+    eq(err.length, 1)
+    eq(/^\[TS-SIS-36\] previous run started \d{4}-\d\d-\d\dT[\d:.]+Z \(Scheduler preview scheduler\.enc\) never finished; last phase content after 20\d s \(likely killed by the 6-min limit\)\. Phases done: repo \d+ ms, .*keystream \d+ ms/.test(err[0][4]), true, err[0][4])
+    eq(err[0][5], 'error')
+    eq(w.allRows().map((x) => x[2]), ['busy', 'error', 'start', 'preview'])
+    eq(/never finished/.test(w.state().lastError), true)
+    // and not again: that run finished
+    setState((s) => { s.projects[SCHED].done = '' })
+    gs.runSisterDeploy_()
+    eq(w.allRows().filter((x) => x[2] === 'error').length, 1)
+  })
+
+  check('sister visibility: a new stuck claim gets its own busy row; a claim released normally is no killed run', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    setState((s) => { s.busyUntil = Date.now() + 60000; s.run = { name: 'Scheduler', mode: 'preview', phase: 'mac', ms: 5000, startedAt: Date.now() } })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    setState((s) => { s.busyUntil = Date.now() + 90000 })
+    gs.runSisterDeploy_()
+    eq(w.allRows().map((x) => x[2]), ['busy', 'busy'])
+    setState((s) => { s.busyUntil = 0; s.run.phase = 'done' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    eq(w.allRows().filter((x) => x[2] === 'error').length, 0)
+  })
+
+  check('sister time guard: out of time in the keystream: TS-SIS-36 row, claim released, NOT the hour back-off; next tick goes ahead', () => {
+    const files = bigFiles(80)
+    const w = sisterWorld({ mode: 'preview', files })
+    const undo = jumpAtPhase('keystream', gs.SISTER_STOP_BY_MS + 1000)
+    let r
+    try { r = gs.runSisterDeploy_() } finally { eq(undo(), true, 'the clock jumped in the keystream') }
+    eq([r.status, r.code, r.phase], ['timeout', 'TS-SIS-36', 'keystream'])
+    eq(w.api().length, 0, 'nothing read from the project')
+    const row = w.rows().filter((x) => x[2] === 'timeout')[0]
+    eq(/^Scheduler .*: \[TS-SIS-36\] out of time in phase keystream after 27\d s .*tried again next tick\. \(1 in a row; .*\[timings: .*mac \d+ ms, keystream \d+ ms; /.test(row[4]), true, row[4])
+    eq(row[5], 'error')
+    eq([sched(w).failed, sched(w).timeoutCount, w.state().busyUntil, w.state().run.phase, w.state().run.outcome], [undefined, 1, 0, 'done', 'timeout'])
+    eq(/TS-SIS-36/.test(sched(w).lastError), true)
+    eq(gs.runSisterDeploy_().status, 'previewed', 'the very next tick, not an hour later')
+    eq(sched(w).timeoutCount, 0)
+  })
+
+  check('sister time guard: between phases and before each write: a tick already 4.5 min in stops at once; a late write is undone', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    eq(/var SISTER_STOP_BY_MS = 4\.5 \* 60 \* 1000;/.test(src), true)
+    const w = sisterWorld()
+    const r = gs.runSisterDeploy_(Date.now() - gs.SISTER_STOP_BY_MS - 1000)
+    eq([r.status, r.code, r.phase], ['timeout', 'TS-SIS-36', 'repo'])
+    eq(w.calls.filter((c) => c.url === gs.SISTER_BLOB_BASE + 'scheduler.enc').length, 0)
+    // past the content PUT, the clock runs out before the version: nothing more is written, the PUT is undone
+    let jumped = false
+    const w2 = sisterWorld({ fail: (k) => {
+      if (k === 'put /content' && !jumped) { jumped = true; Date.now = () => realNow() + gs.SISTER_STOP_BY_MS + 1000 }
+      return false
+    } })
+    let r2
+    try { r2 = gs.runSisterDeploy_() } finally { Date.now = realNow }
+    eq([r2.status, r2.phase], ['timeout', 'version'])
+    eq(w2.writes().filter((c) => c.method === 'post').length, 0, 'no version made')
+    eq(w2.writes().filter((c) => /\/deployments\//.test(c.url)).length, 0, 'nothing moved')
+    eq(w2.puts.length, 2, 'the PUT, and the undo putting the files back')
+    eq(w2.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq([sched(w2).inflight, sched(w2).failed, w2.state().busyUntil], [null, undefined, 0])
+    eq(w2.rows().map((x) => x[2]), ['content', 'failed', 'undo', 'timeout'])
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister time guard: the same blob out of time SISTER_MAX_TIMEOUTS runs in a row becomes a refusal with the back-off', () => {
+    const w = sisterWorld()
+    const late = () => Date.now() - gs.SISTER_STOP_BY_MS - 1000
+    for (let i = 1; i < gs.SISTER_MAX_TIMEOUTS; i++) eq(gs.runSisterDeploy_(late()).status, 'timeout', String(i))
+    const r = gs.runSisterDeploy_(late())
+    eq([r.status, r.code], ['failed', 'TS-SIS-36'])
+    eq(sched(w).failed, DONE(w))
+    eq(gs.runSisterDeploy_().status, 'current', 'backing off')
+  })
+
+  check('sister visibility: retries are never silent for long: the CDN and manifest waits repeat hourly, the repository check logs hourly', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, 'x' + w.enc]
+    gs.runSisterDeploy_()
+    setState((s) => { s.projects[SCHED].retrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().length, 1)
+    setState((s) => { s.projects[SCHED].retryWarned -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => x[2]), ['waiting', 'waiting'])
+    eq(w.allRows().filter((x) => x[2] === 'start').length, 1, 'start once an hour while it retries, not every tick')
+    // the manifest
+    const w2 = sisterWorld()
+    w2.manifestHook = () => [502, 'bad gateway']
+    gs.runSisterDeploy_()
+    setState((s) => { s.manifestRetrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    setState((s) => { s.manifestRetryWarned -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w2.rows().map((x) => x[2]), ['waiting', 'waiting'])
+    // the repository check (it was silent): a row at once, then at most hourly
+    const w3 = sisterWorld({ mode: 'preview' })
+    authState.props.AUTO_DEPLOY = JSON.stringify({ repoCheckedAt: 0 })
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => (url === gs.DEPLOY_REPO_API_URL ? { getResponseCode: () => 503, getContentText: () => 'busy' } : real(url, opt)) })
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w3.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/repository check.*TS-DEP-19.*HTTP 503.*at most hourly/.test(w3.rows()[0][4]), true, w3.rows()[0][4])
+    setState((s) => { s.repoRetryLoggedAt -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w3.rows().length, 2)
+    gs.__setUrlFetch({ fetch: real })
+  })
+
+  check('sister visibility: DEPLOY.json answering 404 after a manifest was seen is a row at most hourly; never seen: quiet', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    eq(w.state().manifestSeenAt > 0, true)
+    w.manifest = null
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(w.rows().filter((x) => x[2] === 'none').map((x) => x[5]), ['warn'])
+    eq(/DEPLOY\.json answered 404 on main/.test(w.rows().slice(-1)[0][4]), true)
+    setState((s) => { s.noneLoggedAt -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().filter((x) => x[2] === 'none').length, 2)
+    const w2 = sisterWorld({ manifest: null })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w2.rows().length, 0)
+  })
+
+  check('sister visibility: autoDeployTick logs a runSisterDeploy_ that throws; deployStatus_ has a sister block without the key', () => {
+    const src = fs.readFileSync(path.join(DIR, 'AutoDeploy.gs'), 'utf8')
+    const body = src.slice(src.indexOf('function autoDeployTick'), src.indexOf('function runningBuild_'))
+    if (!/result\.sister = \{ status: 'error' \};\s*\/\/[^\n]*\n\s*try \{\s*logEvent_\('sister-deploy', 'error'/.test(body)) throw new Error(body)
+    const w = sisterWorld()
+    setState((s) => { s.projects = { [SCHED]: { failed: 'x|apply|y', failCount: 2, lastError: '[TS-SIS-04] bad', failedAt: Date.now() } } })
+    gs.runSisterDeploy_()
+    const st = gs.deployStatus_().sister
+    eq([st.run.project, st.run.mode, st.run.phase, st.run.outcome, st.busy_until], ['Scheduler', 'apply', 'done', 'applied', ''])
+    eq(/keystream \d+ ms/.test(st.run.phases), true)
+    eq([st.projects.Scheduler.done, st.projects.Scheduler.failed, st.projects.Scheduler.version], [DONE(w), '', 51])
+    eq(typeof st.projects.Scheduler.done_at, 'string')
+    eq(JSON.stringify(gs.deployStatus_()).indexOf(KEY_HEX), -1, 'never the key')
+    setState((s) => { s.busyUntil = Date.now() + 60000; s.run.phase = 'keystream' })
+    eq([!!gs.deployStatus_().sister.busy_until, gs.deployStatus_().sister.run.phase], [true, 'keystream'])
   })
 
   gs.__setSheetImpl(savedSheetSister)

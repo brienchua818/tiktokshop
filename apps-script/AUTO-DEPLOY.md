@@ -242,11 +242,42 @@ in `SISTER_ALLOWED`, one project per tick:
 right after a merge DEPLOY.json and a blob may not match, or the blob may 404.
 That, and GitHub or Google answering 0/429/5xx before anything was written, is
 tried again next tick, quietly; one `waiting` row (warn) if it lasts 30
-minutes. A real refusal (bad MAC, wrong key, wrong project or build, an API
+minutes, then one an hour while it lasts (the repository check's own retry:
+a row at once, then hourly). A real refusal (bad MAC, wrong key, wrong project or build, an API
 4xx, a write that failed) is tried again after 1, 2, then 4 hours, and given
 up after 4 tries with a `TS-SIS-30` row: publish again to retry. A run that
 reaches the write point after 3 minutes is `deferred` (a row at most hourly);
 12 deferrals of one blob is a failure, `TS-SIS-31`, giving the time.
+
+**Never silent, never killed (10 Dec).** The first real preview of a 1 MB
+blob went silent: Apps Script's six-minute limit killed the run inside the
+keystream (about 24,000 separate `Utilities.computeHmacSha256Signature` calls,
+each a JS to Java round trip), and a killed run writes no row and leaves its
+claim for 7 minutes. Now:
+
+- The cipher is pure JS over typed arrays (HMAC-SHA256 with the key's
+  inner/outer states computed once; base64 decoded once into a Uint8Array;
+  the blob hashed as text with one `computeDigest`). Byte for byte the same
+  (the Python vector test pins it). A 1 MB blob: about 0.1 s in node, about
+  1.3 s in `node --jitless` (`node apps-script/test/sister-bench.cjs`).
+- Each claimed run logs a `start` row (project, mode, blob, how far into the
+  tick), and saves its phase to `SISTER_DEPLOY` (`run`: repo, fetch, sha,
+  base64, mac, keystream, parse, filehash, content, deployments, assess, then
+  write, version, move, readback for an apply) with the elapsed time. The
+  preview, failed, refused, timeout and readback rows end with the timings.
+- A run that never finished (its phase is not `done` and its claim has
+  lapsed) is reported by the next one: an `error` row, `TS-SIS-36`, "previous
+  run started X never finished; last phase Y after Z s (likely killed by the
+  6-min limit)". A claim still held is one `busy` row per claim.
+- The time guard: 4.5 minutes from the tick's start (`SISTER_STOP_BY_MS`),
+  checked between phases, every 1024 keystream blocks and before each write.
+  Over it, the run stops itself (`TS-SIS-36` "out of time in phase X after N
+  s", a `timeout` row), undoes any write, releases the claim, and the next
+  tick tries again (no hour back-off; 6 in a row for one blob is a refusal).
+- A DEPLOY.json that answers 404 after one was seen: a `none` row hourly.
+- The About screen's `deployStatus` has a `sister` block: the claim, the last
+  run's phase, time and outcome, the last error, and per project done /
+  failed / last error. Never the key.
 
 **Hand edits are watched.** Hourly, for each applied project, the backend
 checks its web-app deployments are on the versions it left them on and the
@@ -256,7 +287,7 @@ editor's copies of the files it deployed are unchanged, and logs a `drift` row
 Every step is a Log tab row with actor `sister-deploy` (`key`, `preview`,
 `content`, `version`, `moved`, `deploy`, `readback`, `current`, `force`,
 `failed`, `undo`, `refused`, `converge`, `waiting`, `deferred`, `drift`, `state`,
-`error`). 'done' is keyed on build, mode and the blob's sha256, so the same
+`start`, `busy`, `timeout`, `none`, `error`). 'done' is keyed on build, mode and the blob's sha256, so the same
 build string published twice is two blobs. State is one Script Property,
 `SISTER_DEPLOY`. A project whose script properties need changing still needs
 Brien: the API cannot set another project's properties, so such values ship as

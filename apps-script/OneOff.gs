@@ -1699,6 +1699,10 @@ var SCOPE_PROBES = [
     query: { sort_field: 'create_time', page_size: '1' } },
   { area: 'analytics: shop performance', path: '/analytics/202405/shop/performance',
     query: { start_date_ge: '{week}', end_date_lt: '{today}', currency: 'LOCAL' } },
+  { area: 'analytics: LIVE sessions', path: '/analytics/202509/shop_lives/performance',
+    query: { start_date_ge: '{week}', end_date_lt: '{today}', page_size: '1', currency: 'LOCAL' } },
+  { area: 'analytics: LIVE overview', path: '/analytics/202508/shop_lives/overview_performance',
+    query: { start_date_ge: '{week}', end_date_lt: '{today}', currency: 'LOCAL' } },
   { area: 'customer service: conversations', path: '/customer_service/202309/conversations',
     query: { page_size: '1' } },
   { area: 'events: webhooks', path: '/event/202309/webhooks', query: {} }

@@ -16223,6 +16223,20 @@ function scopeProbeError_(r) {
   return 'code ' + r.code + (msg ? ' ' + msg : '') + (r.httpStatus && r.httpStatus !== 200 ? ' (HTTP ' + r.httpStatus + ')' : '');
 }
 
+/**
+ * An error message fit for the Log: any URL cut at its query string, then
+ * trimmed. A network failure inside UrlFetchApp names the URL it was asked
+ * for, and the token refresh URL carries the app secret and refresh token in
+ * its query (signed calls carry the app key), so the raw message must never
+ * reach the Log.
+ */
+function scopeSafeMsg_(e) {
+  return String(e && e.message ? e.message : e)
+    .replace(/(https?:\/\/[^\s?#]*)[?#]\S*/gi, '$1?…')
+    .replace(/\b(app_secret|refresh_token|access_token|app_key|sign|auth_code)=\S*/gi, '$1=…')
+    .replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
 function scopeCheck_(job) {
   var out = { status: 'checked', shops: {} };
   var now = Date.now();
@@ -16248,7 +16262,7 @@ function scopeCheck_(job) {
         }
       } catch (e) {
         // The current token may still answer; the probes say what it can do.
-        log(p + ': token refresh failed: ' + (e && e.message ? e.message : e), 'error');
+        log(p + ': token refresh failed: ' + scopeSafeMsg_(e), 'error');
       }
       SCOPE_PROBES.forEach(function (probe) {
         var line = p + ' ' + probe.area + ' | GET ' + probe.path + ': ';
@@ -16264,14 +16278,14 @@ function scopeCheck_(job) {
           }
         } catch (e) {
           shopOut.refused.push(probe.path);
-          log(line + 'failed: ' + String(e && e.message ? e.message : e).slice(0, 160), 'error');
+          log(line + 'failed: ' + scopeSafeMsg_(e), 'error');
         }
       });
       log(p + ': ' + shopOut.ok.length + ' of ' + SCOPE_PROBES.length + ' probes ok' +
         (shopOut.refused.length ? ', refused: ' + shopOut.refused.join(', ') : '') + '.',
         shopOut.refused.length ? 'problems' : 'ok');
     } catch (e) {
-      try { log(p + ': failed: ' + (e && e.message ? e.message : e), 'error'); } catch (ignored) { /* never throw */ }
+      try { log(p + ': failed: ' + scopeSafeMsg_(e), 'error'); } catch (ignored) { /* never throw */ }
     }
   });
   return out;
@@ -19248,4 +19262,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '6c87b56 2026-12-09';
+var BACKEND_BUILD = '26368ca 2026-12-09';

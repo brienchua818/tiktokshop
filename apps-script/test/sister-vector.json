@@ -1,18 +1,25 @@
 {
   "note": "Cross-language test vector made by delivery-scheduler/tools/test_publish_sister.py with a PUBLIC test key. Not a real key, not real code.",
   "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-  "enc": "U0R2MWRlZmdoaWprbG1ub3BxcnPI+0YHwutA3J7dOH8YjmxihFTOcjpOEZugkyI54QfV4ZK4ZJyv\nt+kjh+VDhTLqawIoZhbZdXtHEDluqMzpvJcsd17HLsyWrzXqmAJBFxbHlewr6PURaEWCSiFfyKxz\n9YLYjPAPYraEPDwI3FgwpA0U0tUSZxMMm25YJPxnxHjs/28HapnXb2q6D90DIYIRgyd2ri9SnFQs\n29NhXromCvuovAIhfLrdGLU4eWBdeBCW8ywOydpUbE4mdvZHpvjCbd7UNquzF/Bs4EEkCL4rcYff\nOHkCuaSdIen6UHBLHBhJdmhL7UVwCi7XWMEdwuDlzGpdJAWjSBpO47V7CRO9tgAQs04Hw09hTZI5\ndJJnxjhmfM50LY+2oQH6Gu6MtTpj1DgridJaHO039OHxWRu8ku//atDxhhYVmc2Hy+xeOcsHd+WR\nZMadLfxsnAgfShiZ1oM+wd60K20JiZYZTwh7AiMIwDDtmz7iI4omQXDwaBJbC24HGteW/6HtFQe3\nCaEYM4iz6nW/ISFhqsw7JClqanPBW8mGHnDPHOijgrJgrgV2HayDIg6GdrzRVU/7v9qHKcHghsYN\n7JThDZjAnmzvZjoBVHcTMXAjEHb6goJQqTnVHV3P3GoRvl/BZbAqtXuXk7zp1kgbq+IXdJC0Be/R\n6qi2uQFEx6tJMXTTqNFCYK8mGM2RHvjz4AidEFA28YZyAnHcvN1rGvJ0ujjLYqfSgr9IA1bre4l2\nQqT3oqhES8HwObmEYTENGmyKIZlIG+jxSMvc7vxPRI3a6ERYWNhwkIkDgobd0r2YSE3ZREywb8ep\ngpqj+xc=\n",
-  "plaintext": "{\"format\":\"sister-deploy-v1\",\"project\":\"scheduler\",\"scriptId\":\"1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM\",\"build\":\"test 2026-12-09\",\"mode\":\"preview\",\"createdAt\":\"2026-12-09T08:00:00Z\",\"files\":[{\"name\":\"Code\",\"type\":\"SERVER_JS\",\"source\":\"function doGet() {\\r\\n  return \\\"café ✓ 送货\\\";\\r\\n}\\r\\n\"},{\"name\":\"PageJtCreate\",\"type\":\"HTML\",\"source\":\"<p>Create</p>\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n\"},{\"name\":\"PageJtWatch\",\"type\":\"HTML\",\"source\":\"<p>Watch — 观察</p>\\n\"},{\"name\":\"PageJtReprint\",\"type\":\"HTML\",\"source\":\"\"}]}",
+  "enc": "U0R2MWRlZmdoaWprbG1ub3BxcnPI+0YHwutA3J7dOH8YjmxihFTOcjpOEZugkyI54QfV4ZK4ZJyv\nt+kjh+VDhTLqawIoZhbZdXtHEDluqMzpvJcsd17HLsyWrzXqmAJBFxbHlewr6PURaEWCSiFfyKxz\n9YLYjPAPYraEPDwI3FgwpA0U0tUSZxMMm25YJPxnxHjs/28HapnXb2q6D90DIYIRgyd2ri9SnFsx\n3tggDLpsWvO/vAl0crSSFKM4Oi4abCOHp39JjMhKeABlIboD+sizIcbeJKOzFZxj/VFvUesaMp3f\nUzIa5/WqZufiGVZdPg1JYGgH9VF2EC2TMrB+rZCPoBA9JAWjXxBL/blnRkzxpAZc6ghCjkUkWZER\naIsqgWxURM8KefS0ki/oFv+A4l81zhMbHBk0iRrWjkcagZU8W9GxOc3ymEERtPvs5ph2JuFuf+CK\ndrWfX851giQcfRWn2Y8Hw7feamMhq6VJJGMRekwFqXq2izPvN6AtGgCYEQoucCo1CeCg+t7lRTeA\nI6s6OZKtxl6faQ9hv+0LLhxhQUjvWcK3JWPkJdS+j6ZooS5IIIXMNAG2YZ2LcBuhoc2NMty6xNgU\n+J/8WcLej3jybWBDd1BffWxiDnauwaxa72bVYR7cwFAAywSXVZ1azxyxtYbf1l4bkNkvStH9Baac\n+a+7v1cXivkZa0z1ucYCaW3d0J8l11o2PfLVSlJmjbRyHDzBXRoqlQvFoPMbgigDb5c4XXrrTol/\nPPqJuPNJApjodZC9SV8VFB6YKYlwDM6hF4iK9oMegBc2NDLUJq6YV3x/HG9gq53FiEUHsE1zGzNm\nKgw4SpWtNAQHujLM2kkQEpgme7v9lPDfllhJBKSt+oumAYG70U18nZQ4XPFFP/dlFq+8cXPIUaJ5\nmGml33RRxrNseWoT6XPrVZDIVjneaNItbAJUmX1wVfWIgZP/UqBlKEcJB0Iey8i2bDIy0tT5NF6k\nq9qCS8hj/VVJf3RMiYMDO+Z5l+JqzE3ItGOsoV6QAW43Vk+I9BF4dk8Te8HoE4xuJ3sYi305ih2K\nRxsaCA/2EMmJb4SjaBf6n11fDc8e3QWN4uOz47kAbbwfOLq8HNFQ4N1QsRnkf4gazM3PtZwgYimL\neQ1zSl1+sDmKW2ABEVXnvj8=\n",
+  "plaintext": "{\"format\":\"sister-deploy-v1\",\"project\":\"scheduler\",\"scriptId\":\"1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM\",\"build\":\"test 2026-12-09\",\"branch\":\"main\",\"mode\":\"preview\",\"createdAt\":\"2026-12-09T08:00:00Z\",\"keyFp\":\"8adc89f941958303\",\"deployments\":2,\"deploymentIds\":[\"AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI\",\"AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY\"],\"force\":false,\"files\":[{\"name\":\"Code\",\"type\":\"SERVER_JS\",\"source\":\"function doGet() {\\r\\n  return \\\"café ✓ 送货\\\";\\r\\n}\\r\\n\"},{\"name\":\"PageJtCreate\",\"type\":\"HTML\",\"source\":\"<p>Create</p>\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n\"},{\"name\":\"PageJtWatch\",\"type\":\"HTML\",\"source\":\"<p>Watch — 观察</p>\\n\"},{\"name\":\"PageJtReprint\",\"type\":\"HTML\",\"source\":\"\"}]}",
   "manifest": {
     "name": "scheduler",
     "title": "Scheduler",
     "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
     "build": "test 2026-12-09",
+    "branch": "main",
     "mode": "preview",
+    "force": false,
     "createdAt": "2026-12-09T08:00:00Z",
+    "keyFp": "8adc89f941958303",
     "deployments": 2,
+    "deploymentIds": [
+      "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
+      "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
+    ],
     "blob": "scheduler.enc",
-    "blobSha256": "4334986b4ae8463deea026cd30fa51a0435745439f37e008c0d2e821a6f42e27",
+    "blobSha256": "36871c839d4596f85b9109b7609ccfd2125cdd6ae02ce2b5990932eb3f1cac37",
     "files": [
       {
         "name": "Code",

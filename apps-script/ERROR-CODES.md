@@ -242,31 +242,41 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-SHT-08` | Sheet.gs:655 | : could not read listing names from TikTok: |
 | `TS-SHT-12` | Sheet.gs:528 | Which listing? No listing id was sent. |
 | `TS-SHT-13` | Sheet.gs:535 | Listing is not on the app\'s list. |
-| `TS-SIS-01` | Sister.gs:176 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself: delete the property by hand to make a new one (then the old Drive file is stale and every blob must be published… |
-| `TS-SIS-02` | Sister.gs:241 | Non-fatal reason attached to a result (see the line). |
-| `TS-SIS-03` | Sister.gs:297 | The blob is not base64: |
-| `TS-SIS-04` | Sister.gs:309 | The blob\'s MAC does not verify: it was changed, damaged, or sealed with another key. Nothing was decrypted or deployed. |
-| `TS-SIS-05` | Sister.gs:341 | apps-script/sister/DEPLOY.json is not valid JSON: |
-| `TS-SIS-06` | Sister.gs:344 | apps-script/sister/DEPLOY.json is not a manifest. |
-| `TS-SIS-07` | Sister.gs:353 | Manifest project " " names script , which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed. |
-| `TS-SIS-08` | Sister.gs:367 | Manifest project " " lacks a build, mode (preview or apply), blob, blobSha256 or files, or names appsscript.json, which is never deployed. |
-| `TS-SIS-09` | Sister.gs:432 | Could not read apps-script/sister/ : |
-| `TS-SIS-10` | Sister.gs:434 | is characters, over the limit. |
-| `TS-SIS-11` | Sister.gs:436 | does not hash to the manifest\'s blobSha256 (main moved between the two reads, or the pair was not committed together). |
-| `TS-SIS-12` | Sister.gs:442 | The blob was sealed for another project, build or mode than the manifest says (it says / ). Refusing. |
-| `TS-SIS-13` | Sister.gs:452 | The decrypted files do not match the manifest: ; . |
-| `TS-SIS-14` | Sister.gs:471 | The Apps Script API did not answer ( ): |
-| `TS-SIS-15` | Sister.gs:484 | Could not read the project through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
-| `TS-SIS-16` | Sister.gs:496 | Could not list the project\'s deployments: |
-| `TS-SIS-17` | Sister.gs:534 | The project has a file named ; the blob\'s is . Refusing. |
-| `TS-SIS-18` | Sister.gs:568 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
-| `TS-SIS-19` | Sister.gs:573 | The project has no versioned web-app deployment to move. |
-| `TS-SIS-20` | Sister.gs:575 | The project has web-app deployments ( ), the manifest expects . Refusing before any change. |
-| `TS-SIS-21` | Sister.gs:580 | appsscript.json would change; it is never deployed this way. Refusing. |
-| `TS-SIS-22` | Sister.gs:618 | Could not save the files: |
-| `TS-SIS-23` | Sister.gs:625 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
-| `TS-SIS-24` | Sister.gs:631 | Could not move web-app deployment to version : |
-| `TS-SIS-25` | Sister.gs:301 | The blob does not start with , or is too short to be one. |
+| `TS-SIS-01` | Sister.gs:273 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself. To recover: delete that property by hand (Project Settings > Script Properties). The next run makes a new key, w… |
+| `TS-SIS-02` | Sister.gs:384 | Non-fatal reason attached to a result (see the line). |
+| `TS-SIS-03` | Sister.gs:456 | The blob is not base64: |
+| `TS-SIS-04` | Sister.gs:468 | The blob\'s MAC does not verify: it was changed, damaged, or sealed with another key. Nothing was decrypted or deployed. |
+| `TS-SIS-05` | Sister.gs:503 | apps-script/sister/DEPLOY.json is not valid JSON: |
+| `TS-SIS-06` | Sister.gs:506 | apps-script/sister/DEPLOY.json is not a manifest. |
+| `TS-SIS-07` | Sister.gs:515 | Manifest project " " names script , which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed. |
+| `TS-SIS-08` | Sister.gs:533 | Manifest project " " lacks a build, mode (preview or apply), blob, blobSha256, keyFp, files, deployments or deploymentIds (one id per deployment), or names appsscript.json, which is never deployed. Publish it again with … |
+| `TS-SIS-09` | Sister.gs:728 | Could not read apps-script/sister/ : . |
+| `TS-SIS-10` | Sister.gs:732 | is characters, over the limit. |
+| `TS-SIS-11` | Sister.gs:734 | does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not committed together). |
+| `TS-SIS-12` | Sister.gs:742 | The blob was sealed for another project, build, mode or key than the manifest says (it says / ). Refusing. |
+| `TS-SIS-13` | Sister.gs:759 | The decrypted files do not match the manifest: ; . |
+| `TS-SIS-14` | Sister.gs:779 | The Apps Script API did not answer ( ): |
+| `TS-SIS-15` | Sister.gs:798 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
+| `TS-SIS-16` | Sister.gs:813 | Could not list the project\'s deployments: |
+| `TS-SIS-17` | Sister.gs:877 | The project has a file named ; the blob\'s is . Refusing. |
+| `TS-SIS-18` | Sister.gs:1001 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
+| `TS-SIS-19` | Sister.gs:1006 | The project has no versioned web-app deployment to move. |
+| `TS-SIS-20` | Sister.gs:1007 | . Refusing before any change. |
+| `TS-SIS-21` | Sister.gs:1020 | appsscript.json would change; it is never deployed this way. Refusing. |
+| `TS-SIS-22` | Sister.gs:1097 | Could not save the files: |
+| `TS-SIS-23` | Sister.gs:1107 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-SIS-24` | Sister.gs:1122 | Could not move web-app deployment to version : |
+| `TS-SIS-25` | Sister.gs:460 | The blob does not start with , or is too short to be one. |
+| `TS-SIS-26` | Sister.gs:1009 | The editor (HEAD) holds changes that are not deployed, in files this blob does not carry: . An apply saves the editor\'s files and deploys them, so it would ship those too. Deploy or undo them in the editor (or put them … |
+| `TS-SIS-27` | Sister.gs:717 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
+| `TS-SIS-28` | Sister.gs:1015 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
+| `TS-SIS-29` | Sister.gs:496 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
+| `TS-SIS-30` | Sister.gs:625 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
+| `TS-SIS-31` | Sister.gs:695 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
+| `TS-SIS-32` | Sister.gs:748 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
+| `TS-SIS-33` | Sister.gs:1224 | + fail_( , + problems.join( )).message : + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ), problems.length ? : |
+| `TS-SIS-34` | Sister.gs:1052 |  |
+| `TS-SIS-35` | Sister.gs:1363 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
 | `TS-STK-01` | Product.gs:3524 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:3235 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:3241 | That variation has no warehouse on TikTok, so its stock cannot be changed. |

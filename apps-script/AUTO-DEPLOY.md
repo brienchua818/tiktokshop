@@ -151,45 +151,104 @@ Because this repository is public and that one is not, their code is
 committed here only encrypted:
 
 - `apps-script/sister/DEPLOY.json`: per project its name, script id, build,
-  mode (`preview` or `apply`), how many web-app deployments it must have, the
-  blob's name and sha256, and each file's name, type and sha256. No code.
+  the delivery-scheduler branch it was published from, mode (`preview` or
+  `apply`), the key fingerprint, the web-app deployment ids and their count,
+  the blob's name and sha256, and each file's name, type and sha256. No code.
 - `apps-script/sister/<name>.enc`: the files, encrypted and authenticated
   (HMAC-SHA256 in counter mode, then HMAC-SHA256 over the whole blob; Apps
   Script has no AES). Written by `tools/publish_sister.py` in
-  delivery-scheduler.
+  delivery-scheduler. The sealed plaintext repeats the script id, build,
+  branch, mode, key fingerprint and deployment ids, and carries `force`.
+
+**Which delivery-scheduler branch to publish from.** `main`, once PR #1
+(`factory-awb`) is merged. Until then tonight's code is on `factory-awb`:
+publish with `--branch factory-awb`. The publisher refuses unless that branch
+is checked out, nothing under `scheduler-gas/` or `awb-generator/` is changed
+or untracked, HEAD is pushed (in `origin/<branch>` after a fetch), and `--out`
+is `apps-script/sister` of a `brienchua818/tiktokshop` checkout.
 
 **The key.** The first current tick after this code is live makes a random
 key, keeps it in Script Property `SISTER_DEPLOY_KEY`, and saves one copy in
 Brien's Drive as **TikShop sister-deploy key (do not share)** (private, not
-shared). The Log tab gets one row, `sister-deploy` / `key`, with that file's
-id, never the key. The key is never made again; if the property is ever
-damaged, the backend refuses (`TS-SIS-01`) until someone deletes it by hand,
-after which every blob must be published again with the new key.
+shared). Every key has a public **fingerprint** (first 16 hex characters of
+HMAC(K, "id")): written in that Drive file (`Fingerprint: …`), kept in the
+state, shown in the Log tab's `sister-deploy` / `key` row with the file's id
+(never the key), printed by `publish_sister.py`, and carried by DEPLOY.json.
+A blob sealed with any other key is refused as `TS-SIS-27`, naming the
+fingerprint the backend expects and the Drive file id holding it. Once a day
+the backend checks that file is still there; if it was trashed or deleted it
+writes it again (same key) and logs a `key` row (warn).
+
+**Recovering a damaged key** (`TS-SIS-01`: the property is not 64 hex
+characters). Delete Script Property `SISTER_DEPLOY_KEY` by hand (Project
+Settings > Script Properties). The next tick makes a new key, writes a NEW
+Drive file with it and its fingerprint, renames the old file
+`… STALE <old fingerprint>`, and logs a `key` row (warn) `old -> new`
+fingerprint. Then read the new file (the one whose `Fingerprint:` line matches
+that row) and publish every project again; `publish_sister.py` prints the
+fingerprint it sealed with, which must match.
 
 **What a run does.** After a current tick, only for the two script ids fixed
 in `SISTER_ALLOWED`, one project per tick:
 
-- `preview`: checks the blob (sha256, MAC, every file's hash), reads the
-  project's files and deployments, and logs what an apply would change.
-  Changes nothing.
-- `apply`: the same checks, then saves only the named files (every other file
-  and `appsscript.json` sent back as they are), makes a version, moves every
-  versioned web-app deployment to it (same `/exec` URLs), and reads files and
-  deployments back. Each deployment gets its own `moved` row the moment it
-  moves, so even a run Apps Script cuts off says which moved. If anything
-  fails before every deployment moved, the moved ones and the old files are
-  put back, and the `undo` row says which moved. A read-back trouble after
-  every move is a `readback` warning, never a failed deploy. If the files are
-  already this build and every web app already runs the version sister-deploy
-  made for it, the row is `current` and nothing is made or moved.
+- `preview`: checks the blob (sha256, key fingerprint, MAC, every file's
+  hash, the sealed deployments), reads the editor (HEAD), every web-app
+  deployment and the version(s) they run, and logs what an apply would change,
+  whether `appsscript.json` has a `webapp` section, and whether an apply would
+  refuse and why (`TS-SIS-20`, `-26`, `-28`). Changes nothing.
+- `apply`: the same checks, then refuses (nothing written) when
+  - the web-app deployments are not exactly the ids sealed in the blob
+    (`TS-SIS-20`; a manifest edited to say otherwise is `TS-SIS-32`);
+  - the editor holds changes that are not deployed in files the blob does not
+    carry, `appsscript.json` included (`TS-SIS-26`, naming the files): an
+    apply builds what goes live from the DEPLOYED version, and would
+    otherwise ship those undeployed edits;
+  - a file the blob carries was changed by hand since sister-deploy last
+    applied it, in the editor or in a version Brien deployed himself
+    (`TS-SIS-28`, naming the file), unless it was published with `--force`.
+
+  Otherwise it marks the run **in flight** (the deployed versions and each
+  named file's hash) BEFORE the first write, saves only the named files (every
+  other file and `appsscript.json` as they are), makes a version (or reuses
+  the one an earlier failed try of the same blob made, after reading it back),
+  moves every web-app deployment to it (same `/exec` URLs), and reads files
+  and deployments back: each must still be a `WEB_APP` on its old URL, on the
+  new version (`TS-SIS-33` otherwise). Each deployment gets its own `moved` row
+  the moment it moves. If anything fails, the undo asks EVERY deployment where
+  it is (a move whose answer was lost may have landed), moves back each one
+  found moved, puts the old files back, and the `undo` row says what it found.
+  If the files are already this build and every web app already runs the
+  version sister-deploy made for it, the row is `current` and nothing is made
+  or moved.
+- A run Apps Script cuts off mid-apply is put right by the next tick
+  (`converge` row): carried forward when the same blob is still due, recorded
+  as done when every deployment had already moved, else put back (deployments
+  moved back, the named files restored from the deployed version; a file
+  changed since is left alone and named).
+
+**Waiting is not failing.** GitHub's CDN caches each file for 5 minutes, so
+right after a merge DEPLOY.json and a blob may not match, or the blob may 404.
+That, and GitHub or Google answering 0/429/5xx before anything was written, is
+tried again next tick, quietly; one `waiting` row (warn) if it lasts 30
+minutes. A real refusal (bad MAC, wrong key, wrong project or build, an API
+4xx, a write that failed) is tried again after 1, 2, then 4 hours, and given
+up after 4 tries with a `TS-SIS-30` row: publish again to retry. A run that
+reaches the write point after 3 minutes is `deferred` (a row at most hourly);
+12 deferrals of one blob is a failure, `TS-SIS-31`, giving the time.
+
+**Hand edits are watched.** Hourly, for each applied project, the backend
+checks its web-app deployments are on the versions it left them on and the
+editor's copies of the files it deployed are unchanged, and logs a `drift` row
+(warn, `TS-SIS-35`) once per change, and an `ok` one when it is back.
 
 Every step is a Log tab row with actor `sister-deploy` (`key`, `preview`,
-`content`, `version`, `moved`, `deploy`, `readback`, `current`, `undo`, `refused`,
-`state`, `error`). A
-failed build is tried again at most once an hour. State is one Script
-Property, `SISTER_DEPLOY`. A project whose script properties need changing
-still needs Brien: the API cannot set another project's properties, so such
-values ship as defaults in code.
+`content`, `version`, `moved`, `deploy`, `readback`, `current`, `force`,
+`undo`, `refused`, `converge`, `waiting`, `deferred`, `drift`, `state`,
+`error`). 'done' is keyed on build, mode and the blob's sha256, so the same
+build string published twice is two blobs. State is one Script Property,
+`SISTER_DEPLOY`. A project whose script properties need changing still needs
+Brien: the API cannot set another project's properties, so such values ship as
+defaults in code.
 
 With `"projects": []` in the manifest (as committed now) the run only makes
-the key.
+the key (and checks its Drive file daily).

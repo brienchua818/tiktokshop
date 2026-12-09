@@ -1343,8 +1343,22 @@ function sisterWebApps_(p) {
   return out;
 }
 
+// UTF-8 byte count in pure JS: Blob.getBytes() would hand the whole file across as a plain JS byte
+// array just to print its size (about 2.6 million elements per Scheduler preview). A lone surrogate
+// counts 3 (U+FFFD), as node's Buffer does.
 function bytesOfText_(text) {
-  return Utilities.newBlob(String(text)).getBytes().length;
+  var s = String(text), n = s.length, bytes = n, i, c, d;
+  for (i = 0; i < n; i++) {
+    c = s.charCodeAt(i);
+    if (c < 0x80) continue;
+    if (c < 0x800) { bytes += 1; continue; }
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < n) {
+      d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { bytes += 2; i++; continue; }
+    }
+    bytes += 2;
+  }
+  return bytes;
 }
 
 function sisterFilesText_(files) {

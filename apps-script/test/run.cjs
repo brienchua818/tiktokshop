@@ -13163,6 +13163,26 @@ console.log('\nword pad')
     if (files.indexOf('textSha256_(body) !== p.blobSha256') < 0) throw new Error('the blob text is not hashed with computeDigest(text, UTF_8)')
   })
 
+  check('sister speed: the preview counts file sizes in pure JS (no Blob.getBytes() byte array), byte-exact with Buffer', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    const fn = src.slice(src.indexOf('function bytesOfText_'), src.indexOf('function sisterFilesText_'))
+    for (const bad of ['Utilities.', 'newBlob', 'getBytes']) {
+      if (fn.indexOf(bad) >= 0) throw new Error('bytesOfText_ uses ' + bad)
+    }
+    const prev = src.slice(src.indexOf('function sisterPreview_'), src.indexOf('function sisterPreview_') + 3000)
+    if (/newBlob|getBytes/.test(prev)) throw new Error('sisterPreview_ builds a byte array')
+    for (const t of ['', 'abc', 'café', '✓ 送货', '😀x😀', '\ud800', 'a\udc00b', '\ud83d', '\u0000\u007f\u0080\u07ff\u0800\uffff',
+      'function f() { return "café ✓ 送货 😀"; }\r\n'.repeat(5000)]) {
+      eq(L('bytesOfText_')(t), Buffer.byteLength(t, 'utf8'), JSON.stringify(t.slice(0, 20)))
+    }
+    eq(L('bytesOfText_')(null), 4)
+    const big = 'x'.repeat(400000) + '送'.repeat(300000)
+    const t0 = process.hrtime.bigint()
+    eq(L('bytesOfText_')(big), 1300000)
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6
+    if (ms > 500) throw new Error('bytesOfText_ on 700k chars took ' + ms.toFixed(0) + ' ms')
+  })
+
   check('sister speed: a 1 MB blob verifies and decrypts in node well inside the budget, and under 3 s with --jitless', () => {
     const big = JSON.stringify({ s: 'function f() { return "café ✓ 送货"; }\r\n'.repeat(26000) })
     const enc = seal(KEY_HEX, big)

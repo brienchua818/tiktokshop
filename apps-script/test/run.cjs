@@ -8523,10 +8523,10 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: the pending job is the read-only door knob finder', () => {
+    check('one-off: the pending job codes the door knob listing K1-K85', () => {
       const job = gs.__lookup('ONE_OFF_JOB')
-      eq([job.kind, job.id, job.mode, job.shop], ['findProducts', 'find-door-knob-2026-12-09-1', 'preview', 'HZ'])
-      eq(job.keywords, ['door knob', 'doorknob', 'knob', 'door handle'])
+      eq([job.kind, job.mode, job.shop, job.listingId, job.prefix, job.titlePrefix], ['codeListing', 'apply', 'HZ', '1738946745075009518', 'K', '(K) '])
+      eq(Object.values(job.codes).sort((x, y) => x - y), Array.from({ length: 85 }, (_, i) => i + 1))
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {

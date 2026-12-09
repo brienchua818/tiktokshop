@@ -640,7 +640,14 @@ export default function Orders({ shop }: { shop: Shop }) {
                           <CostNote l={l} />
                         </p>
                         <p className="mt-0.5 text-xs text-faint">
-                          {extra.join(' · ')}
+                          {/* Each piece stays whole ("last 2026-12-09 20:47"
+                              never splits): the line breaks only at a " · ". */}
+                          {extra.map((x, i) => (
+                            <span key={i}>
+                              {i > 0 ? ' · ' : ''}
+                              <span className="whitespace-nowrap">{x}</span>
+                            </span>
+                          ))}
                           {l.listing_id && (
                             // The ID and its Copy wrap as one, so Copy is never
                             // stranded at the start of a line on its own.

@@ -33,6 +33,7 @@
  *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
  *   AUDIT_ONLY=trips node tools/ui-audit.mjs   only Factories & trips, the letter editor, Set active and the listing factory chips (TRIPS_SHOTS=<dir> for screenshots)
+ *   AUDIT_ONLY=guard node tools/ui-audit.mjs   only the cost currency question and mixed-currency warning (GUARD_SHOTS=<dir>)
  *   AUDIT_ONLY=paste node tools/ui-audit.mjs   only the paste into text boxes check (PASTE_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
@@ -65,6 +66,13 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(DIST, 'version.json'), 'utf
 const VERSION_COMPACT = VERSION.label.slice(1, VERSION.label.lastIndexOf(' · '))
 const versionWanted = (width) => (width >= 400 ? VERSION.label : VERSION_COMPACT)
 
+/**
+ * The Ads tab's switch (src/ads/flag.ts). On, its screens are swept in Studio
+ * as an admin; Classic is checked to have no trace of it either way.
+ */
+const ADS_ON = /ADS_ON\s*(?::\s*boolean\s*)?=\s*true\b/.test(
+  fs.readFileSync(new URL('../src/ads/flag.ts', import.meta.url), 'utf8'),
+)
 const TYPES = { '.html':'text/html', '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml', '.json':'application/json', '.webmanifest':'application/manifest+json', '.png':'image/png' }
 
 const server = http.createServer((req, res) => {
@@ -214,7 +222,9 @@ const REPLIES = {
     listings: [
       // Each in a factory (9 Dec), so the factory chips and their export are
       // drawn and clicked: the longest real name, and one Unassigned.
-      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48', factory: 'Natural Fibres + Marble Supplier', factory_via: 'prefix' },
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48', factory: 'Natural Fibres + Marble Supplier', factory_via: 'prefix',
+        // Where the 7 cancelled were (10 Dec): five SKUs, so a phone shows "+2 more".
+        cancelled_skus: [['F20', 2], ['F38', 2], ['F44', 1], ['F51', 1], ['F60', 1]] },
       { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-09-04 15:22', factory: 'Unassigned', factory_via: '' },
     ],
     factories: { names: ['Malani', 'Natural Fibres + Marble Supplier'], source: 'sheet', sheet_url: 'https://docs.google.com/spreadsheets/d/FACTORIES/edit' },
@@ -382,6 +392,9 @@ const DESTRUCTIVE = [
   // Photos do (Studio Bulk Add is swept since 5 Dec).
   /^take photo$/i, /^choose photos$/i,
   /^export purchase order$/i, /^start continuation/i, /^retry/i, /^bulk add$/i,
+  // The Ads tab's top-up pages (6 Dec): they open TikTok's payment site in a
+  // new tab, which is spending money. Their URLs are checked below instead.
+  /^open tiktok/i,
 ]
 const isDestructive = (name) => DESTRUCTIVE.some((re) => re.test(name.trim()))
 
@@ -571,6 +584,49 @@ const SCREENS = [
       await page.waitForTimeout(300)
     },
   },
+  // The Ads tab (GMV Max prototype on test data, 6 Dec): Studio, admin only.
+  // The mock answers after a deliberate delay, so each setup waits for the
+  // campaigns to be drawn, then opens the sheet it is about.
+  { id: 'ads', path: '/ads', skins: ['studio'], ads: true, setup: async (page) => adsReady(page) },
+  {
+    // A campaign's detail sheet: budget and ROI target, TikTok's recommendation.
+    id: 'ads-campaign', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: /^Open HOUZE · All products/ }).first().click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // The same sheet one step on: the confirm, after raising the budget S$5.
+    id: 'ads-review', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: /^Open HOUZE · All products/ }).first().click().catch(() => {})
+      await page.waitForTimeout(200)
+      await page.getByRole('button', { name: 'Raise Daily budget in S$' }).click().catch(() => {})
+      await page.getByRole('button', { name: 'Review change' }).click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // The on/off confirm, from a campaign's switch.
+    id: 'ads-toggle', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: 'HOUZE · Factory LIVE: on' }).first().click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // Top up: TikTok's web payment pages only, never the app (Apple's ~30%).
+    id: 'ads-topup', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('button', { name: 'Top up HOUZE' }).first().click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
   {
     // The single listing's in-app camera, both styles (6 Dec, "the photos all
     // come out hazy"): Camera, Take, and the photo is in the square. The
@@ -608,6 +664,12 @@ const SCREENS = [
   { id: 'more-about', path: '/more/about', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-factories', path: '/more/factories', setup: async (page) => page.waitForTimeout(400) },
 ]
+
+/** The Ads screen has drawn its test data (the mock answers after ~1 s). */
+async function adsReady(page) {
+  await page.getByRole('heading', { name: 'Campaigns' }).waitFor({ timeout: 8000 }).catch(() => {})
+  await page.waitForTimeout(200)
+}
 
 /** Enumerate every visible control and report what is wrong with it. */
 const INSPECT = () => {
@@ -1068,9 +1130,38 @@ async function skuSummaryCheck(page, device, asked, issues, shot) {
       if (!note || note.closest('details') || !/before freight and delivery/.test(note.textContent) || note.getBoundingClientRect().height < 1) found.push('profit does not say on screen that it is before freight and delivery')
       const tot = root.querySelector('[data-sku-totals]')
       if (!tot || !/total cost/i.test(tot.textContent)) found.push('the Total line\'s cost is not labelled "total cost" on screen')
+      // Cancelled easy to spot (10 Dec): a summary line first, the SKUs with
+      // anything cancelled or returned on top, their Cxl | Ret a pill.
+      const top = root.querySelector('[data-sku-topline]')
+      if (!top || root.firstElementChild !== top) found.push('no summary line above the table')
+      else {
+        if (!/\d+ cancelled/.test(top.textContent) || !/\d+ returned/.test(top.textContent)) found.push(`the summary line does not say cancelled and returned: "${top.textContent}"`)
+        if (top.getBoundingClientRect().right > window.innerWidth + 0.5 || [...top.querySelectorAll('span')].some(cut)) found.push('the summary line runs off or cuts a figure')
+      }
+      const rows = [...root.querySelectorAll('[data-sku-row]')]
+      const lost = rows.map((r) => !!r.querySelector('[data-lost]'))
+      if (!lost[0]) found.push('the SKU with cancellations is not first')
+      if (lost.indexOf(false) !== -1 && lost.slice(lost.indexOf(false)).some(Boolean)) found.push(`a SKU with cancellations sits below one without: ${lost.join(',')}`)
+      for (const p of root.querySelectorAll('[data-lost]')) {
+        const bg = getComputedStyle(p).backgroundColor
+        if (!bg || bg === 'rgba(0, 0, 0, 0)') found.push(`the Cxl | Ret pill "${p.textContent}" has no fill`)
+        if (cut(p)) found.push(`the Cxl | Ret pill "${p.textContent}" is cut`)
+      }
+      // The listing card names the cancelled SKUs; a phone stops at three.
+      const pill = document.querySelector('[data-cancelled]')
+      if (!pill) found.push('the listing card does not show its cancelled units as a pill')
+      else {
+        const said = [...pill.querySelectorAll('span')].filter((x) => x.getBoundingClientRect().width > 0).map((x) => x.textContent).join('')
+        const want = window.innerWidth >= 768 ? ' (F20 ×2, F38 ×2, F44, F51, F60)' : ' (F20 ×2, F38 ×2, F44, +2 more)'
+        if (said !== want) found.push(`the card names the cancelled SKUs as "${said}", not "${want}"`)
+        const pr = pill.getBoundingClientRect()
+        if (pr.right > window.innerWidth + 0.5 || pr.left < 0) found.push('the cancelled pill runs off the screen')
+      }
       return { issues: found }
     }, device.touch)
     sum.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
+    // The opened listing alone (its card and the per-SKU table), for looking at.
+    if (shot) await page.locator('li:has([data-sku-summary])').first().screenshot({ path: shot.replace(/\.png$/, '-card.png') }).catch(() => {})
 
     const askedBefore = asked.length
     await page.locator('[data-sku-summary] button[aria-label^="Orders for "]').first().click()
@@ -1171,6 +1262,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       if (skin === 'classic' && screen.classicDevices && !screen.classicDevices.includes(device.name)) continue
       // The word pad's own screens, only while it is switched on.
       if (screen.wordpad && !WORDPAD_ON) continue
+      if (screen.ads && !ADS_ON) continue
       const context = await (await browserFor(screen)).newContext({
         viewport: { width: device.width, height: device.height },
         deviceScaleFactor: device.dpr,
@@ -1417,6 +1509,35 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           }))
           if (rows.qty !== 4) issues.push(`bulk add: expected a Qty for each of 4 photos, found ${rows.qty}`)
           if (rows.remove !== 4) issues.push(`bulk add: expected a remove for each of 4 photos, found ${rows.remove}`)
+        }
+      }
+
+      // The Ads tab: only in Studio (the audit signs in as an admin), never in
+      // Classic, and only while its flag is on.
+      {
+        const tab = await page.evaluate(() => document.querySelectorAll('a[href="/ads"]').length)
+        const want = ADS_ON && skin === 'studio'
+        if (want && tab === 0) issues.push('ads: the Ads tab is missing for an admin in Studio')
+        if (!want && tab > 0) issues.push(`ads: an Ads tab is showing ${skin === 'classic' ? 'in Classic' : 'with the flag off'}`)
+      }
+      if (screen.ads) {
+        const got = await page.evaluate(() => ({
+          banner: document.body.textContent.includes('Prototype — test data, not your real ads.'),
+          campaigns: document.querySelectorAll('button[aria-label^="Open "]').length,
+          dialog: !!document.querySelector('[role="dialog"]'),
+          topup: [...document.querySelectorAll('[data-topup-url]')].map((b) => b.getAttribute('data-topup-url')),
+          tiktokLinks: [...document.querySelectorAll('a[href*="tiktok"]')].map((a) => a.getAttribute('href')),
+        }))
+        if (!got.banner) issues.push('ads: the "Prototype — test data" banner is not showing')
+        if (got.campaigns === 0) issues.push('ads: no campaigns drawn')
+        if (screen.id !== 'ads' && !got.dialog) issues.push(`ads: the sheet for ${screen.id} did not open`)
+        got.tiktokLinks.forEach((h) => issues.push(`ads: a link to TikTok the phone could hand to its app: ${h}`))
+        if (screen.id === 'ads-topup') {
+          if (got.topup.length !== 2) issues.push(`ads: expected 2 top-up pages, found ${got.topup.length}`)
+          for (const u of got.topup) {
+            const host = (() => { try { return new URL(u).hostname } catch { return '' } })()
+            if (!['ads.tiktok.com', 'business.tiktok.com'].includes(host)) issues.push(`ads: top-up opens ${u}, not TikTok's web payment page`)
+          }
         }
       }
 
@@ -3113,6 +3234,224 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cny')) {
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
           console.log(`ok   ${label}: SGD, USD, CNY fit and CNY is remembered; the sheet sends CNY and says CN¥`)
+        }
+        await context.close()
+      }
+    }
+  }
+}
+
+/**
+ * The cost currency guard (Brien, 10 Dec: E1-E5 saved as S$5 while the picker
+ * sat on its SGD default; they were US$5). On a phone that has never chosen a
+ * currency, List with a cost asks "Is this cost in SGD, USD or CNY?" before
+ * anything is saved: three buttons of at least 44px, on screen, nothing
+ * spilling, over everything; no draft until it is answered; the answer is
+ * remembered and the draft carries it. Then, the listing's other costs being
+ * S$ (the fixtures' A1 at S$4.20) and US$ (that draft), a CN¥ cost shows
+ * "Other variations here are in S$ and US$ — keep CN¥?" with its one-tap
+ * switch, in the screen's width. In the
+ * stock sheet the question opens over the sheet and Escape closes only the
+ * question. Both looks, both themes, 320 / 393 / 834. GUARD_SHOTS=<dir> saves
+ * iPhone 15 dark and iPad Pro 11 light at deviceScaleFactor 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'guard')) {
+  const GUARD_SHOTS = process.env.GUARD_SHOTS || ''
+  if (GUARD_SHOTS) fs.mkdirSync(GUARD_SHOTS, { recursive: true })
+  const devices = [
+    { name: 'iPhone SE 320', width: 320, height: 640 },
+    { name: 'iPhone 15', width: 393, height: 852 },
+    { name: 'iPad Pro 11', width: 834, height: 1194 },
+  ]
+  const questionGeo = (page, vw) =>
+    page.evaluate((vw) => {
+      const d = document.querySelector('[data-currency-question] [role="dialog"]')
+      if (!d) return null
+      const r = d.getBoundingClientRect()
+      const buttons = [...d.querySelectorAll('.grid button')].map((b) => {
+        const br = b.getBoundingClientRect()
+        const cx = br.left + br.width / 2
+        const cy = br.top + br.height / 2
+        const hit = document.elementFromPoint(cx, cy)
+        return {
+          text: b.textContent.trim(), w: br.width, h: br.height, left: br.left, right: br.right, top: br.top, bottom: br.bottom,
+          spill: b.scrollWidth - b.clientWidth, onTop: !!hit && (hit === b || b.contains(hit)),
+        }
+      })
+      return {
+        title: d.querySelector('h2')?.textContent ?? '', left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        vw, vh: window.innerHeight, pageScroll: document.documentElement.scrollWidth - vw, buttons,
+      }
+    }, vw)
+  const checkQuestion = (g, issues, where) => {
+    if (!g) return issues.push(`${where}: no currency question`)
+    if (g.title.trim() !== 'Is this cost in SGD, USD or CNY?') issues.push(`${where}: the question says ${JSON.stringify(g.title)}`)
+    if (g.buttons.map((b) => b.text).join(',') !== 'SGDS$,USDUS$,CNYCN¥') issues.push(`${where}: answers ${g.buttons.map((b) => b.text).join(', ')}`)
+    if (g.left < -0.5 || g.right > g.vw + 0.5 || g.top < -0.5 || g.bottom > g.vh + 0.5) issues.push(`${where}: the question runs off the screen`)
+    if (g.pageScroll > 0) issues.push(`${where}: the page scrolls sideways by ${g.pageScroll}px`)
+    for (const b of g.buttons) {
+      if (b.w < 44 || b.h < 44) issues.push(`${where}: ${b.text} is ${Math.round(b.w)}x${Math.round(b.h)}px, under 44px`)
+      if (b.spill > 0) issues.push(`${where}: ${b.text} spills its button by ${b.spill}px`)
+      if (!b.onTop) issues.push(`${where}: ${b.text} is covered by something else`)
+    }
+  }
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'light']) {
+      for (const device of devices) {
+        const label = `guard ${look}/${theme}/${device.name}`
+        const issues = []
+        const sent = []
+        const shot =
+          GUARD_SHOTS &&
+          ((theme === 'dark' && device.name === 'iPhone 15') || (theme === 'light' && device.name === 'iPad Pro 11'))
+        const context = await browser.newContext({
+          viewport: { width: device.width, height: device.height },
+          deviceScaleFactor: shot ? 2 : 1,
+          hasTouch: true,
+          isMobile: true,
+          colorScheme: theme,
+        })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          let body = REPLIES[action]
+          if (action === 'setCost') {
+            try { sent.push(JSON.parse(route.request().postData() || '{}')) } catch { sent.push({}) }
+          }
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, mode]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', mode)
+          localStorage.setItem('tikshop:cost-supported', '1')
+          // A phone that has never chosen a cost currency: nothing saved.
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const drafts = () =>
+          page.evaluate(
+            () =>
+              new Promise((resolve) => {
+                const req = indexedDB.open('tikshop')
+                req.onerror = () => resolve(-1)
+                req.onsuccess = () => {
+                  const db = req.result
+                  const names = [...db.objectStoreNames]
+                  const store = names.find((n) => /draft/i.test(n)) || names[0]
+                  if (!store) return resolve(0)
+                  const all = db.transaction(store).objectStore(store).getAll()
+                  all.onsuccess = () => resolve(all.result.map((d) => [d.cost ?? '', d.cost_currency ?? '']))
+                  all.onerror = () => resolve(-1)
+                }
+              }),
+          )
+        try {
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          const row = page.locator('text=I12 Clearance Sale').first()
+          if (await row.count()) await row.click()
+          await page.waitForTimeout(700)
+          const png = await page.evaluate(() => {
+            const c = document.createElement('canvas')
+            c.width = 320
+            c.height = 320
+            const x = c.getContext('2d')
+            x.fillStyle = '#9a7d5a'
+            x.fillRect(0, 0, 320, 320)
+            return c.toDataURL('image/png').split(',')[1]
+          })
+          await page.locator('[data-testid="photo-library-input"]').first().setInputFiles({ name: 'bowl.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+          await page.locator('img[alt="Product"]').first().waitFor({ timeout: 8000 }).catch(() => {})
+          await page.locator('input[aria-label="Variant name"]').fill('Brass bowl')
+          await page.locator('input[aria-label="Price in Singapore dollars"]').fill('12')
+          await page.locator('input[aria-label="Stock"]').fill('3')
+          await page.locator('input[aria-label^="Cost (optional), in"]').first().fill('5')
+          await page.waitForFunction(() => {
+            const b = [...document.querySelectorAll('button')].find((x) => /^List [A-Z]+\d+$/.test(x.textContent?.trim() ?? '') && x.offsetParent)
+            return b && !b.disabled
+          }, null, { timeout: 8000 })
+          const list = page.getByRole('button', { name: /^List [A-Z]+\d+$/ }).filter({ visible: true }).first()
+          await list.click()
+          await page.locator('[data-currency-question] [role="dialog"]').waitFor({ timeout: 4000 })
+          checkQuestion(await questionGeo(page, device.width), issues, 'add form')
+          const before = await drafts()
+          if (Array.isArray(before) && before.length) issues.push(`a draft was saved before the question was answered: ${JSON.stringify(before)}`)
+          if (shot) {
+            const file = `${GUARD_SHOTS}/guard-question-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`
+            await page.screenshot({ path: file })
+            console.log(`     screenshot ${file}`)
+          }
+          await page.locator('[data-currency-question] .grid button', { hasText: 'USD' }).click()
+          await page.waitForFunction(() => document.querySelector('input[aria-label="Variant name"]')?.value === '', null, { timeout: 8000 })
+          await page.waitForTimeout(400)
+          const after = await drafts()
+          if (!Array.isArray(after) || !after.some((d) => d[0] === '5' && d[1] === 'USD')) issues.push(`the draft is not US$5: ${JSON.stringify(after)}`)
+          const remembered = await page.evaluate(() => localStorage.getItem('tikshop:cost-currency'))
+          if (remembered !== 'USD') issues.push(`the phone remembers ${JSON.stringify(remembered)}, not USD`)
+
+          // The listing's other costs are now S$ (A1 at S$4.20) and US$ (the
+          // draft just saved): a CN¥ cost warns.
+          await page.locator('[role="group"][aria-label="Cost currency"] button', { hasText: 'CNY' }).first().click()
+          await page.locator('input[aria-label^="Cost (optional), in"]').first().fill('26')
+          const note = page.locator('[data-mixed-currency]').first()
+          await note.waitFor({ timeout: 2000 }).catch(() => {})
+          if (!(await note.count())) issues.push('no mixed-currency warning for a CN¥ cost on an S$ / US$ listing')
+          else {
+            const text = (await note.textContent()) ?? ''
+            if (!text.includes('Other variations here are in S$ and US$ — keep CN¥?')) issues.push(`the warning says ${JSON.stringify(text)}`)
+            const ng = await note.evaluate((n, vw) => {
+              const r = n.getBoundingClientRect()
+              const b = n.querySelector('button').getBoundingClientRect()
+              const p = n.querySelector('p')
+              return { left: r.left, right: r.right, vw, bw: b.width, bh: b.height, spill: p.scrollWidth - p.clientWidth }
+            }, device.width)
+            if (ng.left < 0 || ng.right > ng.vw + 0.5) issues.push(`the warning runs off the screen: ${Math.round(ng.left)}..${Math.round(ng.right)} of ${ng.vw}px`)
+            if (ng.bw < 44 || ng.bh < 44) issues.push(`Use S$ is ${Math.round(ng.bw)}x${Math.round(ng.bh)}px`)
+            if (ng.spill > 0) issues.push(`the warning's words spill by ${ng.spill}px`)
+            if (shot) {
+              await note.scrollIntoViewIfNeeded()
+              await page.waitForTimeout(150)
+              const file = `${GUARD_SHOTS}/guard-mixed-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`
+              await page.screenshot({ path: file })
+              console.log(`     screenshot ${file}`)
+            }
+            await note.getByRole('button', { name: 'Use S$' }).click()
+            if (await page.locator('[data-mixed-currency]').count()) issues.push('the warning stays after Use S$')
+            const sgd = page.locator('[role="group"][aria-label="Cost currency"] button', { hasText: 'SGD' }).first()
+            if ((await sgd.getAttribute('aria-pressed')) !== 'true') issues.push('Use S$ did not pick SGD')
+          }
+
+          // The stock sheet on a phone that never chose: asked over the sheet.
+          await page.evaluate(() => {
+            localStorage.removeItem('tikshop:cost-currency')
+            localStorage.removeItem('tikshop:cost-currency-chosen')
+          })
+          const a1 = page.getByRole('button', { name: /^Stock and price for A1\b/ }).first()
+          if (!(await a1.count())) issues.push('no A1 row to open the stock sheet from')
+          else {
+            await a1.click()
+            await page.waitForTimeout(300)
+            const sheet = page.getByRole('dialog').first()
+            await sheet.locator('input[aria-label^="Cost each"]').fill('5.10')
+            await sheet.getByRole('button', { name: 'Change to S$5.10', exact: true }).click()
+            await page.locator('[data-currency-question] [role="dialog"]').waitFor({ timeout: 4000 }).catch(() => {})
+            checkQuestion(await questionGeo(page, device.width), issues, 'stock sheet')
+            if (sent.length) issues.push('setCost was sent before the question was answered')
+            await page.keyboard.press('Escape')
+            await page.waitForTimeout(200)
+            if (await page.locator('[data-currency-question]').count()) issues.push('Escape did not close the question')
+            if (!(await sheet.locator('input[aria-label^="Cost each"]').count())) issues.push('Escape on the question closed the stock sheet too')
+            if (sent.length) issues.push('setCost was sent after the question was closed unanswered')
+          }
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: asked once before saving, answer kept; mixed currency warned; over the sheet, Escape closes only it`)
         }
         await context.close()
       }

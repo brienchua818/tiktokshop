@@ -7669,7 +7669,17 @@ function summariseItems_(items, refunds) {
      * was sold here and not sold there, and the export — built from this side
      * — was the one paying for it. Two aggregators, two rules, one payout.
      */
-    addLine_(g, r, refunds);
+    var meaning = addLine_(g, r, refunds);
+    // Which variations the cancellations were (Brien, 10 Dec: "8 cancelled"
+    // should say where). Cancelled only: awaiting payment is not a
+    // cancellation, the same split as the screen's unsoldText.
+    if (meaning === 'unsold') {
+      var label = String(r.seller_sku || r.variation || r.sku_id || '?');
+      var q = Number(r.quantity);
+      if (!isFinite(q) || q <= 0) q = 1;
+      g.cancelledBy = g.cancelledBy || {};
+      g.cancelledBy[label] = (g.cancelledBy[label] || 0) + q;
+    }
 
     if (Number(r.created_epoch || 0) > g.latest_epoch) {
       g.latest_epoch = Number(r.created_epoch || 0);
@@ -7691,6 +7701,8 @@ function summariseItems_(items, refunds) {
     g.order_ids = Object.keys(g.orders);
     g.latest_order_sgt = g.latest_epoch ? sgtStampFromEpoch_(g.latest_epoch) : '';
     delete g.orders;
+    g.cancelled_skus = cancelledSkus_(g.cancelledBy);
+    delete g.cancelledBy;
     return g;
   }).sort(function (a, b) { return b.sold_value - a.sold_value; });
 
@@ -7712,6 +7724,16 @@ function summariseItems_(items, refunds) {
     totals: totals
   };
   return out;
+}
+
+/**
+ * [[sku, units], ...] of a listing's cancelled units, most first, then by
+ * code in natural order (E9 before E38). Empty when none were cancelled.
+ */
+function cancelledSkus_(by) {
+  return Object.keys(by || {}).map(function (k) { return [k, by[k]]; }).sort(function (a, b) {
+    return b[1] - a[1] || String(a[0]).localeCompare(String(b[0]), 'en', { numeric: true });
+  });
 }
 
 /**
@@ -16940,7 +16962,7 @@ function wordPadModel_() {
  * -----
  * - ONE_OFF_JOB names the job, and its `kind` says which: 'manuPrices' (done,
  *   kept dormant below), 'renamePrefix', 'orderLookup', 'findProducts'
- *   (read-only), 'codeListing', 'seedSkuCosts' or 'factoryTrips'. A run records its id in the one
+ *   (read-only), 'codeListing', 'seedSkuCosts', 'factoryTrips' or 'fixCostCurrency'. A run records its id in the one
  *   Script Property ONE_OFF_DONE BEFORE doing anything, so a job runs at most
  *   once, even if it dies half way. A fresh id runs it again. Set ONE_OFF_JOB
  *   to null when nothing is pending.
@@ -16980,7 +17002,18 @@ function wordPadModel_() {
 // Nothing pending. Last jobs (9 Dec 2026): code-door-knob-k-2026-12-09-apply-1
 // (K1-K85 and the (K) title, all confirmed) and
 // seed-door-knob-costs-2026-12-09-apply-1 (85 SKUs rows at US$2.00).
-var ONE_OFF_JOB = null;
+/**
+ * E1-E5 on "(E) INDIA Live Stream | HOUZE Dec 2026" (Brien, 10 Dec): the cost
+ * 5 was typed while the currency picker still defaulted to SGD; it was US$5.
+ * Same figure, currency USD. Kind 'fixCostCurrency' (below): each row is
+ * changed only if it is still exactly S$5.00, through the app's own Edit cost
+ * (setVariationCost_), so it is logged as set_cost like a phone's correction.
+ */
+var ONE_OFF_JOB = {
+  kind: 'fixCostCurrency', id: 'e1-e5-usd-2026-12-10', mode: 'apply', shop: 'HZ',
+  listingId: '1734973177672599534', identifiers: ['E1', 'E2', 'E3', 'E4', 'E5'],
+  cost: '5', from: 'SGD', to: 'USD'
+};
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 /** The second, longer wait before reading a rename back, when the first read does not show it. */
 var RENAME_RECHECK_MS = 8000;
@@ -17222,6 +17255,7 @@ function runOneOffJob_(jobOverride) {
       if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
       if (job.kind === 'codeListing') return job.mode === 'apply' ? codeApply_(job) : codePreview_(job);
       if (job.kind === 'factoryTrips') return factoryTripsJob_(job);
+      if (job.kind === 'fixCostCurrency') return fixCostCurrency_(job);
       logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
       return { status: 'refused' };
     });
@@ -18468,6 +18502,96 @@ function seedSkuCosts_(job) {
   } catch (e) {
     log('failed: ' + (e && e.message ? e.message : e) + '. Nothing is half-written (one append); ' +
       'run a new preview with a new id to see where it stands.', 'error');
+    return { status: 'error' };
+  }
+}
+
+// ── kind 'fixCostCurrency' ───────────────────────────────────────────────
+//
+// Puts a cost typed in the wrong currency right, keeping the figure: the
+// E1-E5 costs of 5 saved as S$5.00 while the picker defaulted to SGD (Brien,
+// 10 Dec: they are US$5.00). The cost is ours alone (never sent to TikTok),
+// so this reads and writes the SKUs tab only.
+//
+// Per identifier, under the script lock runOneOffJob_ already holds:
+//   no listed row on the listing        -> logged 'refused', nothing changed
+//   already `cost` in `to` (US$5.00)    -> logged 'skip', nothing changed
+//   anything but `cost` in `from`       -> logged 'refused', left as it is
+//   exactly `cost` in `from` (S$5.00)   -> setVariationCost_ with that as the
+//     expected before, so it is the app's own Edit cost: every listed row of
+//     the identifier, the same guards, and its 'set_cost' Log line (actor
+//     'one-off'). Then one job line "E1: cost now US$5.00, was S$5.00".
+// One row refused never stops the others. A second run changes nothing:
+// the id is claimed once (ONE_OFF_DONE), and a fresh id finds them settled.
+// Never throws.
+//
+// Job: { kind: 'fixCostCurrency', id, mode: 'apply' | 'preview', shop,
+//        listingId, identifiers: ['E1', ...], cost: '5', from: 'SGD', to: 'USD' }
+
+function fixCostCurrency_(job) {
+  var listingId = String(job.listingId || '');
+  var log = function (detail, result) { logEvent_('one-off', job.id, listingId, detail, result, 1000); };
+  var out = { status: 'applied', changed: [], skipped: [], refused: [] };
+  try {
+    var cost = String(job.cost === undefined || job.cost === null ? '' : job.cost).trim();
+    var from = String(job.from || '').trim().toUpperCase();
+    var to = String(job.to || '').trim().toUpperCase();
+    var ids = (job.identifiers || []).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+    if (!listingId || !ids.length || validateCost_(cost) || !cost || !COST_CURRENCIES[from] || !COST_CURRENCIES[to] || from === to) {
+      log('NOTHING CHANGED: the job needs a listingId, identifiers, a cost and two different currencies the app stores.', 'refused');
+      return { status: 'refused' };
+    }
+    var was = costLabel_(cost, from);
+    var want = costLabel_(cost, to);
+    ids.forEach(function (ident) {
+      invalidateRead_(TAB_SKUS);
+      var rows = listSkus_(listingId);
+      var mine = rows.filter(function (r) { return String(r.identifier || '') === ident && String(r.status) === 'pushed'; });
+      if (!mine.length) {
+        out.refused.push(ident);
+        log(ident + ': no listed row on this listing. Nothing changed.', 'refused');
+        return;
+      }
+      var cur = costIndex_(listingId, rows)[ident] || null;
+      var now = cur ? costKey_(cur.cost, cur.currency) : '';
+      var nowLabel = cur ? costLabel_(cur.cost, cur.currency) : '(none)';
+      if (now === costKey_(cost, to)) {
+        out.skipped.push(ident);
+        log(ident + ': already ' + want + '. Nothing to do.', 'skip');
+        return;
+      }
+      if (now !== costKey_(cost, from)) {
+        out.refused.push(ident);
+        log(ident + ': cost is ' + nowLabel + ', not the ' + was + ' this job corrects. Left as it is.', 'refused');
+        return;
+      }
+      if (job.mode !== 'apply') {
+        out.changed.push(ident);
+        log(ident + ': would be ' + want + ', now ' + was + ' (preview: nothing written).', 'plan');
+        return;
+      }
+      try {
+        var r = setVariationCost_(listingId, ident, '', cost, to, cost, from, { name: 'one-off' });
+        if (r && r.unchanged) {
+          out.skipped.push(ident);
+          log(ident + ': already ' + want + '. Nothing to do.', 'skip');
+          return;
+        }
+        out.changed.push(ident);
+        log(ident + ': cost now ' + want + ', was ' + was + '.', 'ok');
+      } catch (e) {
+        out.refused.push(ident);
+        log(ident + ': not changed: ' + (e && e.message ? e.message : e), 'error');
+      }
+    });
+    if (job.mode !== 'apply') out.status = 'previewed';
+    else if (!out.changed.length) out.status = 'nothing-to-do';
+    log(out.changed.length + ' changed to ' + want + (out.changed.length ? ' (' + out.changed.join(', ') + ')' : '') +
+      ', ' + out.skipped.length + ' already ' + want + ', ' + out.refused.length + ' refused' +
+      (out.refused.length ? ' (' + out.refused.join(', ') + ')' : '') + '.', out.refused.length ? 'problems' : 'ok');
+    return out;
+  } catch (e) {
+    try { log('failed: ' + (e && e.message ? e.message : e), 'error'); } catch (ignored) { /* never throw */ }
     return { status: 'error' };
   }
 }
@@ -21542,4 +21666,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'f78d725-dirty 2026-12-09';
+var BACKEND_BUILD = 'c9417b2-dirty 2026-12-09';

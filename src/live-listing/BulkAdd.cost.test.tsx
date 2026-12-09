@@ -55,6 +55,8 @@ describe('Bulk Add cost', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
     enqueue.mockClear()
+    // This phone has chosen SGD before: the once-only currency question is CostField.guard.test.tsx's.
+    localStorage.setItem('tikshop:cost-currency', 'SGD')
     URL.createObjectURL = vi.fn(() => 'blob:x')
     URL.revokeObjectURL = vi.fn()
   })
@@ -99,6 +101,50 @@ describe('Bulk Add cost', () => {
     // Until the details are cleared, for a different product.
     await act(async () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Clear details')!.click())
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
+  })
+
+  it('a phone that never chose a currency is asked once before the batch is saved (10 Dec), and the batch takes the answer', async () => {
+    localStorage.clear()
+    const el = await render(true)
+    const files = el.querySelector<HTMLInputElement>('input[type=file][multiple]')!
+    const file = new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(files, 'files', { value: [file, file], configurable: true })
+    await act(async () => { files.dispatchEvent(new Event('change', { bubbles: true })) })
+    await flush()
+    await act(async () => {
+      type(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!, 'Bowl')
+      type(byPlaceholder(el, '18.90')!, '9.90')
+      for (const q of el.querySelectorAll<HTMLInputElement>('input[aria-label^="Qty for"]')) type(q, '1')
+      type(byPlaceholder(el, 'Cost each')!, '5')
+    })
+    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ —/.test(b.textContent?.trim() || ''))!
+    await act(async () => save.click())
+    await flush()
+    expect(enqueue).not.toHaveBeenCalled()
+    const dialog = document.querySelector('[data-currency-question] [role="dialog"]')
+    expect(dialog?.textContent).toContain('Is this cost in SGD or USD?')
+    await act(async () => [...dialog!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('USD'))!.click())
+    await flush()
+    await flush()
+    const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
+    expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['5', 'USD'], ['5', 'USD']])
+    expect(localStorage.getItem('tikshop:cost-currency')).toBe('USD')
+  })
+
+  it('warns, without blocking, when the listing\'s other costs are in another currency', async () => {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    await act(async () => {
+      createRoot(el).render(
+        <BulkAdd shop={shop} listing={listing} startIdentifier="A1" costSupported costCurrenciesHere={['USD']} onSaved={onSaved} />,
+      )
+    })
+    await act(async () => [...el.querySelectorAll('button')].find((b) => /Bulk add/.test(b.textContent || ''))!.click())
+    expect(el.querySelector('[data-mixed-currency]')).toBeNull()
+    await act(async () => type(byPlaceholder(el, 'Cost each')!, '5'))
+    expect(el.querySelector('[data-mixed-currency]')?.textContent).toContain('Other variations here are in US$ — keep S$?')
+    await act(async () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Use US$')!.click())
+    expect(el.querySelector('[data-mixed-currency]')).toBeNull()
   })
 
   it('saves a CNY cost as CNY on every variation (9 Dec), and remembers CNY on the phone', async () => {

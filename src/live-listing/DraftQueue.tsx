@@ -45,7 +45,14 @@ import {
   validatePrice,
   type CostCurrency,
 } from '../lib/tiktok-rules'
-import CostField, { rememberedCostCurrency, usableCostCurrency } from './CostField'
+import CostField, {
+  MixedCurrencyNote,
+  markCostCurrencyChosen,
+  otherCostCurrencies,
+  rememberedCostCurrency,
+  usableCostCurrency,
+  useCurrencyQuestion,
+} from './CostField'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 import PhotoViewer from '../ui/PhotoViewer'
@@ -1020,6 +1027,9 @@ export default function DraftQueue({
         <StockSheet
           v={adjusting}
           listingId={listingId}
+          costCurrenciesHere={otherCostCurrencies(
+            (live?.variants ?? []).filter((x) => !x.removed && !sameVariant(x, adjusting)),
+          )}
           onClose={() => setAdjusting(null)}
           onDone={async (note, changed) => {
             setRemovedNote(note)
@@ -1628,9 +1638,12 @@ export function StockSheet({
   onDone,
   onUnknown,
   onStale,
+  costCurrenciesHere = [],
 }: {
   v: LiveVariant
   listingId: string | null
+  /** The currencies the listing's other variations' costs are in, most common first (mixed-currency warning). */
+  costCurrenciesHere?: readonly CostCurrency[]
   onClose: () => void
   /**
    * After TikTok has confirmed a change. `changed` is TikTok's own figure, for
@@ -1675,6 +1688,11 @@ export function StockSheet({
   const [costCurrency, setCostCurrency] = useState<CostCurrency>(
     v.cost ? costCurrencyOf(v.cost_currency) : usableCostCurrency(rememberedCostCurrency()),
   )
+  const currencyQuestion = useCurrencyQuestion()
+  const pickCostCurrency = (c: CostCurrency) => {
+    setCostCurrency(c)
+    markCostCurrencyChosen()
+  }
   const [confirming, setConfirming] = useState(false)
   /** Between two tries of a busy write: nothing is in flight, so it may be closed. */
   const [waiting, setWaiting] = useState(false)
@@ -1943,6 +1961,10 @@ export function StockSheet({
       setError('No connection: the cost was not sent, so nothing was changed. Try again when online.')
       return
     }
+    // A cost is saved in a currency someone chose: asked once per phone (Brien, 10 Dec).
+    const currency = costText.trim() ? await currencyQuestion.confirm(costCurrency, costText) : costCurrency
+    if (!currency) return
+    if (currency !== costCurrency) setCostCurrency(currency)
     const r = await write(
       () =>
         api.setCost({
@@ -1950,7 +1972,7 @@ export function StockSheet({
           identifier: v.identifier,
           tiktok_sku_id: v.tiktok_sku_id,
           cost: costText.trim(),
-          cost_currency: costCurrency,
+          cost_currency: currency,
           expected_before: costOnRecord,
           expected_currency: v.cost_currency ?? '',
         }),
@@ -1989,10 +2011,14 @@ export function StockSheet({
         cost={costText}
         onCost={(c) => setCostText(c)}
         currency={costCurrency}
-        onCurrency={setCostCurrency}
+        onCurrency={pickCostCurrency}
         label="Cost each"
         disabled={locked}
       />
+      {costChanged && (
+        <MixedCurrencyNote cost={costText} currency={costCurrency} others={costCurrenciesHere} onSwitch={pickCostCurrency} />
+      )}
+      {currencyQuestion.question}
       <button
         onClick={() => void saveCost()}
         disabled={locked || !costChanged}

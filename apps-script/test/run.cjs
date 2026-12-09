@@ -1030,6 +1030,24 @@ check('a cancelled line is reported, not counted as sold', () => {
   eq(r.listings[0].unsold_units, 2, 'but they must still be visible')
 })
 
+check('the cancelled units are named by SKU, most first; awaiting payment is not among them (10 Dec)', () => {
+  const r = gs.summariseItems_([
+    item({ order_id: 'o1', seller_sku: 'E96', status: 'CANCELLED' }),
+    item({ order_id: 'o2', seller_sku: 'E38', status: 'CANCELLED' }),
+    item({ order_id: 'o3', seller_sku: 'E38', status: 'CANCELLED' }),
+    item({ order_id: 'o4', seller_sku: 'E9', status: 'CANCELLED' }),
+    item({ order_id: 'o5', seller_sku: 'E64', status: 'cancel', quantity: 2 }),
+    item({ order_id: 'o6', seller_sku: 'E12', status: 'UNPAID' }),
+    item({ order_id: 'o7', seller_sku: '', variation: 'Seller Center mat', status: 'CANCELLED' }),
+    item({ order_id: 'o8', seller_sku: 'E1' }),
+  ])
+  eq(JSON.stringify(r.listings[0].cancelled_skus),
+    JSON.stringify([['E38', 2], ['E64', 2], ['E9', 1], ['E96', 1], ['Seller Center mat', 1]]))
+  const named = r.listings[0].cancelled_skus.reduce((n, x) => n + x[1], 0)
+  eq(named, r.listings[0].unsold_units - r.listings[0].unpaid_units, 'every cancelled unit is named once')
+  eq(JSON.stringify(gs.summariseItems_([item({})]).listings[0].cancelled_skus), '[]')
+})
+
 check('an unpaid line is treated the same as cancelled', () => {
   const r = gs.summariseItems_([item({ quantity: 4, status: 'UNPAID' })])
   eq(r.listings[0].units, 0)
@@ -8790,8 +8808,8 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: no job is left pending', () => {
-      eq(gs.__lookup('ONE_OFF_JOB'), null)
+    check('one-off: the only job pending is the E1-E5 cost currency fix (10 Dec)', () => {
+      eq(gs.__lookup('ONE_OFF_JOB').id, 'e1-e5-usd-2026-12-10')
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {
@@ -9438,6 +9456,85 @@ const PRICE_CASES = [
       // And the Removed tab does not offer the Restore it would refuse.
       const removed = gs.__lookup('removedVariations_')('P1')
       eq(removed.variants.map((v) => [v.identifier, v.restorable]), [['K3', false]])
+    })
+
+    // ── one-off: E1-E5 cost typed as S$5 while the picker defaulted to SGD; it was US$5 (Brien, 10 Dec) ──
+
+    const EL = '1734973177672599534'
+    const eRow = (n, o = {}) => ours(Object.assign({ listing_id: EL, sku_id: 'e' + n, identifier: 'E' + n, tiktok_sku_id: '95' + n,
+      variant: 'E' + n + ' item', cost: 5, cost_currency: 'SGD', created_at: '2026-12-08T03:00:00Z' }, o))
+    const eRows = () => [1, 2, 3, 4, 5].map((n) => eRow(n)).concat([
+      eRow(6, { cost: '5', cost_currency: 'SGD' }),                 // not in the job: untouched
+      ours({ listing_id: 'P9', sku_id: 'o1', identifier: 'E1', tiktok_sku_id: '8801', cost: '5', cost_currency: 'SGD' }), // another listing
+    ])
+    const FJOB = (o = {}) => Object.assign({}, gs.__lookup('ONE_OFF_JOB'), { id: 'fix-' + Math.random() }, o)
+    const eCost = (id) => { const r = skuRows.find((x) => x[HEAD.indexOf('sku_id')] === id); return [String(r[HEAD.indexOf('cost')]), r[HEAD.indexOf('cost_currency')]] }
+    const eCostLines = () => logRows.filter((r) => r[2] === 'set_cost').map((r) => [r[1], r[3], r[4], r[5]])
+
+    check('fixCostCurrency: ONE_OFF_JOB is the E1-E5 US$5 job, in apply mode', () => {
+      const j = gs.__lookup('ONE_OFF_JOB')
+      eq([j.kind, j.id, j.mode, j.shop, j.listingId, j.identifiers.join(','), j.cost, j.from, j.to],
+        ['fixCostCurrency', 'e1-e5-usd-2026-12-10', 'apply', 'HZ', EL, 'E1,E2,E3,E4,E5', '5', 'SGD', 'USD'])
+    })
+
+    check('fixCostCurrency apply: E1-E5 become US$5.00, one set_cost line each, nothing else touched, TikTok untouched', () => {
+      setup({ rows: eRows() })
+      const out = run(FJOB())
+      eq(out, { status: 'applied', changed: ['E1', 'E2', 'E3', 'E4', 'E5'], skipped: [], refused: [] }, JSON.stringify(oneOffLog().map((r) => r[4])))
+      ;['e1', 'e2', 'e3', 'e4', 'e5'].forEach((id) => eq(eCost(id), ['5', 'USD'], id))
+      eq(eCost('e6'), ['5', 'SGD'], 'E6 is not in the job')
+      eq(eCost('o1'), ['5', 'SGD'], 'another listing\'s E1')
+      eq(eCostLines(), [1, 2, 3, 4, 5].map((n) => ['one-off', EL, 'E' + n + ' cost: S$5.00 -> US$5.00', 'ok']))
+      const lines = oneOffLog().map((r) => r[4])
+      eq([1, 2, 3, 4, 5].every((n) => lines.includes('E' + n + ': cost now US$5.00, was S$5.00.')), true, lines.join('\n'))
+      eq(lines.includes('5 changed to US$5.00 (E1, E2, E3, E4, E5), 0 already US$5.00, 0 refused.'), true, lines.join('\n'))
+      eq([tt.reads, tt.writes.length], [0, 0], 'no TikTok read or write')
+      eq(gs.costIndex_(EL).E3, { cost: 5, currency: 'USD' }, 'Orders and the export read US$5')
+    })
+
+    check('fixCostCurrency is idempotent: the same id does nothing; a fresh id finds them settled and writes nothing', () => {
+      setup({ rows: eRows() })
+      const job = FJOB()
+      run(job)
+      const linesBefore = eCostLines().length
+      eq(run(job).status, 'done')
+      const again = run(FJOB())
+      eq(again, { status: 'nothing-to-do', changed: [], skipped: ['E1', 'E2', 'E3', 'E4', 'E5'], refused: [] })
+      eq(eCostLines().length, linesBefore, 'no second set_cost line')
+      eq(oneOffLog().some((r) => r[4] === 'E1: already US$5.00. Nothing to do.'), true)
+    })
+
+    check('fixCostCurrency refuses, per row, a missing row or a cost that is not S$5.00; the others still change', () => {
+      const rows = eRows().filter((r) => r.identifier !== 'E2' || r.listing_id !== EL)   // E2 missing
+      rows.find((r) => r.sku_id === 'e3').cost = '6'                                     // E3 changed since: S$6
+      rows.find((r) => r.sku_id === 'e4').cost_currency = 'CNY'                          // E4 in CN¥
+      rows.push(ours({ listing_id: EL, sku_id: 'e5r', identifier: 'E5', status: 'removed', cost: '5', cost_currency: 'SGD' }))
+      rows.find((r) => r.sku_id === 'e5').cost = ''                                      // E5 listed with no cost
+      setup({ rows })
+      const out = run(FJOB())
+      eq(out, { status: 'applied', changed: ['E1'], skipped: [], refused: ['E2', 'E3', 'E4', 'E5'] }, JSON.stringify(oneOffLog().map((r) => r[4])))
+      eq([eCost('e1'), eCost('e3'), eCost('e4'), eCost('e5'), eCost('e5r')], [['5', 'USD'], ['6', 'SGD'], ['5', 'CNY'], ['', 'SGD'], ['5', 'SGD']])
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.includes('E2: no listed row on this listing. Nothing changed.'), true, lines.join('\n'))
+      eq(lines.includes('E3: cost is S$6.00, not the S$5.00 this job corrects. Left as it is.'), true, lines.join('\n'))
+      eq(lines.includes('E4: cost is CN¥5.00, not the S$5.00 this job corrects. Left as it is.'), true, lines.join('\n'))
+      eq(lines.includes('E5: cost is (none), not the S$5.00 this job corrects. Left as it is.'), true, lines.join('\n'))
+      eq(eCostLines().length, 1)
+    })
+
+    check('fixCostCurrency preview writes nothing; a bad job is refused; it never throws', () => {
+      setup({ rows: eRows() })
+      eq(run(FJOB({ mode: 'preview' })).status, 'previewed')
+      eq(eCost('e1'), ['5', 'SGD'])
+      eq(run(FJOB({ to: 'SGD' })).status, 'refused')
+      eq(run(FJOB({ identifiers: [] })).status, 'refused')
+      gs.__setSheetImpl(() => { throw new Error('Sheet down') })
+      let threw = null, out = null
+      try { out = run(FJOB()) } catch (e) { threw = e }
+      gs.__setSheetImpl(tab)
+      eq(threw, null, 'never throws into the deploy trigger')
+      eq(['nothing-to-do', 'error'].includes(out.status), true, JSON.stringify(out))
+      eq(eCostLines().length, 0)
     })
   }
 }
@@ -14189,11 +14286,11 @@ console.log('\nword pad')
     eq(st.rows('Factory list').length, 4)
   })
 
-  check('migration as a one-off kind: preview writes nothing, and ONE_OFF_JOB stays null', () => {
+  check('migration as a one-off kind: preview writes nothing, and no factoryTrips job is armed', () => {
     const st = migrationWorld()
     const out = L('factoryTripsJob_')({ kind: 'factoryTrips', id: 'ft-test', mode: 'preview' })
     eq([out.status, out.result.dry_run, Object.keys(st.tabs).length], ['previewed', true, 1])
-    eq(L('ONE_OFF_JOB'), null)
+    eq((L('ONE_OFF_JOB') || {}).kind === 'factoryTrips', false, 'the migration runs from the app, never armed by a deploy')
     eq(/job\.kind === 'factoryTrips'\) return factoryTripsJob_\(job\)/.test(fs.readFileSync(path.join(DIR, 'OneOff.gs'), 'utf8')), true)
   })
 

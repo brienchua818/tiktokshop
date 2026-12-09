@@ -14,6 +14,7 @@ import {
   DEFAULT_DIMENSIONS,
   VALUE_NAME_PROVEN,
   PREFIX_MAX,
+  type CostCurrency,
 } from '../lib/tiktok-rules'
 import { toBase64 } from '../lib/bytes'
 import { allDrafts, enqueue, isStuck, removeDraft } from '../offline/queue'
@@ -21,7 +22,14 @@ import type { QueuedDraft } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
-import CostField, { useCost, useCostCurrenciesFromRead, useCostSupported, useOfferedCostCurrencies } from './CostField'
+import CostField, {
+  MixedCurrencyNote,
+  otherCostCurrencies,
+  useCost,
+  useCostCurrenciesFromRead,
+  useCostSupported,
+  useOfferedCostCurrencies,
+} from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { rememberLiveListing } from '../live-sales/liveListing'
@@ -252,6 +260,15 @@ export default function ListingDetail({
     rows.sort((a, b) => a.at - b.at || a.seq - b.seq)
     return rows.map(({ identifier, name }) => ({ identifier, name }))
   }, [drafts, live])
+  /**
+   * The currencies this listing's costs are in, most common first, for the
+   * forms' mixed-currency warning (Brien, 10 Dec). Listed variations as the
+   * backend has them, and drafts not yet sent.
+   */
+  const costCurrenciesHere = useMemo(
+    () => otherCostCurrencies([...drafts, ...(live?.variants ?? []).filter((v) => !v.removed)]),
+    [drafts, live],
+  )
 
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
@@ -365,6 +382,7 @@ export default function ListingDetail({
             onEditPrefix={() => setEditingPrefix(true)}
             onBulkAdd={() => setBulkOpen(true)}
             costSupported={costSupported}
+            costCurrenciesHere={costCurrenciesHere}
             earlier={earlierNames}
             nameMax={nameMax}
             // The claim is not awaited. It is one Apps Script round trip (up
@@ -414,6 +432,7 @@ export default function ListingDetail({
             listing={current}
             startIdentifier={formatIdentifier(next.prefix, next.seq)}
             costSupported={costSupported}
+            costCurrenciesHere={costCurrenciesHere}
             initial={bulkDefaults}
             onDetailsChange={setBulkDefaults}
             roomLeft={roomLeft}
@@ -650,6 +669,7 @@ function SkuForm({
   onBulkAdd,
   onSaved,
   costSupported,
+  costCurrenciesHere = [],
   earlier,
   nameMax = VALUE_NAME_PROVEN,
 }: {
@@ -663,6 +683,8 @@ function SkuForm({
   prefix: string
   /** The backend says it stores costs. Without it, no cost box. */
   costSupported: boolean
+  /** The currencies this listing's other costs are in, most common first (mixed-currency warning). */
+  costCurrenciesHere?: readonly CostCurrency[]
   /** Opens the prefix editor. The identifier in the header is the trigger. */
   onEditPrefix: () => void
   /** Opens bulk add. A link in the header, not a card of its own. */
@@ -970,6 +992,9 @@ function SkuForm({
       setError(problems[0]!.message)
       return
     }
+    // A cost is saved in a currency someone chose: asked once per phone (Brien, 10 Dec).
+    const costCurrency = costSupported && unitCost.cost.trim() ? await unitCost.confirmCurrency() : unitCost.currency
+    if (!costCurrency) return
     setBusy('saving')
     setError('')
     try {
@@ -988,7 +1013,7 @@ function SkuForm({
         title: productTitle,
         variant_name: variant.trim(),
         price,
-        ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
+        ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: costCurrency } : {}),
         stock: Number.parseInt(stock, 10),
         weight_kg: DEFAULT_WEIGHT_KG,
         dimensions: { ...DEFAULT_DIMENSIONS },
@@ -1263,6 +1288,15 @@ function SkuForm({
             {costProblem}
           </p>
         )}
+        {costSupported && (
+          <MixedCurrencyNote
+            cost={unitCost.cost}
+            currency={unitCost.currency}
+            others={costCurrenciesHere}
+            onSwitch={unitCost.setCurrency}
+          />
+        )}
+        {unitCost.currencyQuestion}
 
         {error && <p className="text-xs text-bad">{error}</p>}
 
@@ -1419,6 +1453,15 @@ function SkuForm({
           onCurrency={unitCost.setCurrency}
         />
       )}
+      {costSupported && (
+        <MixedCurrencyNote
+          cost={unitCost.cost}
+          currency={unitCost.currency}
+          others={costCurrenciesHere}
+          onSwitch={unitCost.setCurrency}
+        />
+      )}
+      {unitCost.currencyQuestion}
 
       {error && <p className="text-xs text-bad">{error}</p>}
 

@@ -35,7 +35,11 @@ const variant = (over: Partial<LiveVariant> = {}): LiveVariant => ({
 let el: HTMLDivElement | undefined
 let root: Root | undefined
 
-async function mount(v: LiveVariant = variant(), onUnknown?: () => Promise<LiveVariant | null>) {
+async function mount(
+  v: LiveVariant = variant(),
+  onUnknown?: () => Promise<LiveVariant | null>,
+  costCurrenciesHere?: ('SGD' | 'USD' | 'CNY')[],
+) {
   const onDone = vi.fn(async (_note: string, _changed?: unknown) => {})
   const onStale = vi.fn()
   const host = document.createElement('div')
@@ -45,7 +49,15 @@ async function mount(v: LiveVariant = variant(), onUnknown?: () => Promise<LiveV
   root = r
   await act(async () => {
     r.render(
-      <StockSheet v={v} listingId="P1" onClose={() => {}} onDone={onDone} onUnknown={onUnknown} onStale={onStale} />,
+      <StockSheet
+        v={v}
+        listingId="P1"
+        onClose={() => {}}
+        onDone={onDone}
+        onUnknown={onUnknown}
+        onStale={onStale}
+        costCurrenciesHere={costCurrenciesHere}
+      />,
     )
   })
   return { onDone, onStale }
@@ -77,6 +89,8 @@ beforeEach(() => {
   ctl.setCost.mockReset()
   try {
     localStorage.clear()
+    // This phone has chosen a currency before: the once-only question is CostField.guard.test.tsx's.
+    localStorage.setItem('tikshop:cost-currency-chosen', '1')
   } catch {
     /* none */
   }
@@ -143,6 +157,43 @@ for (const skin of ['studio', 'classic'] as Skin[]) {
       )
       expect(ctl.setStock).not.toHaveBeenCalled()
       expect(ctl.setPrice).not.toHaveBeenCalled()
+    })
+
+    it('a phone that never chose a currency is asked before the cost is saved (10 Dec); the answer is sent', async () => {
+      localStorage.removeItem('tikshop:cost-currency-chosen')
+      ctl.setCost.mockResolvedValue({
+        identifier: 'E1', before_cost: '', before_currency: '', cost: '5', cost_currency: 'USD',
+      })
+      await mount(variant({ identifier: 'E1', cost: '', cost_currency: '' }))
+      await typeCost('5')
+      await click(buttonSaying(/^Set S\$5\.00$/))
+      expect(ctl.setCost).not.toHaveBeenCalled()
+      const dialog = document.querySelector('[data-currency-question] [role="dialog"]')
+      expect(dialog?.textContent).toContain('Is this cost in SGD or USD?')
+      await click([...dialog!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.startsWith('USD')))
+      expect(ctl.setCost).toHaveBeenCalledTimes(1)
+      expect(ctl.setCost.mock.calls[0]![0]).toMatchObject({ cost: '5', cost_currency: 'USD', expected_before: '' })
+    })
+
+    it('Escape on the question closes only the question; nothing is sent', async () => {
+      localStorage.removeItem('tikshop:cost-currency-chosen')
+      await mount(variant({ cost: '', cost_currency: '' }))
+      await typeCost('5')
+      await click(buttonSaying(/^Set S\$5\.00$/))
+      await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+      expect(document.querySelector('[data-currency-question]')).toBeNull()
+      expect(costBox()?.value).toBe('5')
+      expect(ctl.setCost).not.toHaveBeenCalled()
+    })
+
+    it('warns when the other variations here are costed in another currency, and switches in one tap', async () => {
+      await mount(variant({ cost: '5', cost_currency: 'SGD' }), undefined, ['USD'])
+      expect(el!.querySelector('[data-mixed-currency]')).toBeNull()
+      await typeCost('6')
+      expect(el!.querySelector('[data-mixed-currency]')?.textContent).toContain('Other variations here are in US$ — keep S$?')
+      await click(buttonSaying(/^Use US\$$/))
+      expect(currency('USD')?.getAttribute('aria-pressed')).toBe('true')
+      expect(el!.querySelector('[data-mixed-currency]')).toBeNull()
     })
 
     it('a cost not known at listing is set, in the currency picked', async () => {

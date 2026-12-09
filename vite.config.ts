@@ -74,7 +74,10 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         // The word pad switched off (src/wordpad/flag.ts): its chunks are
         // still built (never imported) but phones do not download them.
-        globIgnores: WORDPAD_ON ? [] : ['**/WordPad-*.js', '**/BulkStrip-*.js'],
+        // The Ads tab (src/ads, admins in Studio only) is never precached
+        // either: most phones, Classic ones included, can never open it, so
+        // they should not download it. It loads when the tab is opened.
+        globIgnores: [...(WORDPAD_ON ? [] : ['**/WordPad-*.js', '**/BulkStrip-*.js']), '**/Ads-*.js'],
         navigateFallback: '/index.html',
         runtimeCaching: [
           {

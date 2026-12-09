@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type DateWindow, type ListingOrders, type SkuOrder, type SkuOrders } from '../lib/api'
 import CopyId from '../ui/CopyId'
 import Icon from '../ui/Icon'
-import { COLUMN_HELP, FREIGHT_NOTE, skuRow, skuTotals, type SkuRow, type SkuTotals } from './skuSummary'
+import { COLUMN_HELP, FREIGHT_NOTE, lostFirst, skuRow, skuTotals, type SkuRow, type SkuTotals } from './skuSummary'
 
 /**
  * A listing's variations, opened (Brien, 9 Dec): per SKU the cost in S$,
@@ -42,7 +42,8 @@ function useWide(): boolean {
 
 export default function SkuSummary({ detail, win }: { detail: ListingOrders; win: DateWindow }) {
   const wide = useWide()
-  const rows = detail.variations.map(skuRow)
+  // Anything cancelled or returned on top (Brien, 10 Dec), then as before.
+  const rows = lostFirst(detail.variations.map(skuRow))
   const totals = skuTotals(rows)
   const [open, setOpen] = useState<string | null>(null)
   const toggle = (key: string) => setOpen((was) => (was === key ? null : key))
@@ -50,6 +51,7 @@ export default function SkuSummary({ detail, win }: { detail: ListingOrders; win
 
   return (
     <div className="space-y-2" data-sku-summary>
+      <TopLine t={totals} orders={detail.order_count} />
       {/* iPad and up: one table, no sideways scroll. */}
       {wide ? (
         <table className="w-full table-fixed text-xs" data-sku-table>
@@ -258,8 +260,7 @@ function TableRow({
         </td>
         <td className="py-3 pl-1.5 text-right tabular-nums text-fg2">{r.gross}</td>
         <td className="py-3 pl-1.5 text-right tabular-nums text-fg2">
-          <span className={r.cancelled ? 'text-warn' : ''}>{r.cancelled}</span> |{' '}
-          <span className={r.returned ? 'text-warn' : ''}>{r.returned}</span>
+          <LostPill r={r} />
         </td>
         <td className="py-3 pl-1.5 text-right tabular-nums text-fg">
           {r.net}
@@ -321,7 +322,7 @@ function SkuCard({
           </Metric>
           <Metric label="Total">{r.gross}</Metric>
           <Metric label="Cxl | Ret">
-            {r.cancelled} | {r.returned}
+            <LostPill r={r} />
           </Metric>
           <Metric label="Net">
             {r.net}
@@ -340,6 +341,49 @@ function SkuCard({
         </div>
       )}
     </li>
+  )
+}
+
+/**
+ * A row's "cancelled | returned", as a pill when either is not zero: amber
+ * for cancelled only, red once anything came back (a refund is money out).
+ */
+function LostPill({ r }: { r: SkuRow }) {
+  if (!r.cancelled && !r.returned) return <span>0 | 0</span>
+  const tone = r.returned ? 'border-bad-line bg-bad-tint text-bad' : 'border-warn-line bg-warn-tint text-warn'
+  return (
+    <span
+      data-lost
+      title={`${r.cancelled} cancelled, ${r.returned} returned`}
+      className={`inline-block rounded-md border px-1 font-semibold whitespace-nowrap ${tone}`}
+    >
+      {r.cancelled} | {r.returned}
+    </span>
+  )
+}
+
+/** The listing in one line, above the table: what was ordered, lost, kept and taken. */
+function TopLine({ t, orders }: { t: SkuTotals; orders: number }) {
+  const bit = (s: string) => <span className="whitespace-nowrap">{s}</span>
+  return (
+    <p className="text-xs text-muted tabular-nums" data-sku-topline>
+      {bit(`${t.gross} ordered`)} · {bit(`${orders} order${orders === 1 ? '' : 's'}`)}
+      {t.cancelled > 0 && (
+        <>
+          {' · '}
+          <span className="text-warn font-semibold whitespace-nowrap">{t.cancelled} cancelled</span>
+        </>
+      )}
+      {t.returned > 0 && (
+        <>
+          {' · '}
+          <span className="text-bad font-semibold whitespace-nowrap">{t.returned} returned</span>
+        </>
+      )}
+      {t.pending > 0 && <> · {bit(`${t.pending} pending`)}</>}
+      {' · '}
+      <span className="text-fg font-semibold whitespace-nowrap">{t.net} net</span> · {bit(`S$${num(t.revenue)}`)}
+    </p>
   )
 }
 

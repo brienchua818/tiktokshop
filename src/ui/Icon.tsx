@@ -38,6 +38,7 @@ export type IconName =
   | 'keyboard'
   | 'repeat'
   | 'paste'
+  | 'chart'
 
 const PATHS: Record<IconName, string> = {
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4z M15.2 13a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0',
@@ -73,6 +74,8 @@ const PATHS: Record<IconName, string> = {
   // Two arrows round a loop: the Variant name box's "Same" (repeat the last name).
   repeat: 'M17 3l3 3-3 3 M4 11V9a3 3 0 0 1 3-3h13 M7 21l-3-3 3-3 M20 13v2a3 3 0 0 1-3 3H4',
   paste: 'M9 4h6v3H9z M9 5.5H6.5a1 1 0 0 0-1 1V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H15 M9 12h6 M9 16h4',
+  // Bars, for the Ads tab.
+  chart: 'M4 20h16 M7 16v-5 M12 16V6 M17 16v-8',
 }
 
 export default function Icon({

@@ -20,7 +20,7 @@ import { enqueue } from '../offline/queue'
 import { api } from '../lib/api'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
-import CostField, { useCost } from './CostField'
+import CostField, { MixedCurrencyNote, useCost } from './CostField'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import BulkCamera from './BulkCamera'
@@ -135,6 +135,7 @@ export default function BulkAdd({
   startIdentifier,
   onSaved,
   costSupported = false,
+  costCurrenciesHere = [],
   embedded = false,
   initial,
   onDetailsChange,
@@ -152,6 +153,8 @@ export default function BulkAdd({
   startIdentifier: string
   /** The backend says it stores costs. Without it, no cost box. */
   costSupported?: boolean
+  /** The currencies this listing's other costs are in, most common first (mixed-currency warning). */
+  costCurrenciesHere?: readonly CostCurrency[]
   /**
    * After a save, with how many SKUs it numbered. `partial` when the run
    * stopped part way: the rest are still on screen, so do not close it.
@@ -509,7 +512,13 @@ export default function BulkAdd({
       setError(problems[0]!.message)
       return
     }
+    // A cost is saved in a currency someone chose: asked once per phone (Brien, 10 Dec).
     saving.current = true
+    const costCurrency = costSupported && unitCost.cost.trim() ? await unitCost.confirmCurrency() : unitCost.currency
+    if (!costCurrency) {
+      saving.current = false
+      return
+    }
     setBusy(true)
     setError('')
     setNotice('')
@@ -597,7 +606,7 @@ export default function BulkAdd({
             // The shared name, plus this photo's design when it has one.
             variant_name: words,
             price,
-            ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: unitCost.currency } : {}),
+            ...(costSupported && unitCost.cost.trim() ? { cost: unitCost.cost.trim(), cost_currency: costCurrency } : {}),
             // This photo's own quantity (Brien, 5 Dec; Classic too since 7 Dec).
             stock: parseQty(photo.qty),
             weight_kg: DEFAULT_WEIGHT_KG,
@@ -953,8 +962,15 @@ export default function BulkAdd({
             onCurrency={unitCost.setCurrency}
             label="Cost each"
           />
+          <MixedCurrencyNote
+            cost={unitCost.cost}
+            currency={unitCost.currency}
+            others={costCurrenciesHere}
+            onSwitch={unitCost.setCurrency}
+          />
         </div>
       )}
+      {unitCost.currencyQuestion}
 
       <div className="bg-sunken rounded-lg px-3 py-2">
         <p className="text-xs text-faint mb-0.5">

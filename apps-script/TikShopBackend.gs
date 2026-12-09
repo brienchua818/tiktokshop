@@ -1631,7 +1631,13 @@ function refreshListingNames_(shopId, listingIds) {
     asked: ids,
     checked_at: new Date().toISOString()
   };
-  try { if (cache) cache.put(key, JSON.stringify(out), LISTING_NAME_TTL_S); } catch (e) { /* best effort */ }
+  // Nothing read (none of the ids asked for is this shop's on the list, for
+  // example all just hidden by someone else): not saved. covers() takes any
+  // saved answer for a request without ids, so an older app would otherwise
+  // be served this empty one for ten minutes instead of the newest listings.
+  if (ids.length) {
+    try { if (cache) cache.put(key, JSON.stringify(out), LISTING_NAME_TTL_S); } catch (e) { /* best effort */ }
+  }
   return out;
 }
 
@@ -19443,4 +19449,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'd5ecf7f 2026-12-09';
+var BACKEND_BUILD = '0ca59a8 2026-12-09';

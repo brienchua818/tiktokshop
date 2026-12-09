@@ -17,6 +17,7 @@ import Sheet from '../factory/Sheet'
 import { ListingFactorySheet } from '../factory/FactoryChip'
 import { cleanLetter, letterErrors, letterSummary, whenText, type LetterDraft } from '../factory/lock'
 import { forgetActiveTrip } from '../factory/ActiveTrip'
+import WrapSelect from '../factory/WrapSelect'
 
 /**
  * More → Factories & trips (docs/factory-trips.md 7.2).
@@ -42,6 +43,8 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
   const [showConflicts, setShowConflicts] = useState(false)
   const [showWaiting, setShowWaiting] = useState(false)
   const [lookup, setLookup] = useState('')
+  // Listings the migration wrote where tonight's AWB tools read another factory: kept on screen after the write.
+  const [toCheck, setToCheck] = useState<TripMigration['verify_mismatches']>([])
   const openTrip = (t: Trip | 'new', letter = '') => {
     setAddLetter(letter)
     setEditTrip(t)
@@ -62,6 +65,7 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
 
   const active = data?.trips.find((t) => t.trip_id === data.active_trip_id) ?? null
   const others = (data?.trips ?? []).filter((t) => t.trip_id !== data?.active_trip_id)
+  const draftNext = others.find((t) => t.status === 'Draft') ?? null
 
   return (
     <div className="space-y-3" data-factory-trips>
@@ -89,11 +93,22 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
       )}
 
       {data && !data.migrated && !data.unreadable && (
-        <Migrate data={data} admin={admin} onDone={(m) => { setNote(m); forgetActiveTrip(); void load() }} />
+        <Migrate data={data} admin={admin} onDone={(m, check) => { setNote(m); setToCheck(check); forgetActiveTrip(); void load() }} />
       )}
 
       {data?.migrated && (
         <>
+          {toCheck.length > 0 && (
+            <section className="bg-raised border border-bad-line rounded-xl p-3 space-y-2" aria-label="Listings to check" data-migration-check>
+              <p className="text-sm text-fg font-medium">
+                Check {toCheck.length} listing{toCheck.length === 1 ? '' : 's'}: the AWB tools may read another factory
+              </p>
+              <MismatchList items={toCheck} onOpen={(id) => setConflict({ id, title: '' })} />
+              <button onClick={() => setToCheck([])} className="min-h-11 px-3 rounded-lg border border-line text-sm text-fg2">
+                Done checking
+              </button>
+            </section>
+          )}
           {/* The active trip, first: what every new listing's letter means right now. */}
           <section className="bg-raised border border-accent/40 rounded-xl p-3 space-y-2" aria-label="Active trip">
             <p className="text-xs font-semibold tracking-wide text-muted uppercase">Active trip</p>
@@ -118,12 +133,13 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
                     <button onClick={() => openTrip(active)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2 font-medium">
                       Edit letters
                     </button>
-                    {/* With no other trip yet, the next step is making one (China's letters), not a dead button. */}
+                    {/* The next step is a Draft (China's letters, ready to go live) or making one. Never a Closed
+                        trip: during the China live this button must not lead back to India's letters. */}
                     <button
-                      onClick={() => (others.length ? setActivate(others.find((t) => t.status === 'Draft') ?? others[0] ?? null) : openTrip('new'))}
+                      onClick={() => (draftNext ? setActivate(draftNext) : openTrip('new'))}
                       className="flex-1 min-h-11 rounded-lg bg-accent text-sm text-white font-semibold"
                     >
-                      {others.length ? 'Switch trip' : 'New trip'}
+                      {draftNext ? 'Switch trip' : 'New trip'}
                     </button>
                   </div>
                 )}
@@ -248,9 +264,15 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
                       <button onClick={() => openTrip(t)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2">
                         Edit
                       </button>
-                      {t.status !== 'Active' && (
+                      {t.status === 'Draft' && (
                         <button onClick={() => setActivate(t)} className="flex-1 min-h-11 rounded-lg border border-accent text-sm font-semibold text-accent">
                           Set active
+                        </button>
+                      )}
+                      {/* A Closed trip can come back, but quietly: its letters (India's A = Malani) would read every new listing. */}
+                      {t.status === 'Closed' && (
+                        <button onClick={() => setActivate(t)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-muted">
+                          Reopen…
                         </button>
                       )}
                     </div>
@@ -551,17 +573,57 @@ function LetterGrid({ trip }: { trip: Trip }) {
 }
 
 /** Before migration: what it does, a dry run, then the write. */
-function Migrate({ data, admin, onDone }: { data: TripsAnswer; admin: boolean; onDone: (msg: string) => void }) {
+/** "7100… locked to Malani · tonight's AWB tools read Samarth", each with a way to open the listing's factory. */
+function MismatchList({ items, onOpen }: { items: TripMigration['verify_mismatches']; onOpen?: (id: string) => void }) {
+  return (
+    <ul className="divide-y divide-hair rounded-lg border border-line2 bg-sunken" data-mismatch-list>
+      {items.map((m) => (
+        <li key={m.listing_id} className="flex items-center gap-2 px-2.5 py-1.5 min-w-0">
+          <span className="min-w-0 flex-1 text-xs text-fg2 break-words">
+            <span className="font-mono text-fg break-all">{m.listing_id}</span> locked to <b className="text-fg">{m.lock}</b>
+            {' · '}
+            <span className="text-bad">tonight&rsquo;s AWB tools read {m.old_reader || 'Unassigned'}</span>
+          </span>
+          {onOpen && (
+            <button onClick={() => onOpen(m.listing_id)} className="shrink-0 min-h-11 px-3 rounded-lg border border-line text-sm text-fg2">
+              Open
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Migrate({
+  data,
+  admin,
+  onDone,
+}: {
+  data: TripsAnswer
+  admin: boolean
+  onDone: (msg: string, toCheck: TripMigration['verify_mismatches']) => void
+}) {
   const [plan, setPlan] = useState<TripMigration | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // A dry run with disagreements: Write it waits until the list was looked at.
+  const [checked, setChecked] = useState(false)
   async function run(dry: boolean) {
     setBusy(true)
     setError('')
     try {
       const r = await api.migrateFactoryTrips(dry)
-      if (dry) setPlan(r)
-      else onDone(r.ok ? `Migrated: ${r.locks_added} listings locked to their factories.` : `Migrated with ${r.verify_mismatches.length} listing(s) to check.`)
+      if (dry) {
+        setPlan(r)
+        setChecked(false)
+      } else
+        onDone(
+          r.ok
+            ? `Migrated: ${r.locks_added} listings locked to their factories.`
+            : `Migrated with ${r.verify_mismatches.length} listing${r.verify_mismatches.length === 1 ? '' : 's'} to check (listed below).`,
+          r.ok ? [] : r.verify_mismatches,
+        )
     } catch (e: unknown) {
       setError(e instanceof ApiError ? e.display : String(e))
     } finally {
@@ -590,7 +652,19 @@ function Migrate({ data, admin, onDone }: { data: TripsAnswer; admin: boolean; o
           </p>
           {plan.letters_conflicting.length > 0 && <p className="text-warn">Left as they are: {plan.letters_conflicting.join('; ')}</p>}
           {plan.verify_mismatches.length > 0 ? (
-            <p className="text-bad">The AWB tools would disagree on {plan.verify_mismatches.length} listing(s). Check before writing.</p>
+            <>
+              <p className="text-bad">
+                The AWB tools would read another factory for {plan.verify_mismatches.length} listing
+                {plan.verify_mismatches.length === 1 ? '' : 's'}. Check {plan.verify_mismatches.length === 1 ? 'it' : 'them'} before writing:
+              </p>
+              <MismatchList items={plan.verify_mismatches} />
+              {admin && (
+                <label className="flex items-center gap-2.5 min-h-11 text-sm text-fg">
+                  <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} className="w-5 h-5 shrink-0 accent-accent" />
+                  <span className="min-w-0 break-words">I checked these; write the locks shown</span>
+                </label>
+              )}
+            </>
           ) : (
             <p className="text-ok">Tonight&rsquo;s AWB tools will read the same factory for every listing.</p>
           )}
@@ -599,7 +673,7 @@ function Migrate({ data, admin, onDone }: { data: TripsAnswer; admin: boolean; o
       {admin ? (
         <button
           onClick={() => void run(!plan)}
-          disabled={busy}
+          disabled={busy || (!!plan && plan.verify_mismatches.length > 0 && !checked)}
           className="w-full min-h-11 rounded-lg bg-accent disabled:opacity-50 text-sm font-semibold text-white"
         >
           {busy ? 'Working…' : plan ? 'Write it' : `Migrate ${data.migration_trip}`}
@@ -713,15 +787,22 @@ function TripEditor({
   const [tried, setTried] = useState(false)
   const [adding, setAdding] = useState<string | null>(null)
   const [newName, setNewName] = useState('')
+  const [newPickup, setNewPickup] = useState('')
   useEffect(() => {
     if (adding) newNameRef.current?.focus()
   }, [adding])
+  const [pendingKey] = useState(() => {
+    const want = cleanLetter(addLetter)
+    return want ? (rows.find((r) => r.letter === want && !r.factory_id)?.key ?? '') : ''
+  })
   const errors = useMemo(() => letterErrors(rows, factories, trip?.letters ?? []), [rows, factories, trip])
   // A row with neither a letter nor a factory is dropped on save, so it is never marked wrong.
   const shown = Object.fromEntries(
     Object.entries(errors).filter(([k]) => {
       const r = rows.find((x) => x.key === k)
       if (!r || (!r.letter && !r.factory_id)) return false
+      // The row opened for "Add D to …" is not wrong yet: it says so once the owner saves or picks.
+      if (!tried && r.key === pendingKey && !r.factory_id) return false
       return tried || !!r.letter
     }),
   )
@@ -730,9 +811,18 @@ function TripEditor({
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   }
 
+  // Copy letters from another trip: rows already typed are only replaced after "Replace", and Undo brings them back.
+  const [copyAsk, setCopyAsk] = useState<Trip | null>(null)
+  const [undo, setUndo] = useState<{ rows: LetterDraft[]; from: string } | null>(null)
   function copyFrom(id: string) {
     const from = trips.find((t) => t.trip_id === id)
     if (!from) return
+    if (rows.some((r) => r.letter || r.factory_id)) setCopyAsk(from)
+    else doCopy(from)
+  }
+  function doCopy(from: Trip) {
+    setUndo({ rows, from: from.name })
+    setCopyAsk(null)
     setRows(from.letters.map((l) => ({ key: nextKey(), letter: l.letter, factory_id: l.factory_id })))
   }
 
@@ -742,11 +832,13 @@ function TripEditor({
     setBusy(true)
     setError('')
     try {
-      const f = await api.saveFactory({ name: n })
+      const pickup = newPickup.trim()
+      const f = await api.saveFactory(pickup ? { name: n, pickup } : { name: n })
       onFactoryAdded(f)
       set(forKey, { factory_id: f.factory_id })
       setAdding(null)
       setNewName('')
+      setNewPickup('')
     } catch (e: unknown) {
       setError(e instanceof ApiError ? e.display : String(e))
     } finally {
@@ -789,8 +881,18 @@ function TripEditor({
     }
   }
 
-  const copyable = trips.filter((t) => t.trip_id !== trip?.trip_id && t.letters.length)
+  // Never offered on the ACTIVE trip: one mis-tap would put another trip's map (India's A = Malani) on the live one.
+  const copyable = trip?.status === 'Active' ? [] : trips.filter((t) => t.trip_id !== trip?.trip_id && t.letters.length)
   const usable = (current: string) => factories.filter((f) => f.active || f.factory_id === current)
+  const factoryLabel = (id: string) => {
+    if (!id) return 'Choose a factory'
+    const f = factories.find((x) => x.factory_id === id)
+    return f ? `${f.name}${f.active ? '' : ' (inactive)'}` : id
+  }
+  const noPickup = (id: string) => {
+    const f = id ? factories.find((x) => x.factory_id === id) : undefined
+    return !!f && !f.pickup?.trim()
+  }
   const draft = !trip || trip.status === 'Draft'
 
   return (
@@ -833,6 +935,36 @@ function TripEditor({
             </select>
           )}
         </div>
+        {copyAsk && (
+          <div className="rounded-lg border border-warn-line bg-sunken p-2.5 space-y-2" data-copy-ask>
+            <p className="text-sm text-fg break-words">
+              Replace the {rows.filter((r) => r.letter || r.factory_id).length} letter row(s) here with {copyAsk.name}&rsquo;s{' '}
+              {copyAsk.letters.length}?
+            </p>
+            <div className="flex gap-2">
+              <button onClick={() => setCopyAsk(null)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2">
+                Keep mine
+              </button>
+              <button onClick={() => doCopy(copyAsk)} className="flex-1 min-h-11 rounded-lg border border-warn-line text-sm font-semibold text-warn">
+                Replace
+              </button>
+            </div>
+          </div>
+        )}
+        {undo && !copyAsk && (
+          <div className="flex items-center gap-2 rounded-lg bg-sunken border border-line2 px-2.5" data-copy-undo>
+            <p className="flex-1 min-w-0 text-xs text-fg2 break-words py-2">Letters copied from {undo.from}.</p>
+            <button
+              onClick={() => {
+                setRows(undo.rows)
+                setUndo(null)
+              }}
+              className="shrink-0 min-h-11 px-3 text-sm font-semibold text-accent"
+            >
+              Undo
+            </button>
+          </div>
+        )}
 
         <ul className="space-y-2">
           {rows.map((r, i) => (
@@ -861,7 +993,7 @@ function TripEditor({
                     shown[r.key] ? 'border-bad-line' : 'border-line'
                   }`}
                 />
-                <select
+                <WrapSelect
                   ref={(el) => {
                     factoryRefs.current[r.key] = el
                   }}
@@ -874,7 +1006,9 @@ function TripEditor({
                     }
                     set(r.key, { factory_id: e.target.value })
                   }}
-                  className="flex-1 min-w-0 min-h-11 bg-sunken border border-line rounded-lg px-2 text-base text-fg"
+                  boxClass="flex-1"
+                  shown={factoryLabel(r.factory_id)}
+                  empty={!r.factory_id}
                 >
                   <option value="">Choose a factory</option>
                   {usable(r.factory_id).map((f) => (
@@ -884,7 +1018,7 @@ function TripEditor({
                     </option>
                   ))}
                   <option value="__new">+ New factory…</option>
-                </select>
+                </WrapSelect>
                 <button
                   onClick={() => setRows((rs) => (rs.length > 1 ? rs.filter((x) => x.key !== r.key) : [{ key: nextKey(), letter: '', factory_id: '' }]))}
                   aria-label={`Remove letter ${r.letter || i + 1}`}
@@ -894,8 +1028,14 @@ function TripEditor({
                 </button>
               </div>
               {shown[r.key] && <p className="text-xs text-bad pl-1">{shown[r.key]}</p>}
+              {/* The AWB tools need the factory's pickup profile to make its AWBs: say so where the letter is mapped. */}
+              {!shown[r.key] && noPickup(r.factory_id) && (
+                <p className="text-xs text-warn pl-[4.5rem] break-words" data-no-pickup>
+                  No pickup profile yet: the AWB tools need one. Add it under Factory list.
+                </p>
+              )}
               {adding === r.key && (
-                <div className="flex gap-2 pl-[4.5rem]">
+                <div className="flex flex-wrap gap-2 pl-[4.5rem]">
                   <input
                     ref={newNameRef}
                     aria-label="New factory name"
@@ -909,6 +1049,20 @@ function TripEditor({
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="Factory name"
+                    className="flex-1 basis-full min-w-0 min-h-11 bg-raised border border-line rounded-lg px-2.5 text-base text-fg"
+                  />
+                  <input
+                    aria-label="Pickup profile (AWB tools)"
+                    value={newPickup}
+                    onChange={(e) => setNewPickup(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void addFactory(r.key)
+                      }
+                    }}
+                    enterKeyHint="done"
+                    placeholder="Pickup profile (AWB tools)"
                     className="flex-1 min-w-0 min-h-11 bg-raised border border-line rounded-lg px-2.5 text-base text-fg"
                   />
                   <button
@@ -1027,6 +1181,12 @@ function SetActive({
               </option>
             ))}
           </select>
+        )}
+        {trip.status === 'Closed' && (
+          <p className="text-sm text-warn bg-warn-tint border border-warn-line rounded-lg px-3 py-2 break-words" data-reopen-warning>
+            {trip.name} is closed. Reopening it brings its letters back for every new listing
+            {trip.letters.length ? ` (${trip.letters.slice(0, 3).map((l) => `${l.letter} = ${l.factory}`).join(', ')})` : ''}.
+          </p>
         )}
         {!figures && !error && <p className="text-sm text-faint">Counting…</p>}
         {error && <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-3 py-2 break-words">{error}</p>}

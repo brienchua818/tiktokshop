@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import WrapSelect from './WrapSelect'
 import { api, ApiError, type FactoryRow, type ListingFactory } from '../lib/api'
 import { useIsAdmin } from '../lib/admin'
 import Sheet from './Sheet'
@@ -259,11 +260,13 @@ export function ListingFactorySheet({
             <label className="block text-xs text-muted" htmlFor="change-factory">
               New factory
             </label>
-            <select
+            <WrapSelect
               id="change-factory"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              className="w-full min-h-11 bg-raised border border-line rounded-lg px-2.5 text-sm text-fg"
+              tone="raised"
+              shown={(target && (factories ?? []).find((f) => f.factory_id === target)?.name) || (factories ? 'Choose a factory' : 'Loading…')}
+              empty={!target}
             >
               <option value="">{factories ? 'Choose a factory' : 'Loading…'}</option>
               {(factories ?? [])
@@ -273,7 +276,7 @@ export function ListingFactorySheet({
                     {f.name}
                   </option>
                 ))}
-            </select>
+            </WrapSelect>
             <label className="block text-xs text-muted" htmlFor="change-note">
               Why (optional)
             </label>

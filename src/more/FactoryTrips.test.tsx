@@ -45,7 +45,7 @@ const h = vi.hoisted(() => {
       migrateFactoryTrips: vi.fn(async (dry: boolean) => ({
         dry_run: dry, ok: true, factories_created: ['Malani', 'Samarth'], factories_reused: [], trip_id: 'T001', trip_created: true,
         letters_added: ['A Malani', 'B Samarth'], letters_conflicting: [], activated: true, active_other: '', locks_added: 40,
-        pins_added: 2, already_locked: 0, no_letter: 5, candidates: 47, verify_mismatches: [],
+        pins_added: 2, already_locked: 0, no_letter: 5, candidates: 47, verify_mismatches: [] as { listing_id: string; lock: string; old_reader: string }[],
       })),
       rebuildFactoriesView: vi.fn(async () => ({ rows: 18, imported: [], fingerprint: 'x' })),
       resolveSheetLetter: vi.fn(async (q: { letter: string; decision: string }) => ({ applied: q.decision === 'apply', said: `${q.letter} on India Dec 2026: Samarth -> Arawali` })),
@@ -272,5 +272,100 @@ describe('Factories & trips', () => {
     await click(button(editor, /^Save$/))
     expect(editor.textContent).not.toContain('1 to 4 letters')
     expect(h.api.saveTrip.mock.calls[0]![0]).toMatchObject({ name: 'China Dec 2026 C', letters: [{ letter: 'A', factory_id: 'F001' }] })
+  })
+
+  it('China active, India Closed, no Draft: the card offers New trip, never Switch trip to India; Closed trips only Reopen…', async () => {
+    const d = h.data()
+    h.api.factoryTrips.mockImplementation(async () => ({ ...d, active_trip_id: 'T002', trips: [
+      { ...d.trips[0], status: 'Closed', closed_at: '2026-12-11T02:00:00.000Z' }, { ...d.trips[1], status: 'Active' },
+    ] }) as unknown)
+    const el = await render()
+    const card = el.querySelector('[aria-label="Active trip"]')!
+    expect(card.textContent).toContain('China Dec 2026')
+    expect(button(card, /^Switch trip$/)).toBeUndefined()
+    expect(button(card, /^New trip$/)).toBeTruthy()
+    const closed = el.querySelector('[data-trip="Closed"]')!
+    expect(button(closed, /^Set active$/)).toBeUndefined()
+    await click(button(closed, /^Reopen…$/))
+    expect(document.querySelector('[data-reopen-warning]')!.textContent).toContain('India Dec 2026 is closed')
+  })
+
+  it('copy letters: never on the active trip; over typed rows it asks first, and Undo brings them back', async () => {
+    const el = await render()
+    await click(button(el, /^Edit letters$/))
+    expect(document.querySelector('select[aria-label="Copy letters from another trip"]')).toBeNull()
+    await click(button(document.body, /^Close$/))
+    await click(button(el.querySelector('[aria-label="Trips"]')!, /^New trip$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    const rows = () => [...editor.querySelectorAll('[data-letter-row]')]
+    await act(async () => { type(rows()[0]!.querySelector('input')!, 'A') })
+    await act(async () => { type(rows()[0]!.querySelector('select')!, 'F002') })
+    await act(async () => { type(editor.querySelector('select[aria-label="Copy letters from another trip"]') as HTMLSelectElement, 'T001') })
+    expect(editor.querySelector('[data-copy-ask]')!.textContent).toContain('Replace the 1 letter row(s) here with India Dec 2026')
+    expect((rows()[0]!.querySelector('select') as HTMLSelectElement).value).toBe('F002')
+    await click(button(editor, /^Keep mine$/))
+    expect(rows().map((r) => (r.querySelector('select') as HTMLSelectElement).value)).toEqual(['F002', '', ''])
+    await act(async () => { type(editor.querySelector('select[aria-label="Copy letters from another trip"]') as HTMLSelectElement, 'T001') })
+    await click(button(editor, /^Replace$/))
+    expect(rows().map((r) => (r.querySelector('select') as HTMLSelectElement).value)).toEqual(['F001', 'F002'])
+    await click(button(editor, /^Undo$/))
+    expect(rows().map((r) => (r.querySelector('select') as HTMLSelectElement).value)).toEqual(['F002', '', ''])
+  })
+
+  it('a long factory name is shown whole (never cut), and a factory with no pickup profile says the AWB tools need one', async () => {
+    const d = h.data()
+    d.factories.push({ factory_id: 'F009', name: 'Jingdezhen Porcelain Works Co., Ltd.', pickup: '', address: '', contact: '', phone: '', active: true, notes: '', locked_count: 0 })
+    h.api.factoryTrips.mockImplementation(async () => d as unknown)
+    const el = await render()
+    await click(button(el.querySelector('[aria-label="Trips"]')!, /^New trip$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    const row = editor.querySelectorAll('[data-letter-row]')[0]!
+    await act(async () => { type(row.querySelector('input')!, 'A') })
+    await act(async () => { type(row.querySelector('select')!, 'F009') })
+    expect(row.querySelector('[data-wrap-select-label]')!.textContent).toBe('Jingdezhen Porcelain Works Co., Ltd.')
+    expect(row.querySelector('[data-no-pickup]')!.textContent).toContain('No pickup profile yet')
+    await act(async () => { type(row.querySelector('select')!, 'F001') })
+    expect(row.querySelector('[data-no-pickup]')).toBeNull()
+    // "+ New factory…" asks for the pickup profile too.
+    await act(async () => { type(row.querySelector('select')!, '__new') })
+    await act(async () => { type(row.querySelector('input[aria-label="New factory name"]') as HTMLInputElement, 'Jade Kiln') })
+    await act(async () => { type(row.querySelector('input[aria-label="Pickup profile (AWB tools)"]') as HTMLInputElement, 'Jade Foshan') })
+    await click(button(row, /^Add$/))
+    expect(h.api.saveFactory).toHaveBeenCalledWith({ name: 'Jade Kiln', pickup: 'Jade Foshan' })
+  })
+
+  it('"Add D to China" shows no error on the D row until the owner saves', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), waiting: [
+      { listing_id: '7000000000000000009', title: '(D) CHINA vase', letter: 'D', trip_id: 'T002', trip: 'China Dec 2026', pinned_at: '', reason: 'letter_not_in_trip:D@China Dec 2026' },
+    ] }) as unknown)
+    const el = await render()
+    await click(button(el, /^Unassigned \(1\)/))
+    await click(button(el.querySelector('[data-waiting-row]')!, /^Add D to China Dec 2026$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    expect(editor.textContent).not.toContain('Choose a factory for')
+    expect(editor.querySelector('.border-bad-line')).toBeNull()
+    await click(button(editor, /^Save$/))
+    expect(editor.querySelector('.border-bad-line')).toBeTruthy()
+  })
+
+  it('migration with disagreements: the listings are listed, Write it waits for "I checked these", and the list stays after writing', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), migrated: false, source: 'legacy', trips: [], factories: [], conflicts: [], active_trip_id: '' }) as unknown)
+    const mm = [{ listing_id: '7000000000000000077', lock: 'Malani', old_reader: 'Samarth' }]
+    h.api.migrateFactoryTrips.mockImplementation(async (dry: boolean) => ({
+      dry_run: dry, ok: false, factories_created: [], factories_reused: [], trip_id: 'T001', trip_created: true, letters_added: [], letters_conflicting: [],
+      activated: true, active_other: '', locks_added: 1, pins_added: 0, already_locked: 0, no_letter: 0, candidates: 1, verify_mismatches: mm,
+    }))
+    const el = await render()
+    await click(button(el, /^Migrate India Dec 2026$/))
+    const plan = el.querySelector('[data-migration-plan]')!
+    expect(plan.querySelector('[data-mismatch-list]')!.textContent).toContain('7000000000000000077 locked to Malani · tonight’s AWB tools read Samarth')
+    expect(button(el, /^Write it$/).disabled).toBe(true)
+    await act(async () => { (plan.querySelector('input[type="checkbox"]') as HTMLInputElement).click() })
+    expect(button(el, /^Write it$/).disabled).toBe(false)
+    h.api.factoryTrips.mockImplementation(async () => h.data() as unknown)
+    await click(button(el, /^Write it$/))
+    expect(el.textContent).toContain('Migrated with 1 listing to check (listed below).')
+    expect(el.querySelector('[data-migration-check]')!.textContent).toContain('7000000000000000077')
+    h.api.migrateFactoryTrips.mockReset()
   })
 })

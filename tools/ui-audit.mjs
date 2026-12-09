@@ -2888,7 +2888,15 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
     const cut = [...scope.querySelectorAll('[data-factory-chip], [data-factory-chip] *, [data-listing-factory] button, [data-listing-factory] button *, [data-sheet-letter-row] *, [data-trip-pill], [data-trip-pill] *')]
       .filter((el) => visible(el) && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === 'ellipsis')
       .map((el) => el.textContent.trim().slice(0, 40))
-    return { small, spill, wide, vw, off: off.slice(0, 5), letters, cut }
+    // A factory picked in a select is shown whole (7.2): the wrapping label says exactly the chosen option, inside its box.
+    const picks = [...scope.querySelectorAll('[data-wrap-select]')].filter(visible).map((w) => {
+      const sel = w.querySelector('select'), lab = w.querySelector('[data-wrap-select-label]')
+      const want = (sel && sel.selectedOptions[0] ? sel.selectedOptions[0].text : '').trim()
+      return { want, got: (lab ? lab.textContent : '').trim(), over: lab ? lab.scrollWidth > lab.clientWidth + 1 : true }
+    }).filter((x) => x.over || x.want !== x.got).map((x) => x.want || x.got)
+    const bare = [...scope.querySelectorAll('[data-letter-row] select, select#change-factory')].filter((el) => !el.closest('[data-wrap-select]')).length
+    if (bare) picks.push(`${bare} factory select(s) without a wrapping label`)
+    return { small, spill, wide, vw, off: off.slice(0, 5), letters, cut: cut.concat(picks.map((x) => `factory select cuts ${x}`)) }
   }
   const report = (issues, where, g) => {
     if (!g || g.missing) { issues.push(`${where}: not on screen`); return }
@@ -2991,6 +2999,19 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           if (JSON.stringify(shown.slice(0, 3)) !== JSON.stringify(['A', 'B', 'C'])) issues.push(`typed a, b, c and the boxes read ${JSON.stringify(shown)}`)
           report(issues, 'new China trip', await page.evaluate(GEO, '[role="dialog"]'))
           if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trip-new-china-${tag}.png` })
+          // Copy letters over typed rows asks first (never a silent wipe of China's A/B/C), and Keep mine keeps them.
+          await page.locator('[data-trip-editor] select[aria-label="Copy letters from another trip"]').selectOption('T001')
+          await page.waitForTimeout(150)
+          if (!(await page.locator('[data-copy-ask]').count())) issues.push('Copy letters over typed rows did not ask first')
+          report(issues, 'copy letters ask', await page.evaluate(GEO, '[role="dialog"]'))
+          if (shot) {
+            await page.locator('[data-copy-ask]').first().scrollIntoViewIfNeeded()
+            await page.screenshot({ path: `${TRIPS_SHOTS}/trip-copy-ask-${tag}.png` })
+          }
+          await page.locator('[data-copy-ask] button', { hasText: /^Keep mine$/ }).first().click()
+          await page.waitForTimeout(150)
+          const kept = await page.evaluate(() => [...document.querySelectorAll('[data-trip-editor] [data-letter-row] select')].slice(0, 3).map((x) => x.value))
+          if (JSON.stringify(kept) !== JSON.stringify(['F002', 'F003', 'F006'])) issues.push(`Keep mine left ${JSON.stringify(kept)}`)
           await page.keyboard.press('Escape')
           await page.waitForTimeout(200)
 

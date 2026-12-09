@@ -196,10 +196,18 @@ keeps a fifth tab:
   listings, the first is kept and the clash is logged (TS-TRP-50).
 - This is **not** the ledger. TikShop rewrites it whole, with one setValues
   and only when its rows changed (fingerprint in the tab's developer
-  metadata, no Script Property). That happens with every Factories view
-  rewrite (5.2), and after an order sync that brings a SKU id the tab does
-  not have yet (`ftRefreshListingSkus_`). SKU ids already seen are
-  remembered in CacheService, so a routine sync opens nothing.
+  metadata, no Script Property). That happens with every owner rewrite of
+  the Factories view (5.2: a trip, its letters, a factory, Change factory,
+  the migration, Rebuild), and after an order sync that brings a SKU id the
+  tab does not have yet (`ftRefreshListingSkus_`). Never on the lock path of
+  a listing push or an order sync (`ftRegenerateView_(…, { skipSkus: true })`):
+  reading the SKUs and Order Items tabs whole there would lengthen the script
+  lock every push waits on. SKU ids already seen are remembered in
+  CacheService, so a routine sync opens nothing.
+- Every ledger row carries the listing's Title, so a listing with no SKU id
+  in this tab yet is still found by its exact title: the migration's
+  "Listing IDs cell" locks and the rows taken in from the Factories sheet
+  (`sheet`, `clash`) take the Listings title (else the title as sold).
 - If the truth can't be read (3.7), the tab isn't written.
 - The AWB tools only read it. If it's missing, they resolve as in 8.1
   without the SKU step.
@@ -599,7 +607,10 @@ Steps:
    answer of the **AWB tools' reader** (`ftPickerIndex_` + `ftPickerResolve_`,
    the `picker.js` port) on the **new view** must equal TikShop's answer. Any mismatch is listed in
    the result and logged TS-TRP; the migration result is `ok: false` and the
-   UI shows the list. (Expected: none.)
+   UI shows the list: each listing, its lock and what tonight's tools read.
+   On the dry run "Write it" waits for "I checked these"; after the write the
+   list stays on the screen, each with Open (its factory sheet), until "Done
+   checking". (Expected: none.)
 9. **Result**: `{ dry_run, factories_created, factories_reused, trip_id,
    trip_created, letters_added, letters_conflicting[], activated, locks_added,
    pins_added, already_locked, no_letter, verify_mismatches[] }`, and one Log
@@ -742,16 +753,23 @@ Factories view unchanged and gets the locked answers through Listing IDs
      `truth`.
 - **Finding the listing id when the export has no Product ID** (2.5). Before
   step 1, `fpListingOf_` works out the item's listing in this order:
-  1. the export's Product ID, if it has one;
+  1. the export's Product ID, if it is a TikTok id (10+ digits, text). A
+     number the sheet reader shortened ("1.73848E+18") is not an id: it is
+     ignored and the next steps run;
   2. the export's **SKU ID**, looked up in "Listing SKUs";
   3. an exact match of the **title** (case and spacing ignored) against the
      ledger rows' Title and the Listing SKUs titles, used only when exactly
      one listing matches. If several listings match and their locks all name
-     one factory, that factory is used. Otherwise the item is **Unassigned**,
-     with reason `ambiguous_title:N`, and flagged. It is never guessed;
-  4. none of these → the letter is read through the trip, as before, and the
-     item is flagged **"unverified listing"** on the page (a badge on the
-     listing and a pill on the review row) so the operator can see it.
+     one factory, that factory is used, with the trip of their locks (the
+     first listing's when they differ), so later parts of the order keep it.
+     Otherwise the item is **Unassigned**, with reason `ambiguous_title:N`,
+     and flagged. It is never guessed;
+  4. none of these → the item is **Unassigned** (reason `unverified`) and
+     flagged **"unverified listing"**: what its letter would read as through
+     the trip is only shown ("(A) would be Jade Kiln on China Dec 2026"),
+     never used. Unassigned and its unverified listings are never ticked by
+     default, so no AWB is made for a guessed factory. To make it, lock the
+     listing in TikShop (or let the order sync bring its SKU id) and reload.
   A listing found by title is resolved, but no `awb` lock is written for it
   (8.2): only a Product ID or SKU ID is certain enough for that. Legacy
   (no truth) is unchanged and nothing is flagged.

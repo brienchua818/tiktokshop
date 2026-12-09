@@ -1130,6 +1130,13 @@ function ftImportForeign_(ss, ix, values, last) {
     ftViewRows_(ix).forEach(function (r) { before.keys[ftViewRowKey_(r)] = 1; });
   }
   var imported = [];
+  // The Listings titles, read once and only when a row is written: the ledger's Title is how the AWB tools
+  // find a listing whose order has no Product ID and no SKU id they know (§2.5).
+  var titles = null;
+  var titleOf = function (id) {
+    if (titles === null) titles = ftCurrentTitles_();
+    return ftText_(titles[id] || '').slice(0, 300);
+  };
   var createdNames = [];
   var factoriesDirty = false;
   var lettersDirty = false;
@@ -1284,7 +1291,7 @@ function ftImportForeign_(ss, ix, values, last) {
         var kept = ftFactoryName_(ix, eff.row.factory_id);
         var clash = {
           listing_id: id, factory_id: f.factory_id, factory: f.name, trip_id: eff.row.trip_id, trip: ftTripName_(ix, eff.row.trip_id),
-          letter: '', source: FT_SOURCE_CLASH, locked_at: now, by: 'sheet', title: '',
+          letter: '', source: FT_SOURCE_CLASH, locked_at: now, by: 'sheet', title: titleOf(id),
           note: 'clash: the Factories sheet says ' + f.name + ', locked to ' + kept + '; kept ' + kept
         };
         appends.push(clash);
@@ -1301,7 +1308,7 @@ function ftImportForeign_(ss, ix, values, last) {
       if (createdNames.length > before2) factoriesDirty = true;
       var lock = {
         listing_id: id, factory_id: g.factory_id, factory: g.name, trip_id: lockTrip.trip_id, trip: lockTrip.name, letter: '',
-        source: 'sheet', locked_at: now, by: 'sheet', title: '', note: 'from the Factories sheet'
+        source: 'sheet', locked_at: now, by: 'sheet', title: titleOf(id), note: 'from the Factories sheet'
       };
       appends.push(lock);
       ftIndexAppend_(ix, lock);
@@ -1380,7 +1387,10 @@ function ftRegenerateView_(ss, ix, opts) {
     sha = ftViewFingerprint_(rows);
     store();
   }
-  ftWriteListingSkusQuietly_(ss);
+  // Not on the lock path of a listing push or order sync (o.skipSkus): reading the SKUs and Order Items tabs
+  // whole there lengthens the script lock every push waits on. Their new SKU ids reach the tab through
+  // ftRefreshListingSkus_ after the order sync, and every owner rewrite (trip, letters, factories) refreshes it.
+  if (!o.skipSkus) ftWriteListingSkusQuietly_(ss);
   return { rows: rows.length, imported: imported, fingerprint: sha, ix: ix };
 }
 
@@ -1397,8 +1407,9 @@ function ftRegenerateView_(ss, ix, opts) {
 //
 // one row per SKU id, ids as plain text, the Title as last sold (else the
 // Listings title). A maintained tab, rewritten whole by TikShop (never the
-// ledger, which stays append-only): with every Factories view rewrite, and
-// after an order sync that brings a SKU id the tab does not have yet. The AWB
+// ledger, which stays append-only): with every owner rewrite of the view (not
+// on a listing push), and after an order sync that brings a SKU id the tab does
+// not have yet. The AWB
 // tools only read it (delivery-scheduler shared-ui/factory-picker/table.gs).
 var FT_TAB_SKUS = 'Listing SKUs';
 var FT_SKUS_HEADERS = ['Listing ID', 'SKU ID', 'Seller SKU', 'Title'];
@@ -1631,7 +1642,7 @@ function ftTruth_() {
             var fixed = withScriptLockOptional_(1000, function () {
               var fresh = ftReadTruth_(ss);
               if (!fresh.ok) return null;
-              var res = ftRegenerateView_(ss, ftIndex_(fresh.truth), {});
+              var res = ftRegenerateView_(ss, ftIndex_(fresh.truth), { skipSkus: true });
               return res.ix.truth;
             });
             if (fixed) { out.truth = fixed; out.view.fingerprint_ok = true; out.view.last_written = new Date().toISOString(); }
@@ -1717,7 +1728,7 @@ function lockListingsFrom_(entries, source, actor, opts) {
     });
     ftAppendLedger_(ss, appends);
     // A pin changes the view too: it goes on the view's Unassigned row.
-    if (appends.length && !o.noView) ftRegenerateView_(ss, ix, {});
+    if (appends.length && !o.noView) ftRegenerateView_(ss, ix, { skipSkus: true });
     if (appends.length) {
       ftBust_();
       logEvent_(actor || 'system', 'listings_locked', '', source + ': ' + out.locked + ' locked, ' + out.pinned + ' pinned (' +
@@ -2587,7 +2598,9 @@ function migrateFactoryTrips_(dryRun, actor) {
       row = {
         listing_id: id, factory_id: f.factory_id, factory: f.name, trip_id: trip.trip_id, trip: trip.name,
         letter: res.via === 'listing' ? '' : ftLetter_(res.prefix), source: 'migration', locked_at: now, by: actorName,
-        title: res.via === 'listing' ? '' : usedTitle.slice(0, 300),
+        // A lock from the Listing IDs cell carries the listing's title too (the Listings title, else as sold):
+        // the AWB tools find a listing without a Product ID or a known SKU id by this Title (§2.5).
+        title: (res.via === 'listing' ? (it.current || it.title || '') : usedTitle).slice(0, 300),
         note: res.via === 'listing' ? 'Listing IDs cell' : res.via === 'code' ? 'pick code letters' : ''
       };
       result.locks_added++;

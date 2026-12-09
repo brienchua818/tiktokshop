@@ -14353,12 +14353,15 @@ console.log('\nword pad')
     // Tonight's Manage factories, or a person: a new id on Samarth, and Malani's id moved onto Samarth too.
     const row = st.tabs.Factories.findIndex((r) => r[0] === 'B')
     st.tabs.Factories[row][2] = '7000000000000000050, 7000000000000000001'
+    listings = [{ listing_id: '7000000000000000050', shop_id: 'HZ', product_name: '(B) Sheet Jug' }, { listing_id: '7000000000000000001', shop_id: 'HZ', product_name: '(A) Kept Bowl' }]
+    gs.invalidateRead_()
     const before = st.appends.length
     const res = L('ftRegenerateView_')(st.ss, L('ftIndex_')(L('ftReadTruth_')(st.ss).truth), {})
     eq(res.imported.length, 2, JSON.stringify(res.imported))
     const added = st.appends.slice(before).map((a) => a[1])
     eq(added.map((r) => [r[0], r[1], r[6]]), [['7000000000000000050', 'F002', 'sheet'], ['7000000000000000001', 'F002', 'clash']])
     eq(/^clash/.test(added[1][10]), true, 'the clash row is history, not a lock')
+    eq([added[0][9], added[1][9]], ['(B) Sheet Jug', '(A) Kept Bowl'], 'the Listings title on both rows: the AWB tools find the listing by it')
     const i = L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
     const kept = L('ftResolve_')(i, '7000000000000000001', { current: '(A) x' })
     eq([kept.factory, kept.conflict.source, kept.conflict.says_factory], ['Malani', 'sheet_edit', 'Samarth'], 'never switched')
@@ -14595,6 +14598,32 @@ console.log('\nword pad')
     L('lockFromOrderLines_')([{ listing_id: '7000000000000000010', product_name: '(A) x', created_epoch: 1 }], 'sync')
     eq(st.opened, opened, 'decided against the cached truth: the spreadsheet is not opened')
     eq(/lockFromOrderLines_\(itemRows, actor\);/.test(fs.readFileSync(path.join(DIR, 'Orders.gs'), 'utf8')), true)
+  })
+
+  check('lock hooks: a listing push never reads or rewrites the Listing SKUs tab under the lock', () => {
+    const st = migrated()
+    L('rebuildFactoriesView_')('Brien')
+    skus = [{ listing_id: '7000000000000000042', tiktok_product_id: '7000000000000000042', tiktok_sku_id: '1730000000000000421', identifier: 'B1', title: '(B) INDIA pushed' }]
+    gs.invalidateRead_()
+    const writes = st.writes.filter((w) => w[0] === 'Listing SKUs').length
+    L('lockListingsFrom_')([{ listing_id: '7000000000000000042', title: '(B) INDIA pushed' }], 'added', 'Ela')
+    eq(ledgerRows().slice(-1)[0]['Listing ID'], '7000000000000000042', 'locked')
+    eq(st.writes.filter((w) => w[0] === 'Listing SKUs').length, writes, 'the push did not rewrite Listing SKUs')
+    L('rebuildFactoriesView_')('Brien')
+    eq(st.rows('Listing SKUs').some((r) => r['SKU ID'] === '1730000000000000421'), true, 'the next owner rewrite brings it')
+  })
+
+  check('migration: a lock from the Listing IDs cell carries the Listings title (AWB title index), China active keeps it Malani', () => {
+    reset()
+    const st = makeSS({ Factories: LEGACY([['A', 'Malani', '7100000000000000030']]) })
+    open(st)
+    listings = [{ listing_id: '7100000000000000030', shop_id: 'HZ', product_name: '(A) INDIA Jug' }]
+    items = []
+    skus = []
+    const r = L('migrateFactoryTrips_')(false, 'Brien')
+    eq(r.ok, true, JSON.stringify(r.verify_mismatches))
+    const row = ledgerRows().find((x) => x['Listing ID'] === '7100000000000000030')
+    eq([row['Factory ID'], row.Letter, row.Title, row.Note], ['F001', '', '(A) INDIA Jug', 'Listing IDs cell'])
   })
 
   check('lock hooks: with the truth unreadable nothing is written (the fallback is never locked in)', () => {

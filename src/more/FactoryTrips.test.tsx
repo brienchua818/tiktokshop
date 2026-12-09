@@ -48,6 +48,7 @@ const h = vi.hoisted(() => {
         pins_added: 2, already_locked: 0, no_letter: 5, candidates: 47, verify_mismatches: [],
       })),
       rebuildFactoriesView: vi.fn(async () => ({ rows: 18, imported: [], fingerprint: 'x' })),
+      resolveSheetLetter: vi.fn(async (q: { letter: string; decision: string }) => ({ applied: q.decision === 'apply', said: `${q.letter} on India Dec 2026: Samarth -> Arawali` })),
       listingFactories: vi.fn(async () => ({ source: 'truth', listings: [] })),
     },
   }
@@ -178,5 +179,56 @@ describe('Factories & trips', () => {
     await click(button(el, /^Write it$/))
     expect(h.api.migrateFactoryTrips).toHaveBeenLastCalledWith(false)
     expect(el.textContent).toContain('Migrated: 40 listings locked to their factories.')
+  })
+
+  it('tabs that exist but cannot be read: the reason is shown, and Migrate is NOT offered (it would be refused)', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), migrated: false, unreadable: true, state: 'unreadable', source: 'legacy',
+      why: 'the Trips tab has no Status column', trips: [], factories: [], conflicts: [], active_trip_id: '' }) as unknown)
+    const el = await render()
+    expect(el.querySelector('[data-trips-unreadable]')!.textContent).toContain('the Trips tab has no Status column')
+    expect(button(el, /^Migrate /)).toBeUndefined()
+  })
+
+  it('a letter changed on the Factories sheet waits under Conflicts; Apply sends it, never applied by itself', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), sheet_letters: [
+      { trip_id: 'T001', trip: 'India Dec 2026', letter: 'B', from_factory_id: 'F002', from_factory: 'Samarth', to_factory: 'Arawali', remove: false, seen_at: '' },
+    ] }) as unknown)
+    const el = await render()
+    await click(button(el, /^Conflicts \(2\)/))
+    const row = el.querySelector('[data-sheet-letter-row]')!
+    expect(row.textContent).toContain('Sheet changed letter B on India Dec 2026')
+    expect(row.textContent).toContain('the sheet says Arawali')
+    await click(button(row, /^Apply: B = Arawali$/))
+    expect(h.api.resolveSheetLetter).toHaveBeenCalledWith({ trip_id: 'T001', letter: 'B', decision: 'apply' })
+    expect(el.textContent).toContain('Applied: B on India Dec 2026')
+  })
+
+  it('letter editor: three blank rows on a new trip, the keyboard moves on by itself, blank rows are never marked wrong', async () => {
+    const el = await render()
+    await click(button(el, /^New trip$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    const rows = () => [...editor.querySelectorAll('[data-letter-row]')]
+    expect(rows().length).toBe(3)
+    const letter = rows()[0]!.querySelector('input')!
+    expect(letter.getAttribute('placeholder')).not.toBe('A')
+    expect(letter.getAttribute('maxlength')).toBe('4')
+    expect(letter.getAttribute('enterkeyhint')).toBe('next')
+    // Enter on a letter goes to that row's factory.
+    await act(async () => { letter.focus(); letter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(document.activeElement).toBe(rows()[0]!.querySelector('select'))
+    // Add letter puts the cursor in the new row's letter box.
+    await click(button(editor, /^Add letter$/))
+    expect(document.activeElement).toBe(rows()[3]!.querySelector('input'))
+    // "+ New factory…" puts it in the name box.
+    await act(async () => { type(rows()[1]!.querySelector('select')!, '__new') })
+    await flush()
+    expect(document.activeElement).toBe(rows()[1]!.querySelector('input[aria-label="New factory name"]'))
+    // One row filled, three blank: Save shows no error on the blank ones.
+    await act(async () => { type(editor.querySelector('#trip-name') as HTMLInputElement, 'China Dec 2026 C') })
+    await act(async () => { type(rows()[0]!.querySelector('input')!, 'A') })
+    await act(async () => { type(rows()[0]!.querySelector('select')!, 'F001') })
+    await click(button(editor, /^Save$/))
+    expect(editor.textContent).not.toContain('1 to 4 letters')
+    expect(h.api.saveTrip.mock.calls[0]![0]).toMatchObject({ name: 'China Dec 2026 C', letters: [{ letter: 'A', factory_id: 'F001' }] })
   })
 })

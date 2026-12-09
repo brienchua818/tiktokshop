@@ -122,6 +122,10 @@ const TRIPS = {
   conflicts: [
     { listing_id: '1734903629786286062', title: '(B) HOUZE x Table Matters - I12 Clearance Sale', factory_id: 'F006', factory: 'Natural Fibres + Marble Supplier', trip: 'India Dec 2026', letter: 'F', says_factory_id: 'F002', says_factory: 'Samarth', says_letter: 'B', source: 'title' },
   ],
+  // A letter re-pointed on the Factories sheet, waiting for an admin (5.3).
+  sheet_letters: [
+    { trip_id: 'T001', trip: 'India Dec 2026', letter: 'F', from_factory_id: 'F006', from_factory: 'Natural Fibres + Marble Supplier', to_factory: 'Jodhpur Furniture Supplier', remove: false, seen_at: '2026-12-09T10:00:00.000Z' },
+  ],
 }
 const LISTING_FACTORY = {
   listing_id: '1734903629786286062', state: 'locked', factory_id: 'F006', factory: 'Natural Fibres + Marble Supplier', trip_id: 'T001', trip: 'India Dec 2026',
@@ -253,7 +257,8 @@ const REPLIES = {
   },
   // Factory trips (9 Dec).
   factoryTrips: TRIPS,
-  listingFactories: { source: 'truth', active_trip_id: 'T001', listings: [LISTING_FACTORY] },
+  listingFactories: { source: 'truth', active_trip_id: 'T001', active_trip: 'India Dec 2026', listings: [LISTING_FACTORY] },
+  resolveSheetLetter: { applied: true, said: 'F on India Dec 2026: Natural Fibres + Marble Supplier -> Jodhpur Furniture Supplier' },
   saveTrip: { trip_id: 'T002', name: 'China Dec 2026', status: 'Draft', version: 'v3' },
   saveFactory: TRIP_FACTORIES[0],
   activateTrip: { dry_run: true, trip_id: 'T002', trip: 'China Dec 2026', old_trip_id: 'T001', old_trip: 'India Dec 2026', letters: TRIPS.trips[1].letters, locked: 214, pinned_to_old: 3, unlocked_with_letter: 12 },
@@ -2452,7 +2457,12 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
     const off = [...scope.querySelectorAll('*')].filter((el) => visible(el) && el.getBoundingClientRect().right > vw + 0.5).map((el) => (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 30))
     // A letter is never cut: each letter box shows all of its text.
     const letters = [...scope.querySelectorAll('[data-letter-row] input[aria-label^="Letter"]')].filter((i) => i.scrollWidth > i.clientWidth + 1).map((i) => i.value)
-    return { small, spill, wide, vw, off: off.slice(0, 5), letters }
+    // Factory names and state words are never cut with an ellipsis either (7.2:
+    // they wrap): the spill check above skips ellipsis, so this one looks for it.
+    const cut = [...scope.querySelectorAll('[data-factory-chip], [data-factory-chip] *, [data-listing-factory] button, [data-listing-factory] button *, [data-sheet-letter-row] *, [data-trip-pill], [data-trip-pill] *')]
+      .filter((el) => visible(el) && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === 'ellipsis')
+      .map((el) => el.textContent.trim().slice(0, 40))
+    return { small, spill, wide, vw, off: off.slice(0, 5), letters, cut }
   }
   const report = (issues, where, g) => {
     if (!g || g.missing) { issues.push(`${where}: not on screen`); return }
@@ -2461,6 +2471,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
     g.small.forEach((x) => issues.push(`${where}: small target ${x}`))
     g.spill.forEach((x) => issues.push(`${where}: text spills ${x}`))
     g.letters.forEach((x) => issues.push(`${where}: letter ${x} is cut`))
+    ;(g.cut || []).forEach((x) => issues.push(`${where}: text cut with an ellipsis: "${x}"`))
   }
 
   for (const look of ['classic', 'studio']) {
@@ -2469,7 +2480,8 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
         const label = `trips ${look}/${theme}/${device.name}`
         const issues = []
         const sent = []
-        const shot = TRIPS_SHOTS && ((look === 'classic' && theme === 'dark' && device.width === 393) || (look === 'studio' && theme === 'day' && device.width === 834))
+        const shot = TRIPS_SHOTS && ((look === 'classic' && theme === 'dark' && device.width === 393) || (look === 'studio' && theme === 'day' && device.width === 834) ||
+          (look === 'classic' && theme === 'day' && device.width === 320))
         const tag = shot ? `${device.width}-${theme}-${look}` : ''
         const context = await browser.newContext({
           viewport: { width: device.width, height: device.height }, deviceScaleFactor: shot ? 2 : 1, hasTouch: true, isMobile: true,
@@ -2501,10 +2513,32 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           if (JSON.stringify(trips) !== JSON.stringify(['Active', 'Draft'])) issues.push(`trips listed ${JSON.stringify(trips)}, not Active then Draft`)
           const factories = await page.locator('[aria-label="Factory list"] li').count()
           if (factories !== 8) issues.push(`${factories} factories listed, not 8`)
-          await page.locator('button', { hasText: /^Conflicts \(1\)/ }).first().click()
+          await page.locator('button', { hasText: /^Conflicts \(2\)/ }).first().click()
           await page.waitForTimeout(150)
+          if (!(await page.locator('[data-sheet-letter-row]').count())) issues.push('the sheet letter change is not listed under Conflicts')
           report(issues, 'trips screen', await page.evaluate(GEO, '[data-factory-trips]'))
           if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trips-list-${tag}.png`, fullPage: true })
+
+          // A new trip: three blank rows, Add letter puts the cursor in the new row.
+          await page.locator('button', { hasText: /^New trip$/ }).first().click()
+          await page.waitForTimeout(250)
+          const blank = await page.locator('[data-trip-editor] [data-letter-row]').count()
+          if (blank !== 3) issues.push(`a new trip opens with ${blank} rows, not 3`)
+          await page.locator('[data-trip-editor] button', { hasText: /^Add letter$/ }).first().click()
+          await page.waitForTimeout(150)
+          const focused = await page.evaluate(() => {
+            const rows = [...document.querySelectorAll('[data-trip-editor] [data-letter-row]')]
+            return document.activeElement === rows[rows.length - 1]?.querySelector('input')
+          })
+          if (!focused) issues.push('Add letter did not put the cursor in the new letter box')
+          await page.locator('[data-trip-editor] button', { hasText: /^Save$/ }).first().click()
+          await page.waitForTimeout(200)
+          const blankErrors = await page.locator('[data-trip-editor] [data-letter-row] .text-bad').count()
+          if (blankErrors) issues.push(`${blankErrors} blank row(s) marked wrong after Save`)
+          report(issues, 'new trip editor', await page.evaluate(GEO, '[role="dialog"]'))
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trip-new-${tag}.png` })
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(200)
 
           await page.locator('button', { hasText: /^Edit letters$/ }).first().click()
           await page.waitForTimeout(250)
@@ -2525,6 +2559,23 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/set-active-${tag}.png` })
           await page.keyboard.press('Escape')
           await page.waitForTimeout(150)
+
+          // The trip in force, where a listing gets its letter: the Live listing header, and the More row.
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(400)
+          await page.locator('text=I12 Clearance Sale').first().click()
+          await page.waitForTimeout(600)
+          const pill = await page.locator('[data-listing-factory-row] [data-trip-pill="active"]').first().textContent().catch(() => null)
+          if (pill !== 'Trip: India Dec 2026') issues.push(`the Live listing header shows ${JSON.stringify(pill)}, not "Trip: India Dec 2026"`)
+          report(issues, 'live listing trip pill', await page.evaluate(GEO, '[data-listing-factory-row]'))
+          if (shot) {
+            await page.locator('[data-listing-factory-row]').first().scrollIntoViewIfNeeded()
+            await page.screenshot({ path: `${TRIPS_SHOTS}/listing-trip-pill-${tag}.png` })
+          }
+          await page.goto(`http://localhost:${PORT}/more`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(400)
+          const moreRow = await page.locator('a[href="/more/factories"]').first().textContent().catch(() => '')
+          if (!/Active trip: India Dec 2026/.test(moreRow || '')) issues.push(`the More row reads ${JSON.stringify(moreRow)}`)
 
           await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
           await page.waitForTimeout(500)
@@ -2558,7 +2609,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           console.log(`FAIL ${label}`)
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
-          console.log(`ok   ${label}: trips, 16-letter editor, Set active, four chips and a conflict fit, 44px, nothing spills`)
+          console.log(`ok   ${label}: trips, sheet letter, 16-letter and new-trip editors, Set active, trip pill, four chips and a conflict fit, 44px, nothing spills or is cut`)
         }
         await context.close()
       }

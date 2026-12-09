@@ -574,15 +574,32 @@ export interface TripConflict {
 export interface FactoryTrips {
   source: 'truth' | 'legacy'
   migrated: boolean
+  /** The trip tabs exist but cannot be read (a header renamed by hand): show `why`, never Migrate. */
+  unreadable?: boolean
   why?: string
   factories: FactoryRow[]
   trips: Trip[]
   active_trip_id: string
   conflicts: TripConflict[]
+  /** Letter changes seen on the Factories sheet, waiting for an admin (never applied by themselves). */
+  sheet_letters?: SheetLetter[]
   view: { fingerprint_ok: boolean; last_written: string } | null
   warnings?: string[]
   sheet_url: string
   migration_trip: string
+}
+
+/** A letter re-pointed (or switched off) on the Factories sheet, waiting for an admin. */
+export interface SheetLetter {
+  trip_id: string
+  trip: string
+  letter: string
+  from_factory_id: string
+  from_factory: string
+  /** '' when the sheet switched the letter off (`remove`). */
+  to_factory: string
+  remove: boolean
+  seen_at: string
 }
 
 /** One row of a listing's lock history (the ledger, append-only). */
@@ -1323,7 +1340,7 @@ export const api = {
 
   /** Each listing's locked factory, conflict and history. A read. */
   listingFactories: (q: { listing_ids?: string[]; shop_id?: string }) =>
-    call<{ source: 'truth' | 'legacy'; why?: string; active_trip_id?: string; listings: ListingFactory[] }>(
+    call<{ source: 'truth' | 'legacy'; why?: string; active_trip_id?: string; active_trip?: string; listings: ListingFactory[] }>(
       'listingFactories',
       { body: { ...q }, timeoutMs: 60_000 },
     ),
@@ -1354,6 +1371,10 @@ export const api = {
   /** Today's Factories table becomes the first trip. Dry run unless dry_run is false. Admin. */
   migrateFactoryTrips: (dryRun: boolean) =>
     call<TripMigration>('migrateFactoryTrips', { body: { dry_run: dryRun }, timeoutMs: LONGEST_RUN_MS }),
+
+  /** A letter change seen on the Factories sheet: apply it to its trip, or ignore it. Admin. */
+  resolveSheetLetter: (q: { trip_id: string; letter: string; decision: 'apply' | 'ignore' }) =>
+    call<{ applied: boolean; said: string }>('resolveSheetLetter', { body: { ...q }, timeoutMs: 60_000 }),
 
   /** Absorb any hand edit of the Factories tab, then rewrite it from the truth. Admin. */
   rebuildFactoriesView: () =>

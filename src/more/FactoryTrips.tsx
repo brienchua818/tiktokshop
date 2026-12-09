@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   api,
   ApiError,
   type FactoryRow,
   type FactoryTrips as TripsAnswer,
+  type SheetLetter,
   type Trip,
   type TripMigration,
   type TripSwitch,
@@ -14,6 +15,7 @@ import Icon from '../ui/Icon'
 import Sheet from '../factory/Sheet'
 import { ListingFactorySheet } from '../factory/FactoryChip'
 import { cleanLetter, letterErrors, letterSummary, whenText, type LetterDraft } from '../factory/lock'
+import { forgetActiveTrip } from '../factory/ActiveTrip'
 
 /**
  * More → Factories & trips (docs/factory-trips.md 7.2).
@@ -59,8 +61,26 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
       {error && <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-3 py-2 break-words">{error}</p>}
       {!data && !error && <p className="text-sm text-faint py-8 text-center">Loading…</p>}
 
-      {data && !data.migrated && (
-        <Migrate data={data} admin={admin} onDone={(m) => { setNote(m); void load() }} />
+      {data && !data.migrated && data.unreadable && (
+        // The tabs exist but a header was changed by hand. Migrate would be
+        // refused (it never writes over a tab it cannot read), so it is not offered.
+        <section className="bg-raised border border-bad-line rounded-xl p-3 space-y-2" aria-label="Trip tabs unreadable" data-trips-unreadable>
+          <p className="text-sm text-fg font-medium">The factory trip tabs cannot be read</p>
+          <p className="text-xs text-muted break-words">{data.why}</p>
+          <p className="text-xs text-fg2 break-words">
+            Until they are fixed, factories come from the old Factories table and nothing is locked. Put the column
+            heading back as it was in the J&amp;T AWB sheet, then pull to refresh.
+          </p>
+          {data.sheet_url && (
+            <a href={data.sheet_url} target="_blank" rel="noreferrer" className="min-h-11 inline-flex items-center px-4 rounded-lg border border-line text-sm text-fg2">
+              Open the sheet
+            </a>
+          )}
+        </section>
+      )}
+
+      {data && !data.migrated && !data.unreadable && (
+        <Migrate data={data} admin={admin} onDone={(m) => { setNote(m); forgetActiveTrip(); void load() }} />
       )}
 
       {data?.migrated && (
@@ -104,7 +124,7 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
             )}
           </section>
 
-          {data.conflicts.length > 0 && (
+          {data.conflicts.length + (data.sheet_letters?.length ?? 0) > 0 && (
             <section className="bg-raised border border-bad-line rounded-xl overflow-hidden" aria-label="Conflicts">
               <button
                 onClick={() => setShowConflicts((v) => !v)}
@@ -113,13 +133,31 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
               >
                 <Icon name="warning" className="text-bad shrink-0" />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm text-fg font-medium">Conflicts ({data.conflicts.length})</span>
-                  <span className="block text-xs text-faint">A title&rsquo;s letter no longer matches its locked factory</span>
+                  <span className="block text-sm text-fg font-medium">
+                    Conflicts ({data.conflicts.length + (data.sheet_letters?.length ?? 0)})
+                  </span>
+                  <span className="block text-xs text-faint">
+                    {data.sheet_letters?.length
+                      ? 'Letters changed on the Factories sheet, and titles that disagree with their lock'
+                      : 'A title’s letter no longer matches its locked factory'}
+                  </span>
                 </span>
                 <Icon name="chevron-down" size={16} className={`text-ghost shrink-0 ${showConflicts ? 'rotate-180' : ''}`} />
               </button>
               {showConflicts && (
                 <ul className="divide-y divide-hair border-t border-hair">
+                  {(data.sheet_letters ?? []).map((p) => (
+                    <SheetLetterRow
+                      key={`${p.trip_id}-${p.letter}`}
+                      item={p}
+                      admin={admin}
+                      onDone={(m) => {
+                        setNote(m)
+                        void load()
+                      }}
+                      onError={setError}
+                    />
+                  ))}
                   {data.conflicts.map((c) => (
                     <li key={c.listing_id} className="px-3 py-2.5 space-y-1.5" data-conflict-row>
                       <p className="text-sm text-fg break-words">{c.title || c.listing_id}</p>
@@ -287,6 +325,68 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
   )
 }
 
+/**
+ * A letter re-pointed or switched off on the Factories sheet (an AWB tool's
+ * Manage factories, or a hand edit). Never applied by itself: a sheet saved
+ * from a page loaded before a trip switch would otherwise rewrite the new
+ * trip's letters. Apply changes that trip's letter (locks already made keep
+ * their factory); Ignore keeps it.
+ */
+function SheetLetterRow({
+  item,
+  admin,
+  onDone,
+  onError,
+}: {
+  item: SheetLetter
+  admin: boolean
+  onDone: (msg: string) => void
+  onError: (msg: string) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  async function decide(decision: 'apply' | 'ignore') {
+    setBusy(true)
+    try {
+      const r = await api.resolveSheetLetter({ trip_id: item.trip_id, letter: item.letter, decision })
+      onDone(decision === 'apply' ? `Applied: ${r.said}.` : `Kept: ${r.said}.`)
+    } catch (e: unknown) {
+      onError(e instanceof ApiError ? e.display : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const said = item.remove ? 'switched off' : `${item.to_factory}`
+  return (
+    <li className="px-3 py-2.5 space-y-1.5" data-sheet-letter-row>
+      <p className="text-sm text-fg break-words">
+        Sheet changed letter <span className="font-mono font-semibold">{item.letter}</span> on {item.trip}
+      </p>
+      <p className="text-xs text-muted break-words">
+        Now {item.from_factory} · <span className="text-bad">the sheet says {said}</span>. Listings already locked keep their
+        factory either way.
+      </p>
+      {admin && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => void decide('apply')}
+            disabled={busy}
+            className="min-h-11 px-3 rounded-lg border border-accent text-sm font-semibold text-accent disabled:opacity-50 whitespace-normal break-words text-left"
+          >
+            {item.remove ? `Remove ${item.letter}` : `Apply: ${item.letter} = ${item.to_factory}`}
+          </button>
+          <button
+            onClick={() => void decide('ignore')}
+            disabled={busy}
+            className="min-h-11 px-3 rounded-lg border border-line text-sm text-fg2 disabled:opacity-50 whitespace-normal break-words text-left"
+          >
+            Keep {item.from_factory}
+          </button>
+        </div>
+      )}
+    </li>
+  )
+}
+
 function Header() {
   return (
     <div className="flex items-center gap-2">
@@ -442,18 +542,41 @@ function TripEditor({
   onFactoryAdded: (f: FactoryRow) => void
 }) {
   const [name, setName] = useState(trip?.name ?? '')
+  // A new trip opens with three blank rows: a China map is typed in a hurry, just before the live.
   const [rows, setRows] = useState<LetterDraft[]>(() =>
     trip?.letters.length
       ? trip.letters.map((l) => ({ key: nextKey(), letter: l.letter, factory_id: l.factory_id }))
-      : [{ key: nextKey(), letter: '', factory_id: '' }],
+      : [0, 1, 2].map(() => ({ key: nextKey(), letter: '', factory_id: '' })),
   )
+  // Where the keyboard goes next: the new row's letter box after Add letter,
+  // the row's factory after Enter on a letter, the name box after "+ New factory…".
+  const letterRefs = useRef<Record<string, HTMLInputElement | null>>({})
+  const factoryRefs = useRef<Record<string, HTMLSelectElement | null>>({})
+  const newNameRef = useRef<HTMLInputElement | null>(null)
+  const [focusKey, setFocusKey] = useState<string | null>(null)
+  useEffect(() => {
+    if (!focusKey) return
+    letterRefs.current[focusKey]?.focus()
+    setFocusKey(null)
+  }, [focusKey, rows])
+
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [tried, setTried] = useState(false)
   const [adding, setAdding] = useState<string | null>(null)
   const [newName, setNewName] = useState('')
+  useEffect(() => {
+    if (adding) newNameRef.current?.focus()
+  }, [adding])
   const errors = useMemo(() => letterErrors(rows, factories, trip?.letters ?? []), [rows, factories, trip])
-  const shown = tried ? errors : Object.fromEntries(Object.entries(errors).filter(([k]) => rows.find((r) => r.key === k)?.letter))
+  // A row with neither a letter nor a factory is dropped on save, so it is never marked wrong.
+  const shown = Object.fromEntries(
+    Object.entries(errors).filter(([k]) => {
+      const r = rows.find((x) => x.key === k)
+      if (!r || (!r.letter && !r.factory_id)) return false
+      return tried || !!r.letter
+    }),
+  )
 
   function set(key: string, patch: Partial<LetterDraft>) {
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
@@ -539,7 +662,9 @@ function TripEditor({
         </div>
 
         <div className="flex items-end gap-2">
-          <p className="text-xs font-semibold tracking-wide text-muted uppercase flex-1">Letters ({rows.length})</p>
+          <p className="text-xs font-semibold tracking-wide text-muted uppercase flex-1">
+            Letters ({rows.filter((r) => r.letter || r.factory_id).length})
+          </p>
           {copyable.length > 0 && (
             <select
               aria-label="Copy letters from another trip"
@@ -562,19 +687,32 @@ function TripEditor({
             <li key={r.key} className="space-y-1" data-letter-row>
               <div className="flex items-center gap-2 min-w-0">
                 <input
+                  ref={(el) => {
+                    letterRefs.current[r.key] = el
+                  }}
                   aria-label={`Letter ${i + 1}`}
                   value={r.letter}
                   onChange={(e) => set(r.key, { letter: cleanLetter(e.target.value) })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      factoryRefs.current[r.key]?.focus()
+                    }
+                  }}
                   inputMode="text"
+                  enterKeyHint="next"
                   autoCapitalize="characters"
                   autoComplete="off"
-                  maxLength={6}
-                  placeholder="A"
-                  className={`w-16 shrink-0 min-h-11 bg-sunken border rounded-lg px-2 text-center font-mono text-base font-semibold text-fg uppercase outline-none focus:border-accent ${
+                  maxLength={4}
+                  placeholder="–"
+                  className={`w-16 shrink-0 min-h-11 bg-sunken border rounded-lg px-2 text-center font-mono text-base font-semibold text-fg uppercase outline-none focus:border-accent placeholder:font-normal placeholder:text-ghost ${
                     shown[r.key] ? 'border-bad-line' : 'border-line'
                   }`}
                 />
                 <select
+                  ref={(el) => {
+                    factoryRefs.current[r.key] = el
+                  }}
                   aria-label={`Factory for letter ${r.letter || i + 1}`}
                   value={r.factory_id}
                   onChange={(e) => {
@@ -607,7 +745,15 @@ function TripEditor({
               {adding === r.key && (
                 <div className="flex gap-2 pl-[4.5rem]">
                   <input
+                    ref={newNameRef}
                     aria-label="New factory name"
+                    enterKeyHint="done"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void addFactory(r.key)
+                      }
+                    }}
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="Factory name"
@@ -627,7 +773,11 @@ function TripEditor({
         </ul>
 
         <button
-          onClick={() => setRows((rs) => [...rs, { key: nextKey(), letter: '', factory_id: '' }])}
+          onClick={() => {
+            const key = nextKey()
+            setRows((rs) => [...rs, { key, letter: '', factory_id: '' }])
+            setFocusKey(key)
+          }}
           className="w-full min-h-11 rounded-lg border border-dashed border-line text-sm text-fg2 inline-flex items-center justify-center gap-1.5"
         >
           <Icon name="plus" size={16} />
@@ -696,6 +846,7 @@ function SetActive({
     setError('')
     try {
       const r = await api.activateTrip({ trip_id: trip.trip_id, expect_active_trip_id: activeTripId, lock_previous: lockFirst, dry_run: false })
+      forgetActiveTrip()
       onDone(`${r.trip} is active.${r.locked_first ? ` ${r.locked_first} listing(s) were locked to ${r.old_trip} first.` : ''}`)
     } catch (e: unknown) {
       setError(e instanceof ApiError ? e.display : String(e))

@@ -14027,6 +14027,8 @@ function listingFactories_(listingIds, shopId) {
   return {
     source: 'truth',
     active_trip_id: ix.activeTrip ? ix.activeTrip.trip_id : '',
+    // The trip in force, for the app's "Trip: …" pill where a listing gets its letter.
+    active_trip: ix.activeTrip ? ix.activeTrip.name : '',
     listings: ids.map(function (id) {
       var title = current[id];
       var orderTitle = '';
@@ -14387,6 +14389,7 @@ function resolveSheetLetter_(input, actor) {
       var created = [];
       var f = ftFactoryForName_(ix, item.to_factory, actor, created);
       if (!f) throw fail_('TS-TRP-44', '"' + item.to_factory + '" is not a factory name.');
+      if (!f.active) throw fail_('TS-TRP-48', f.name + ' is inactive; make it active first, then apply.');
       if (created.length) ftRewriteTab_(ss, FT_TAB_FACTORIES, ix.truth.factories);
       letters.forEach(function (l) { if (l.letter === letter) l.factory_id = f.factory_id; });
       said = letter + ' on ' + trip.name + ': ' + item.from_factory + ' -> ' + f.name;
@@ -19742,4 +19745,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'd32f50b-dirty 2026-12-09';
+var BACKEND_BUILD = 'b6ed3e3-dirty 2026-12-09';

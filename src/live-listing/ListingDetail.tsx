@@ -38,6 +38,7 @@ import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 import { offerRepeat, previousName, REPEAT_PAD, RepeatNameButton, type SavedName } from './RepeatName'
 import FactoryChip from '../factory/FactoryChip'
+import { TripPill, useActiveTrip } from '../factory/ActiveTrip'
 
 /**
  * Build SKUs against one factory stream.
@@ -448,6 +449,8 @@ export default function ListingDetail({
  */
 function ListingFactoryLine({ listingId, title }: { listingId: string; title: string }) {
   const [info, setInfo] = useState<ListingFactory | null>(null)
+  // The trip whose letters a new "(A)" is read through: seen before anything locks.
+  const trip = useActiveTrip()
   useEffect(() => {
     let live = true
     if (!listingId || typeof api.listingFactories !== 'function') return
@@ -463,11 +466,16 @@ function ListingFactoryLine({ listingId, title }: { listingId: string; title: st
       live = false
     }
   }, [listingId])
-  if (!info) return null
+  if (!info && !trip.known) return null
   return (
-    <div className="flex items-center gap-2 -mt-2 min-w-0" data-listing-factory-row>
-      <span className="text-xs text-muted shrink-0">Factory</span>
-      <FactoryChip listingId={listingId} info={info} title={title} onChanged={setInfo} />
+    <div className="flex flex-wrap items-center gap-x-2 -mt-2 min-w-0" data-listing-factory-row>
+      {info && (
+        <span className="flex items-center gap-2 min-w-0 max-w-full">
+          <span className="text-xs text-muted shrink-0">Factory</span>
+          <FactoryChip listingId={listingId} info={info} title={title} onChanged={setInfo} />
+        </span>
+      )}
+      <TripPill className={info ? '' : 'my-1'} />
     </div>
   )
 }

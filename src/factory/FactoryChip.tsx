@@ -50,9 +50,9 @@ export default function FactoryChip({
     <>
       <span
         data-chip={view.kind}
-        className={`inline-flex items-center min-w-0 max-w-full rounded-md border px-2 py-0.5 ${compact ? 'text-[11px]' : 'text-xs'} font-medium ${style}`}
+        className={`inline-block min-w-0 max-w-full rounded-md border px-2 py-0.5 ${compact ? 'text-[11px]' : 'text-xs'} font-medium ${style}`}
       >
-        <span className="truncate">{view.label}</span>
+        <ChipLabel label={view.label} />
       </span>
       {view.badge && (
         <span
@@ -230,15 +230,15 @@ export function ListingFactorySheet({
               <div className="flex flex-wrap gap-2">
                 <button
                   onClick={() => startChange(state.factory_id)}
-                  className="min-h-11 px-3 rounded-lg border border-line bg-raised text-sm text-fg2 max-w-full min-w-0 inline-flex items-center"
+                  className="min-h-11 px-3 py-1.5 rounded-lg border border-line bg-raised text-sm text-fg2 max-w-full min-w-0 inline-flex items-center text-left"
                 >
-                  <span className="block truncate">Keep {state.factory}</span>
+                  <span className="block whitespace-normal break-words min-w-0">Keep {state.factory}</span>
                 </button>
                 <button
                   onClick={() => startChange(state.conflict!.says_factory_id)}
-                  className="min-h-11 px-3 rounded-lg bg-accent text-sm font-semibold text-white max-w-full min-w-0 inline-flex items-center"
+                  className="min-h-11 px-3 py-1.5 rounded-lg bg-accent text-sm font-semibold text-white max-w-full min-w-0 inline-flex items-center text-left"
                 >
-                  <span className="block truncate">Change to {state.conflict.says_factory}</span>
+                  <span className="block whitespace-normal break-words min-w-0">Change to {state.conflict.says_factory}</span>
                 </button>
               </div>
             )}
@@ -351,6 +351,24 @@ export function ListingFactorySheet({
   )
 }
 
+/**
+ * The chip's words. A long factory name wraps (never cut, spec 7.2), and the
+ * state words ("· not locked yet", "· by hand") never break apart, so a
+ * provisional chip can never read like a locked one at 320 px.
+ */
+function ChipLabel({ label }: { label: string }) {
+  const at = label.indexOf(' · ')
+  if (at < 0) return <span className="break-words">{label}</span>
+  return (
+    <span className="break-words">
+      {label.slice(0, at)}{' '}
+      <span className="whitespace-nowrap" data-chip-state>
+        {label.slice(at + 1)}
+      </span>
+    </span>
+  )
+}
+
 /** The chip without a button, for inside the sheet. */
 function FactoryChipStatic({ info }: { info: ChipInfo | null | undefined }) {
   const view = chipView(info)
@@ -363,8 +381,8 @@ function FactoryChipStatic({ info }: { info: ChipInfo | null | undefined }) {
         : 'bg-chip border-line text-fg2'
   return (
     <span className="inline-flex items-center gap-1 min-w-0 max-w-full">
-      <span className={`inline-flex min-w-0 rounded-md border px-2 py-0.5 text-sm font-medium ${style}`}>
-        <span className="truncate">{view.label}</span>
+      <span className={`inline-block min-w-0 max-w-full rounded-md border px-2 py-0.5 text-sm font-medium ${style}`}>
+        <ChipLabel label={view.label} />
       </span>
       {view.badge && (
         <span className="shrink-0 rounded-md border border-bad-line bg-bad-tint text-bad px-1.5 py-0.5 text-sm font-semibold">{view.badge}</span>

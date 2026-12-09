@@ -299,42 +299,43 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-TRP-09` | FactoryTrips.gs:1397 | Could not lock listing(s) ( ): . They lock on the next write path that meets them. |
 | `TS-TRP-10` | FactoryTrips.gs:1536 | Listing is locked to ( ) but sheet_edit the Factories sheet says its title now says ( ) = ; kept . |
 | `TS-TRP-11` | FactoryTrips.gs:1645 | At most listings at a time ( asked). |
-| `TS-TRP-12` | FactoryTrips.gs:1713 | The factory trip tabs cannot be read ( ). Run "Migrate " under More → Factories & trips first. |
-| `TS-TRP-13` | FactoryTrips.gs:1723 | A factory needs a name. |
-| `TS-TRP-14` | FactoryTrips.gs:1724 | A factory name is at most 80 characters. |
-| `TS-TRP-15` | FactoryTrips.gs:1732 | There is already a factory called . |
-| `TS-TRP-16` | FactoryTrips.gs:1737 | Unknown factory . |
-| `TS-TRP-17` | FactoryTrips.gs:1770 | Row : " " is not 1 to 4 letters A-Z. |
-| `TS-TRP-18` | FactoryTrips.gs:1771 | Letter is there twice. |
-| `TS-TRP-19` | FactoryTrips.gs:1775 | Letter needs a factory ( is unknown) . |
-| `TS-TRP-20` | FactoryTrips.gs:1777 | Letter : is inactive. |
-| `TS-TRP-21` | FactoryTrips.gs:1787 | A trip needs a name, such as "China Dec 2026". |
-| `TS-TRP-22` | FactoryTrips.gs:1792 | There is already a trip called . |
-| `TS-TRP-23` | FactoryTrips.gs:1796 | Unknown trip . |
-| `TS-TRP-24` | FactoryTrips.gs:1799 | Someone changed \'s letters meanwhile. Your edit was not saved; it shows their version now. |
-| `TS-TRP-25` | FactoryTrips.gs:1836 | Unknown trip . |
-| `TS-TRP-26` | FactoryTrips.gs:1840 | The active trip changed meanwhile: it is now none . Nothing was switched. |
-| `TS-TRP-27` | FactoryTrips.gs:1842 | is already the active trip. |
-| `TS-TRP-28` | FactoryTrips.gs:1844 | has no letters yet. Add its letters, then set it active. |
-| `TS-TRP-29` | FactoryTrips.gs:1847 | : letter , points at a factory that is not in the Factory list. |
-| `TS-TRP-30` | FactoryTrips.gs:1926 | Which listing? No listing id was sent. |
-| `TS-TRP-31` | FactoryTrips.gs:1930 | Unknown factory . |
-| `TS-TRP-32` | FactoryTrips.gs:1935 | This listing\'s factory changed meanwhile: it is now . Nothing was changed. |
-| `TS-TRP-33` | FactoryTrips.gs:1937 | is inactive; make it active first. |
-| `TS-TRP-34` | FactoryTrips.gs:1960 | Which listings? No listing id was sent. |
-| `TS-TRP-35` | FactoryTrips.gs:1961 | At most listings at a time ( sent). |
-| `TS-TRP-36` | FactoryTrips.gs:2257 | Migration check: the AWB tools\' reader on the new Factories view disagrees with TikShop for listing(s): TikShop / AWB , |
+| `TS-TRP-12` | FactoryTrips.gs:1715 | The factory trip tabs cannot be read ( ). Run "Migrate " under More → Factories & trips first. |
+| `TS-TRP-13` | FactoryTrips.gs:1725 | A factory needs a name. |
+| `TS-TRP-14` | FactoryTrips.gs:1726 | A factory name is at most 80 characters. |
+| `TS-TRP-15` | FactoryTrips.gs:1734 | There is already a factory called . |
+| `TS-TRP-16` | FactoryTrips.gs:1739 | Unknown factory . |
+| `TS-TRP-17` | FactoryTrips.gs:1772 | Row : " " is not 1 to 4 letters A-Z. |
+| `TS-TRP-18` | FactoryTrips.gs:1773 | Letter is there twice. |
+| `TS-TRP-19` | FactoryTrips.gs:1777 | Letter needs a factory ( is unknown) . |
+| `TS-TRP-20` | FactoryTrips.gs:1779 | Letter : is inactive. |
+| `TS-TRP-21` | FactoryTrips.gs:1789 | A trip needs a name, such as "China Dec 2026". |
+| `TS-TRP-22` | FactoryTrips.gs:1794 | There is already a trip called . |
+| `TS-TRP-23` | FactoryTrips.gs:1798 | Unknown trip . |
+| `TS-TRP-24` | FactoryTrips.gs:1801 | Someone changed \'s letters meanwhile. Your edit was not saved; it shows their version now. |
+| `TS-TRP-25` | FactoryTrips.gs:1838 | Unknown trip . |
+| `TS-TRP-26` | FactoryTrips.gs:1842 | The active trip changed meanwhile: it is now none . Nothing was switched. |
+| `TS-TRP-27` | FactoryTrips.gs:1844 | is already the active trip. |
+| `TS-TRP-28` | FactoryTrips.gs:1846 | has no letters yet. Add its letters, then set it active. |
+| `TS-TRP-29` | FactoryTrips.gs:1849 | : letter , points at a factory that is not in the Factory list. |
+| `TS-TRP-30` | FactoryTrips.gs:1928 | Which listing? No listing id was sent. |
+| `TS-TRP-31` | FactoryTrips.gs:1932 | Unknown factory . |
+| `TS-TRP-32` | FactoryTrips.gs:1937 | This listing\'s factory changed meanwhile: it is now . Nothing was changed. |
+| `TS-TRP-33` | FactoryTrips.gs:1939 | is inactive; make it active first. |
+| `TS-TRP-34` | FactoryTrips.gs:1962 | Which listings? No listing id was sent. |
+| `TS-TRP-35` | FactoryTrips.gs:1963 | At most listings at a time ( sent). |
+| `TS-TRP-36` | FactoryTrips.gs:2260 | Migration check: the AWB tools\' reader on the new Factories view disagrees with TikShop for listing(s): TikShop / AWB , |
 | `TS-TRP-37` | FactoryTrips.gs:1051 | The Factories tab was saved with \'s letters while is active (a page loaded before the trip switch). Its letters were not imported into ; edit letters in the app. |
 | `TS-TRP-38` | FactoryTrips.gs:1087 | The Factories sheet has letter on (now ). Not applied: an admin applies or ignores it under More → Factories & trips. |
-| `TS-TRP-39` | FactoryTrips.gs:1726 | " " means no factory; give the factory its own name. |
-| `TS-TRP-40` | FactoryTrips.gs:1995 | Which letter? A trip and a letter are needed. |
-| `TS-TRP-41` | FactoryTrips.gs:2001 | That sheet change was already handled. Pull to refresh. |
-| `TS-TRP-42` | FactoryTrips.gs:2005 | Unknown trip . |
-| `TS-TRP-43` | FactoryTrips.gs:2008 | Letter on changed meanwhile (now not on the trip ). Nothing was applied. |
-| `TS-TRP-44` | FactoryTrips.gs:2018 | " " is not a factory name. |
-| `TS-TRP-45` | FactoryTrips.gs:2050 | The factory trip tabs exist but cannot be read ( ). Nothing was written. Put the header back as it was (see docs/factory-trips.md section 2), then pull to refresh. |
-| `TS-TRP-46` | FactoryTrips.gs:2058 | The migration has already run: ( ) , . It runs again only while is the only trip and active. Use Lock listings or Change factory instead. |
-| `TS-TRP-47` | FactoryTrips.gs:2247 | Migration: ledger row(s) did not read back (an id stored as a number?). See the Listing factory tab. |
+| `TS-TRP-39` | FactoryTrips.gs:1728 | " " means no factory; give the factory its own name. |
+| `TS-TRP-40` | FactoryTrips.gs:1997 | Which letter? A trip and a letter are needed. |
+| `TS-TRP-41` | FactoryTrips.gs:2003 | That sheet change was already handled. Pull to refresh. |
+| `TS-TRP-42` | FactoryTrips.gs:2007 | Unknown trip . |
+| `TS-TRP-43` | FactoryTrips.gs:2010 | Letter on changed meanwhile (now not on the trip ). Nothing was applied. |
+| `TS-TRP-44` | FactoryTrips.gs:2020 | " " is not a factory name. |
+| `TS-TRP-45` | FactoryTrips.gs:2053 | The factory trip tabs exist but cannot be read ( ). Nothing was written. Put the header back as it was (see docs/factory-trips.md section 2), then pull to refresh. |
+| `TS-TRP-46` | FactoryTrips.gs:2061 | The migration has already run: ( ) , . It runs again only while is the only trip and active. Use Lock listings or Change factory instead. |
+| `TS-TRP-47` | FactoryTrips.gs:2250 | Migration: ledger row(s) did not read back (an id stored as a number?). See the Listing factory tab. |
+| `TS-TRP-48` | FactoryTrips.gs:2021 | is inactive; make it active first, then apply. |
 | `TS-TT-01` | TikTok.gs:20 | No app credentials for . Add _APP_KEY and _APP_SECRET in Script Properties. |
 | `TS-TT-02` | TikTok.gs:72 | Set _SERVICE_ID in Script Properties first.\n\n It comes from THIS project\'s app in TikTok Partner Center — next to the App Key and App Secret, or as the number after "service_id=" in the authorisation link Partner Cent… |
 | `TS-TT-03` | TikTok.gs:201 | token exchange failed |

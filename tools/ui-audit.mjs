@@ -974,6 +974,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         hasTouch: device.touch,
         isMobile: device.touch,
       })
+      // Copy buttons write to the clipboard; Chromium refuses that unasked.
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` }).catch(() => {})
 
       // Every backend action the page asked for, in order. Used to tell a
       // control that DID something from one that merely looked like it might.
@@ -1004,6 +1006,31 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         },
         [session, theme, skin],
       )
+      /**
+       * Copies, counted. A Copy button's effect is on the clipboard, not on
+       * the page or the backend, so without this the "did nothing" check below
+       * can only see its "Copied" label — and when one row's label turns back
+       * to Copy in the same moment another's turns to Copied, the page is the
+       * same length and a working button is reported dead (Orders, 9 Dec).
+       * Only a copy that went through counts, by either route the app uses.
+       */
+      await context.addInitScript(() => {
+        window.__auditCopies = []
+        const clip = navigator.clipboard
+        const write = clip?.writeText?.bind(clip)
+        if (write) clip.writeText = async (t) => {
+          await write(t)
+          window.__auditCopies.push(String(t))
+        }
+        const exec = document.execCommand.bind(document)
+        document.execCommand = (cmd, ...rest) => {
+          const ok = exec(cmd, ...rest)
+          if (ok && String(cmd).toLowerCase() === 'copy') {
+            window.__auditCopies.push(document.activeElement?.value ?? String(window.getSelection() ?? ''))
+          }
+          return ok
+        }
+      })
 
       // The in-app camera's shutter takes a full photo where the browser can
       // (6 Dec, "the photos all come out hazy"), not a copy of the preview.
@@ -1084,6 +1111,64 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
 
       // The build's version, readable on this screen without scrolling.
       ;(await page.evaluate(VERSION_INSPECT, versionWanted(device.width))).issues.forEach((i) => issues.push(i))
+      /**
+       * Orders: Copy beside every listing ID (Brien, 9 Dec), in both looks.
+       * One per listing with an ID; a 44px target on a touch screen; its chip
+       * drawn whole, inside its card and the screen, after the ID and on the
+       * ID's own line rather than wrapped away from it. A tap copies that
+       * listing's ID and nothing else: the row's export tick stays as it was
+       * and no drill-down is fetched.
+       */
+      if (screen.id === 'orders') {
+        const copy = await page.evaluate((touch) => {
+          const found = []
+          const listed = document.querySelectorAll('[role="checkbox"][aria-label^="Export "]').length
+          const buttons = [...document.querySelectorAll('button[aria-label^="Copy listing ID "]')]
+          const out = { listed, count: buttons.length, issues: found, first: null }
+          for (const b of buttons) {
+            const id = b.getAttribute('aria-label').replace('Copy listing ID ', '')
+            const r = b.getBoundingClientRect()
+            const chip = (b.firstElementChild ?? b).getBoundingClientRect()
+            const card = b.closest('li')?.getBoundingClientRect()
+            // The ID's own text node: the nearest element before Copy that reads exactly the ID.
+            const idEl = [...(b.closest('li')?.querySelectorAll('p, span') ?? [])].find((n) => n.textContent === id && !n.contains(b))
+            const t = idEl?.getBoundingClientRect()
+            if (touch && (r.width < 43.5 || r.height < 43.5)) found.push(`Copy for ${id} is ${Math.round(r.width)}x${Math.round(r.height)}, under 44px`)
+            if (chip.left < 0 || chip.right > window.innerWidth + 0.5) found.push(`Copy for ${id} is drawn off screen (${Math.round(chip.left)}-${Math.round(chip.right)}px)`)
+            if (card && (chip.left < card.left || chip.right > card.right || chip.top < card.top || chip.bottom > card.bottom)) found.push(`Copy for ${id} is drawn outside its card`)
+            if (!t) found.push(`Copy for ${id}: the ID itself is not shown beside it`)
+            else {
+              if (chip.left < t.right - 0.5) found.push(`Copy for ${id} is drawn over or before the ID (${Math.round(chip.left)} < ${Math.round(t.right)})`)
+              const mid = (chip.top + chip.bottom) / 2
+              if (mid < t.top || mid > t.bottom) found.push(`Copy for ${id} is not on the ID's line`)
+              if (t.width > 0 && idEl.scrollWidth > idEl.clientWidth + 1 && getComputedStyle(idEl).textOverflow !== 'ellipsis') found.push(`the ID ${id} is cut off`)
+            }
+            if (!out.first) out.first = id
+          }
+          return out
+        }, device.touch)
+        if (copy.count === 0) issues.push('Orders: no Copy beside any listing ID')
+        else if (copy.count !== copy.listed) issues.push(`Orders: ${copy.count} Copy buttons for ${copy.listed} listings with an ID`)
+        copy.issues.forEach((i) => issues.push(`Orders: ${i}`))
+        if (copy.first) {
+          const tick = page.locator('[role="checkbox"][aria-label^="Export "]').first()
+          const tickBefore = await tick.getAttribute('aria-checked')
+          const askedBefore = asked.length
+          const copiesBefore = await page.evaluate(() => window.__auditCopies.length)
+          // The first row's Copy belongs to the first row's tick.
+          await page.locator(`button[aria-label="Copy listing ID ${copy.first}"]`).click()
+          await page.waitForTimeout(150)
+          const got = await page.evaluate((n) => window.__auditCopies.slice(n), copiesBefore)
+          if (got.length !== 1 || got[0] !== copy.first) issues.push(`Orders: Copy put ${JSON.stringify(got)} on the clipboard, not "${copy.first}"`)
+          const said = await page.locator(`button[aria-label="Copied listing ID ${copy.first}"]`).count()
+          if (!said) issues.push('Orders: Copy did not say Copied')
+          if ((await tick.getAttribute('aria-checked')) !== tickBefore) issues.push('Orders: Copy ticked or unticked the row for export')
+          if (asked.length !== askedBefore) issues.push(`Orders: Copy also asked the backend for ${asked.slice(askedBefore).join(', ')} (opened the row)`)
+          // Back to how it loaded, so the sweep below starts from the same page.
+          await page.waitForTimeout(1600)
+        }
+      }
+
       if (screen.id === 'more-about') {
         const about = await page.locator('[data-testid="about-version"]').textContent().catch(() => null)
         if (about?.trim() !== VERSION.label) issues.push(`About shows the version as "${about}", expected "${VERSION.label}"`)
@@ -1373,6 +1458,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
                 // Theme lives on the root element, outside the body entirely.
                 root.getAttribute('data-theme') ?? '',
                 root.className,
+                // A copy to the clipboard (recorded above) is something done.
+                window.__auditCopies?.length ?? 0,
               ].join('|')
             })
           const askedBefore = asked.length

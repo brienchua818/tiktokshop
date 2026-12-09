@@ -11,6 +11,7 @@ import {
 } from '../lib/api'
 import type { Shop } from '../types'
 import Icon from '../ui/Icon'
+import CopyId from '../ui/CopyId'
 import BarSpacer from '../ui/BarSpacer'
 import { useDismiss } from '../ui/useDismiss'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
@@ -616,21 +617,50 @@ export default function Orders({ shop }: { shop: Shop }) {
                 return (
                   <li key={l.listing_id || l.product_name} className="bg-raised border border-line2 rounded-[18px]">
                     <div className="flex items-center">
-                      <button
+                      {/* A tap anywhere on the card still opens it: it bubbles
+                          to this div, the name is the real button (keyboard,
+                          screen readers), and only Copy stops the tap (Brien,
+                          9 Dec: a copy button next to the listing ID). The
+                          name alone is the button so Copy's 44px target, which
+                          reaches above its line, overlaps no other control. */}
+                      <div
                         onClick={() => void openDetail(l.listing_id)}
-                        aria-expanded={openListing === l.listing_id}
-                        className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-3"
+                        className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-3 cursor-pointer"
                       >
-                        <p className="text-[15px] font-semibold text-fg truncate">{name}</p>
+                        <button
+                          type="button"
+                          aria-expanded={openListing === l.listing_id}
+                          className="flex items-center w-full min-h-11 -my-2.5 text-left"
+                        >
+                          {/* 44px to tap, without adding to the row. */}
+                          <span className="min-w-0 truncate text-[15px] font-semibold text-fg">{name}</span>
+                        </button>
                         <p className="mt-1 text-xs text-muted">
                           {l.units} {l.units === 1 ? 'unit' : 'units'} · <span className="tabular-nums">{money(l.revenue)}</span>
                           <CostNote l={l} />
                         </p>
                         <p className="mt-0.5 text-xs text-faint">
-                          {extra.join(' · ')}
-                          {l.listing_id && <span className="font-mono text-faint"> · {l.listing_id}</span>}
+                          {/* Each piece stays whole ("last 2026-12-09 20:47"
+                              never splits): the line breaks only at a " · ". */}
+                          {extra.map((x, i) => (
+                            <span key={i}>
+                              {i > 0 ? ' · ' : ''}
+                              <span className="whitespace-nowrap">{x}</span>
+                            </span>
+                          ))}
+                          {l.listing_id && (
+                            // The ID and its Copy wrap as one, so Copy is never
+                            // stranded at the start of a line on its own.
+                            <>
+                            {' · '}
+                            <span className="whitespace-nowrap">
+                              <span className="font-mono text-faint">{l.listing_id}</span>
+                              <CopyId id={l.listing_id} label="listing ID" inline />
+                            </span>
+                            </>
+                          )}
                         </p>
-                      </button>
+                      </div>
                       {l.listing_id ? (
                         <button
                           onClick={() => toggle(l.listing_id)}
@@ -948,17 +978,28 @@ export default function Orders({ shop }: { shop: Shop }) {
                   <span className="min-w-11 ml-1.5 shrink-0" />
                 )}
                 <div className="flex-1 min-w-0">
-                <button
+                {/* As Studio: a tap anywhere on the card opens it, the name
+                    line is the real button, and Copy beside the listing ID
+                    stops its own tap (Brien, 9 Dec). */}
+                {/* The name button keeps its 44px target without adding to
+                    the row (negative margins), and the gaps between the lines
+                    are a few px wider than they were so that target and
+                    Copy's do not overlap. */}
+                <div
                   onClick={() => void openDetail(l.listing_id)}
-                  className="w-full text-left pl-1 pr-4 py-3"
+                  className="w-full text-left pl-1 pr-4 pt-3 pb-3.5 cursor-pointer"
                 >
-                  <div className="flex items-baseline gap-2">
-                    <p className="text-sm text-fg font-medium truncate flex-1">
+                  <button
+                    type="button"
+                    aria-expanded={openListing === l.listing_id}
+                    className="flex items-center gap-2 w-full min-h-11 -my-3 text-left"
+                  >
+                    <span className="block text-sm text-fg font-medium truncate flex-1">
                       {l.product_name || l.listing_id}
-                    </p>
-                    <p className="text-sm text-fg shrink-0">{money(l.revenue)}</p>
-                  </div>
-                  <p className="text-xs text-faint mt-0.5">
+                    </span>
+                    <span className="block text-sm text-fg shrink-0">{money(l.revenue)}</span>
+                  </button>
+                  <p className="text-xs text-faint mt-1">
                     {/* "sold" not "units", to match the table below it. The
                         card said "60 units" and the table said "Units", and
                         neither said that cancelled ones were excluded from
@@ -987,8 +1028,13 @@ export default function Orders({ shop }: { shop: Shop }) {
                       <span className="text-ghost"> · last {l.latest_order_sgt}</span>
                     )}
                   </p>
-                  <p className="text-xs font-mono text-ref/70 mt-0.5">{l.listing_id}</p>
-                </button>
+                  {l.listing_id && (
+                    <div className="flex items-center min-w-0 mt-1">
+                      <p className="text-xs font-mono text-ref/70 truncate">{l.listing_id}</p>
+                      <CopyId id={l.listing_id} label="listing ID" inline />
+                    </div>
+                  )}
+                </div>
 
                 {openListing === l.listing_id && (
                   <div className="border-t border-line2 pl-1 pr-4 py-3">

@@ -54,7 +54,7 @@ async function mount(v: LiveVariant = variant(), onUnknown?: () => Promise<LiveV
 const costBox = () => el!.querySelector<HTMLInputElement>('input[aria-label^="Cost each"]')
 const buttonSaying = (re: RegExp) =>
   [...el!.querySelectorAll<HTMLButtonElement>('button')].find((b) => re.test(b.textContent?.trim() ?? ''))
-const currency = (c: 'SGD' | 'USD') =>
+const currency = (c: 'SGD' | 'USD' | 'CNY') =>
   [...el!.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Cost currency"] button')].find(
     (b) => b.textContent === c,
   )
@@ -100,6 +100,13 @@ describe('cost keys', () => {
     // Typed by hand in the Sheet: the backend upper-cases, so must this.
     expect(costKeyOf('4.20', 'usd')).toBe(costKeyOf('4.20', 'USD'))
     expect(costSaid('3', ' usd ')).toBe('US$3.00')
+    // CNY (Brien, 9 Dec): its own currency, its own symbol.
+    expect(costSaid('21.84', 'CNY')).toBe('CN¥21.84')
+    expect(costSaid('5', 'cny')).toBe('CN¥5.00')
+    expect(costKeyOf('5.20', 'CNY')).not.toBe(costKeyOf('5.20', 'SGD'))
+    expect(costKeyOf('5.2', ' cny ')).toBe(costKeyOf('5.20', 'CNY'))
+    // A currency the app does not offer still reads as SGD, as the backend's costKey_ does.
+    expect(costKeyOf('5', 'EUR')).toBe(costKeyOf('5', 'SGD'))
   })
 })
 
@@ -164,6 +171,34 @@ for (const skin of ['studio', 'classic'] as Skin[]) {
       await click(currency('USD'))
       await click(buttonSaying(/^Change to US\$4\.20$/))
       expect(ctl.setCost.mock.calls[0]![0]).toMatchObject({ cost: '4.20', cost_currency: 'USD', expected_currency: 'SGD' })
+    })
+
+    it('a cost in CNY (9 Dec) is sent as CNY and said as CN¥', async () => {
+      // The backend has said it takes CNY (cost_currencies, 9 Dec).
+      localStorage.setItem('tikshop:cost-currencies', 'SGD,USD,CNY')
+      ctl.setCost.mockResolvedValue({
+        identifier: 'E12', before_cost: '4.20', before_currency: 'SGD', cost: '21.84', cost_currency: 'CNY',
+      })
+      const { onDone } = await mount()
+      expect(currency('CNY')).toBeDefined()
+      await click(currency('CNY'))
+      expect(currency('CNY')?.getAttribute('aria-pressed')).toBe('true')
+      await typeCost('21.84')
+      await click(buttonSaying(/^Change to CN¥21\.84$/))
+      expect(ctl.setCost.mock.calls[0]![0]).toMatchObject({
+        cost: '21.84', cost_currency: 'CNY', expected_before: '4.20', expected_currency: 'SGD',
+      })
+      expect(onDone).toHaveBeenCalledWith(
+        'E12: cost now CN¥21.84, was S$4.20. Orders and the purchase order use it from their next refresh.',
+        { cost: '21.84', cost_currency: 'CNY' },
+      )
+    })
+
+    it('a cost on record in CNY opens on CNY, and is unchanged until it changes', async () => {
+      await mount(variant({ cost: '52', cost_currency: 'cny' }))
+      expect(currency('CNY')?.getAttribute('aria-pressed')).toBe('true')
+      expect(el!.textContent).toContain('Now CN¥52.00.')
+      expect(buttonSaying(/^Save cost$/)?.disabled).toBe(true)
     })
 
     it('an emptied box clears the cost', async () => {

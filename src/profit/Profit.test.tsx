@@ -42,6 +42,26 @@ describe('Profit tab', () => {
     expect(el.textContent).toContain('Delivery we pay (free delivery)')
   })
 
+  it('converts a CNY supplier cost at S$1 = CN¥5.2 (Brien, 9 Dec), opening on a remembered CNY', async () => {
+    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'CNY' } }))
+    const el = await mount()
+    const group = el.querySelector('[role="group"][aria-label="Currency"]')!
+    expect([...group.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['USD', 'SGD', 'CNY'])
+    expect(button(el, /^CNY$/).getAttribute('aria-pressed')).toBe('true')
+    // CN¥52 = S$10.00, plus the 5% agent.
+    expect(el.textContent).toContain('Cost + 5% agent · S$1 = CN¥5.2')
+    expect(el.textContent).toContain('S$10.50')
+    await act(async () => button(el, /^SGD$/).click())
+    // S$52 + 5% agent: the same figure, now in dollars, so it moves.
+    expect(el.textContent).toContain('S$54.60')
+  })
+
+  it('a stored currency this version does not offer opens on the default, not on S$', async () => {
+    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '5', currency: 'EUR' } }))
+    const el = await mount()
+    expect(button(el, /^USD$/).getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('moves the price when a jump button is pressed', async () => {
     const el = await mount()
     await act(async () => button(el, /Affiliate · break-even/).click())

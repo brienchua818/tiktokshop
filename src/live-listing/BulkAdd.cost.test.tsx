@@ -101,6 +101,36 @@ describe('Bulk Add cost', () => {
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
   })
 
+  it('saves a CNY cost as CNY on every variation (9 Dec), and remembers CNY on the phone', async () => {
+    localStorage.clear()
+    // The backend has said it takes CNY (cost_currencies, 9 Dec).
+    localStorage.setItem('tikshop:cost-currencies', 'SGD,USD,CNY')
+    const el = await render(true)
+    const cny = [...el.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Cost currency"] button')].find(
+      (b) => b.textContent === 'CNY',
+    )!
+    expect(cny).toBeDefined()
+    await act(async () => cny.click())
+    expect(cny.getAttribute('aria-pressed')).toBe('true')
+    expect(localStorage.getItem('tikshop:cost-currency')).toBe('CNY')
+    const files = el.querySelector<HTMLInputElement>('input[type=file][multiple]')!
+    const file = new File([new Uint8Array([1])], 'a.jpg', { type: 'image/jpeg' })
+    Object.defineProperty(files, 'files', { value: [file, file], configurable: true })
+    await act(async () => { files.dispatchEvent(new Event('change', { bubbles: true })) })
+    await flush()
+    await act(async () => {
+      type(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!, 'Bowl')
+      type(byPlaceholder(el, '18.90')!, '9.90')
+      for (const q of el.querySelectorAll<HTMLInputElement>('input[aria-label^="Qty for"]')) type(q, '3')
+      type(byPlaceholder(el, 'Cost each')!, '21.84')
+    })
+    const save = [...el.querySelectorAll('button')].find((b) => /^List \d+ —/.test(b.textContent?.trim() || ''))!
+    await act(async () => save.click())
+    await flush()
+    const drafts = (enqueue.mock.calls as unknown as [{ cost?: string; cost_currency?: string }][]).map((c) => c[0])
+    expect(drafts.map((d) => [d.cost, d.cost_currency])).toEqual([['21.84', 'CNY'], ['21.84', 'CNY']])
+  })
+
   it('reserves the whole batch, and says so when the numbers had to move', async () => {
     reserve.mockResolvedValueOnce({ identifier: 'A7', prefix: 'A', seq: 7, last: 8 })
     const el = await render(true)

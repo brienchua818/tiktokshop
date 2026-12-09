@@ -194,7 +194,7 @@ const sandbox = stubs + src + `
     itemHeader_, itemRow_, itemTotalRow_, unitPriceOf_, summaryHeadRows_,
     costIndex_, costTotal_, listingCost_, applyCosts_, summaryCostCurrencies_,
     currentIdentifiers_, withCurrentIdentifier_,
-    SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, costFields_, validateCost_, setListingHidden_, addListing_,
+    SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, COST_CURRENCIES, COST_CURRENCY_PROBLEM, costFields_, validateCost_, setListingHidden_, addListing_,
     ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
     reserveIdentifier_,
     listingTopRows_, safeName_,
@@ -3915,7 +3915,7 @@ function describe_backgroundSync() {
     const day = new Date((T + 8 * 3600) * 1000).toISOString().slice(0, 10)
     const out = withClock(() => gs.orderSummary_('HZ', day, '00:00', day, '23:59'))
     const p1 = out.listings.find((l) => l.listing_id === 'P1')
-    eq(p1.cost_total, { amount: 10.5, currency: 'SGD', costed_units: 3, units: 4 })
+    eq(p1.cost_total, { amount: 10.5, currency: 'SGD', amounts: { SGD: 10.5 }, costed_units: 3, units: 4 })
     eq(p1.sold_units, 4, 'the cost uses the same sold units the screen shows')
   })
 
@@ -3959,17 +3959,36 @@ check('cost per listing: USD and SGD are never added; "mixed" carries the SGD pa
       ? { costs: { A1: { cost: 2, currency: 'SGD' }, B1: { cost: 1.25, currency: 'USD' } }, rows: [] }
       : { costs: {}, rows: [] }
   })
-  eq(listings[0].cost_total, { amount: 4, currency: 'mixed', costed_units: 3, units: 4 })
+  eq(listings[0].cost_total, { amount: 4, currency: 'mixed', amounts: { SGD: 4, USD: 1.25 }, costed_units: 3, units: 4 })
   eq(listings[1].cost_total, undefined, 'no cost typed on the listing: no cost_total')
   eq(listings[2].cost_total, undefined, 'an unattributed row has no listing to cost')
   eq(asked, ['L1', 'L2'], 'one cost read per listing')
+})
+
+check('cost per listing: CNY (9 Dec) is its own currency, never counted as SGD; three currencies are three parts', () => {
+  const line = (o, sku, q) => ({ order_id: o, listing_id: 'L1', seller_sku: sku, sale_price: '10', status: 'DELIVERED', quantity: q || 1 })
+  const costs = { A1: { cost: 2, currency: 'SGD' }, B1: { cost: 1.25, currency: 'USD' }, C1: { cost: 5.2, currency: 'CNY' }, D1: { cost: 1, currency: 'cny' } }
+  const run = (items) => {
+    const listings = [{ listing_id: 'L1' }]
+    gs.attachCostTotals_(listings, items, {}, () => ({ costs: costs, rows: [] }))
+    return listings[0].cost_total
+  }
+  eq(run([line('o1', 'A1'), line('o2', 'B1'), line('o3', 'C1'), line('o4', 'C1'), line('o5', 'X9')]),
+    { amount: 2, currency: 'mixed', amounts: { SGD: 2, USD: 1.25, CNY: 10.4 }, costed_units: 4, units: 5 },
+    'SGD 2, USD 1.25 and CNY 10.40 apart; amount is the SGD part only')
+  eq(run([line('o1', 'C1'), line('o2', 'D1')]),
+    { amount: 6.2, currency: 'CNY', amounts: { CNY: 6.2 }, costed_units: 2, units: 2 },
+    'all CNY ("cny" typed by hand too): currency CNY, not SGD')
+  eq(run([line('o1', 'B1'), line('o2', 'C1')]),
+    { amount: 0, currency: 'mixed', amounts: { USD: 1.25, CNY: 5.2 }, costed_units: 2, units: 2 },
+    'USD and CNY with no SGD: the SGD part is 0 and both parts are carried')
 })
 
 check('cost per listing: costs on record but none sold yet is an honest zero', () => {
   const listings = [{ listing_id: 'L1' }]
   gs.attachCostTotals_(listings, [{ order_id: 'o1', listing_id: 'L1', seller_sku: 'X9', sale_price: '3', status: 'DELIVERED' }], {},
     () => ({ costs: { A1: { cost: 2, currency: 'USD' } }, rows: [] }))
-  eq(listings[0].cost_total, { amount: 0, currency: 'USD', costed_units: 0, units: 1 })
+  eq(listings[0].cost_total, { amount: 0, currency: 'USD', amounts: {}, costed_units: 0, units: 1 })
 })
 
 check('a refunded unit is not costed as sold', () => {
@@ -3978,7 +3997,7 @@ check('a refunded unit is not costed as sold', () => {
     { order_id: 'o1', listing_id: 'L1', seller_sku: 'A1', sale_price: '3', status: 'DELIVERED', line_item_id: 'li1' },
     { order_id: 'o2', listing_id: 'L1', seller_sku: 'A1', sale_price: '3', status: 'DELIVERED', line_item_id: 'li2' },
   ], { li2: 'refunded' }, () => ({ costs: { A1: { cost: 2, currency: 'SGD' } }, rows: [] }))
-  eq(listings[0].cost_total, { amount: 2, currency: 'SGD', costed_units: 1, units: 1 })
+  eq(listings[0].cost_total, { amount: 2, currency: 'SGD', amounts: { SGD: 2 }, costed_units: 1, units: 1 })
 })
 
 console.log('\nwhat a status means for the money')
@@ -7659,15 +7678,40 @@ const PRICE_CASES = [
       })
       return listings[0].cost_total
     }
-    eq(costed(), { amount: 8.4, currency: 'SGD', costed_units: 2, units: 2 })
+    eq(costed(), { amount: 8.4, currency: 'SGD', amounts: { SGD: 8.4 }, costed_units: 2, units: 2 })
     const version = gs.skuVersion_()
     call('setCost', Object.assign({ cost: '5.10', cost_currency: 'SGD' }, E12_COST))
     eq(gs.skuVersion_() > version, true, "the SKUs version moved, so the Orders summary's cache key did too")
-    eq(costed(), { amount: 10.2, currency: 'SGD', costed_units: 2, units: 2 })
+    eq(costed(), { amount: 10.2, currency: 'SGD', amounts: { SGD: 10.2 }, costed_units: 2, units: 2 })
     eq(gs.costIndex_('P1').E12, { cost: 5.1, currency: 'SGD' }, "the export's per-variation cost")
     call('setCost', Object.assign({ cost: '', cost_currency: 'SGD' }, E12_COST))
-    eq(costed(), { amount: 0, currency: 'SGD', costed_units: 0, units: 2 }, 'cleared: sold, and said to be uncosted')
+    eq(costed(), { amount: 0, currency: 'SGD', amounts: {}, costed_units: 0, units: 2 }, 'cleared: sold, and said to be uncosted')
     eq(gs.costIndex_('P1').E12, undefined, 'cleared: the export cell is blank again')
+  })
+
+  check('setCost in CNY (Brien, 9 Dec): recorded as CNY, logged as CN¥, and Orders and the export keep it apart from SGD', () => {
+    costSetup()
+    const out = call('setCost', Object.assign({ cost: '21.84', cost_currency: 'cny', expected_before: '4.20', expected_currency: 'SGD' }, E12_COST))
+    eq(out.ok, { identifier: 'E12', before_cost: '4.2', before_currency: 'SGD', cost: '21.84', cost_currency: 'CNY' }, JSON.stringify(out))
+    eq([cell(2, 'cost'), cell(2, 'cost_currency')], ['21.84', 'CNY'])
+    eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> CN\u00a521.84', 'ok']])
+    // Read back the way every reader reads it: the phone's row, the export's index.
+    eq(gs.costIndex_('P1').E12, { cost: 21.84, currency: 'CNY' })
+    // The same figure in SGD is a different cost; the same in CNY is unchanged.
+    eq(call('setCost', Object.assign({ cost: '21.84', cost_currency: 'CNY' }, E12_COST)).ok.unchanged, true)
+    eq(call('setCost', Object.assign({ cost: '21.84', cost_currency: 'SGD', expected_before: '21.84', expected_currency: 'USD' }, E12_COST)).code, 'TS-CST-04',
+      'CNY on record, USD shown: a stale screen')
+    const items = [
+      { order_id: 'o1', listing_id: 'P1', seller_sku: 'E12', sale_price: '15', status: 'DELIVERED', quantity: 1 },
+      { order_id: 'o2', listing_id: 'P1', seller_sku: 'A1', sale_price: '13', status: 'DELIVERED', quantity: 1 },
+    ]
+    const listings = [{ listing_id: 'P1' }]
+    gs.attachCostTotals_(listings, items, {}, (id) => {
+      const rows = gs.listSkus_(id)
+      return { costs: gs.costIndex_(id, rows), rows }
+    })
+    eq(listings[0].cost_total, { amount: 2, currency: 'mixed', amounts: { CNY: 21.84, SGD: 2 }, costed_units: 2, units: 2 },
+      'A1 S$2 and E12 CN¥21.84: never added, CNY not counted as SGD')
   })
 
   check('setCost through doPost: a pending person is refused (403) and nothing is written; a lister may', () => {
@@ -8505,6 +8549,8 @@ const PRICE_CASES = [
     eq(by('9004').price, '30.00', 'Seller Center, in review: the only price there is')
     // The phone shows the cost box only when it sees this (29 Nov).
     eq(st.cost_supported, true)
+    // And which currencies, so the phone offers CNY only to a backend that takes it (9 Dec).
+    eq(JSON.stringify(st.cost_currencies), JSON.stringify(['SGD', 'USD', 'CNY']))
     eq(st.variants.filter((v) => !v.external).every((v) => typeof v.push_key === 'string'), true, 'every row of ours says which push recorded it')
   })
 
@@ -8742,7 +8788,7 @@ const PRICE_CASES = [
       gs.attachCostTotals_(listings, [
         { order_id: 'o1', listing_id: 'P1', seller_sku: 'JP6', sku_id: '9106', sale_price: '8', status: 'DELIVERED', quantity: 2 },
       ], {}, () => ({ costs: { F6: { cost: 3, currency: 'SGD' } }, rows: [{ tiktok_sku_id: '9106', identifier: 'F6' }] }))
-      eq(listings[0].cost_total, { amount: 6, currency: 'SGD', costed_units: 2, units: 2 })
+      eq(listings[0].cost_total, { amount: 6, currency: 'SGD', amounts: { SGD: 6 }, costed_units: 2, units: 2 })
     })
 
     // ── one-off: code a Seller Center listing H1..HN and prefix its title (door knob, 9 Dec) ──
@@ -9120,7 +9166,7 @@ const PRICE_CASES = [
         /K1 \(sku 7001\) has 1 row\(s\) that do not match it: row y1 K1 pushed sku 6999/)
       seedRefused({ rows: [ours({ sku_id: 'y2', identifier: 'Z9', tiktok_sku_id: '7002', status: 'removed' })] }, {}, /K2 \(sku 7002\) has 1 row/)
       seedRefused({}, { cost: '2.005' }, /not one the app stores/)
-      seedRefused({}, { currency: 'EUR' }, /the currency must be SGD or USD/)
+      seedRefused({}, { currency: 'EUR' }, /the currency must be SGD, USD or CNY/)
       seedRefused({}, { expect: 85 }, /3 live variations, not the 85 expected/)
       seedRefused({ v2: [D1, D2, D3, { id: '7004', seller: 'K4', name: 'K4 New', price: '9.00', qty: 1 }], v1: [D1, D2, D3] }, {}, /SKU 7004 .*under review and not live/)
     })
@@ -9164,7 +9210,7 @@ const PRICE_CASES = [
         { order_id: 'o1', listing_id: 'P1', seller_sku: 'K1', sku_id: '7001', sale_price: '25', status: 'DELIVERED', quantity: 2 },
         { order_id: 'o2', listing_id: 'P1', seller_sku: '', sku_id: '7003', sale_price: '30', status: 'DELIVERED', quantity: 1 },
       ], {}, (id) => { const rows = gs.listSkus_(id); return { costs: gs.costIndex_(id, rows), rows } })
-      eq(listings[0].cost_total, { amount: 6, currency: 'USD', costed_units: 3, units: 3 })
+      eq(listings[0].cost_total, { amount: 6, currency: 'USD', amounts: { USD: 6 }, costed_units: 3, units: 3 })
     })
 
     check('seedSkuCosts rows: the phone draws them as ours with the cost, stamps nothing, and Edit cost works', () => {
@@ -9292,6 +9338,27 @@ check('a cost is kept as typed, with its currency', () => {
   eq(gs.costFields_({ cost: ' 3 ', cost_currency: 'SGD' }), { cost: '3', cost_currency: 'SGD' })
 })
 
+check('a cost in CNY (Brien, 9 Dec) is kept as typed, labelled CN¥, and keyed apart from SGD', () => {
+  eq(gs.costFields_({ cost: '52', cost_currency: 'cny' }), { cost: '52', cost_currency: 'CNY' })
+  eq(gs.costFields_({ cost: '52', cost_currency: ' CNY ' }), { cost: '52', cost_currency: 'CNY' })
+  eq(gs.costLabel_('21.8', 'CNY'), 'CN\u00a521.80')
+  eq(gs.costLabel_('3', 'usd'), 'US$3.00')
+  eq(gs.costLabel_('3', ''), 'S$3.00')
+  eq(gs.costKey_('5.2', 'cny'), '520 CNY')
+  eq(gs.costKey_('5.20', 'CNY') === gs.costKey_('5.2', 'SGD'), false, 'same figure, other currency: another cost')
+  eq(gs.COST_CURRENCY_PROBLEM, 'Cost currency must be SGD, USD or CNY.')
+  eq(gs.validateCost_('5.2'), '')
+})
+
+check('the app and the backend offer the same cost currencies', () => {
+  const rules = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'lib', 'tiktok-rules.ts'), 'utf8')
+  const m = /export const COST_CURRENCIES = \[([^\]]*)\]/.exec(rules)
+  eq(Boolean(m), true, 'COST_CURRENCIES in tiktok-rules.ts')
+  const app = m[1].split(',').map((x) => x.trim().replace(/'/g, '')).filter(Boolean)
+  eq(app, Object.keys(gs.COST_CURRENCIES))
+  eq(gs.SUMMARY_COST_CURRENCIES, app, 'and the Summary has a column for each, always')
+})
+
 check('no cost, or a bad one, is blank and never stops the push', () => {
   eq(gs.costFields_({}), { cost: '', cost_currency: '' })
   ;['abc', '-1', '1.234', '100000.01', '1e3'].forEach((bad) => {
@@ -9390,7 +9457,7 @@ check('the cost columns are always on the factory sheet, blank when nothing is c
 // ---------------------------------------------------------------------------
 console.log('\nthe Summary carries the cost of goods')
 
-const SUM_COST_HEAD = ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Sold variations with no cost']
+const SUM_COST_HEAD = ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (CNY)', 'Sold variations with no cost']
 
 // One listing's variations, as listingOrders_ hands them to the export.
 function costVar(sku, sold, extra) {
@@ -9403,16 +9470,16 @@ function costVar(sku, sold, extra) {
 check('the Summary cost columns are always there, blank when nothing is costed', () => {
   const cols = gs.tallyColumns_([CLEAN])
   const cur = gs.summaryCostCurrencies_([])
-  eq(cur, ['SGD', 'USD'])
+  eq(cur, ['SGD', 'USD', 'CNY'])
   const head = gs.summaryHeader_(cols, cur)
-  eq(head.slice(-3), SUM_COST_HEAD)
-  eq(gs.summaryHeader_(cols).slice(-3), SUM_COST_HEAD, 'no currencies passed: still SGD and USD')
+  eq(head.slice(-4), SUM_COST_HEAD)
+  eq(gs.summaryHeader_(cols).slice(-4), SUM_COST_HEAD, 'no currencies passed: still SGD, USD and CNY')
   const lc = gs.listingCost_([costVar('A1', 2)])
   const row = gs.summaryRow_(cols, CLEAN, cur, lc)
-  eq(row.slice(-3), ['', '', 1], 'nothing costed: blank figures, one sold variation without a cost')
+  eq(row.slice(-4), ['', '', '', 1], 'nothing costed: blank figures, one sold variation without a cost')
   eq(row.length, head.length)
   const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 2, cur, [lc])
-  eq(tot.slice(-3), ['', '', 1])
+  eq(tot.slice(-4), ['', '', '', 1])
   eq(tot.length, head.length)
 })
 
@@ -9431,9 +9498,10 @@ check("a listing's Summary cost equals its factory sheet's TOTAL", () => {
   const lc = gs.listingCost_(vars)
   const cur = gs.summaryCostCurrencies_([lc])
   const srow = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, cur, lc)
-  eq(srow.slice(-3)[0], itot.slice(-1)[0], 'Summary SGD = factory sheet TOTAL')
+  eq(srow.slice(-4)[0], itot.slice(-1)[0], 'Summary SGD = factory sheet TOTAL')
   eq(itot[itot.length - 3], 'SGD')
-  eq(srow.slice(-3)[1], '', 'no USD cost: blank')
+  eq(srow.slice(-4)[1], '', 'no USD cost: blank')
+  eq(srow.slice(-4)[2], '', 'no CNY cost: blank')
   eq(srow.slice(-1)[0], 1, 'A3 sold with no cost')
 })
 
@@ -9445,9 +9513,31 @@ check('SGD and USD stay in separate Summary columns, never added', () => {
   eq(lc.by, { USD: 8, SGD: 7.5 })
   const cur = gs.summaryCostCurrencies_([lc])
   const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, cur, lc)
-  eq(row.slice(-3), [7.5, 8, 0])
+  eq(row.slice(-4), [7.5, 8, '', 0])
   // And the factory sheet says the same, in words.
   eq(gs.costTotal_(vars), ['Mixed', '', 'SGD 7.50 + USD 8.00'])
+})
+
+check('CNY (9 Dec) has its own Summary column and factory-sheet wording, never added to SGD or USD', () => {
+  const vars = gs.applyCosts_([costVar('A1', 2), costVar('A2', 3), costVar('A3', 4)], {
+    A1: { cost: 4, currency: 'USD' }, A2: { cost: 2.5, currency: 'SGD' }, A3: { cost: 5.2, currency: 'CNY' },
+  })
+  const icols = gs.tallyColumns_(vars)
+  eq(gs.itemRow_(icols, vars[2]).slice(-3), ['CNY', 5.2, 20.8], 'the factory row says CNY, its cost, and cost x net sold')
+  const lc = gs.listingCost_(vars)
+  eq(lc.by, { USD: 8, SGD: 7.5, CNY: 20.8 })
+  const cur = gs.summaryCostCurrencies_([lc])
+  eq(cur, ['SGD', 'USD', 'CNY'], 'no extra column: CNY is one of the three always there')
+  const cols = gs.tallyColumns_([CLEAN])
+  eq(gs.summaryHeader_(cols, cur).slice(-4), SUM_COST_HEAD)
+  eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-4), [7.5, 8, 20.8, 0])
+  eq(gs.costTotal_(vars), ['Mixed', '', 'CNY 20.80 + SGD 7.50 + USD 8.00'])
+  const onlyCny = gs.applyCosts_([costVar('C1', 5)], { C1: { cost: 1.1, currency: 'CNY' } })
+  eq(gs.costTotal_(onlyCny), ['CNY', '', 5.5], 'one currency: the TOTAL is a figure, not words')
+  const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 2, cur, [lc, gs.listingCost_(onlyCny)])
+  eq(tot.slice(-4), [7.5, 8, 26.3, 0], 'TOTAL: CNY 20.80 + 5.50 summed in its own column')
+  const head = gs.summaryHeadRows_({ brand: 'HOUZE' }, 'w', 'brien', cols, {}).rows.map((r) => r[0]).join('\n')
+  eq(/SGD, USD and CNY apart, never converted/.test(head), true, head)
 })
 
 check('uncosted variations are counted only when they sold', () => {
@@ -9459,7 +9549,7 @@ check('uncosted variations are counted only when they sold', () => {
   eq(lc.uncosted, 2, 'A1 and A3 sold uncosted; A2 sold nothing; A4 is costed at 0')
   eq(lc.by, { SGD: 0 }, 'a cost of 0 is a cost')
   const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, gs.summaryCostCurrencies_([lc]), lc)
-  eq(row.slice(-3), [0, '', 2])
+  eq(row.slice(-4), [0, '', '', 2])
 })
 
 check('the Summary TOTAL sums each currency apart', () => {
@@ -9472,7 +9562,7 @@ check('the Summary TOTAL sums each currency apart', () => {
   const cur = gs.summaryCostCurrencies_([a, b, c])
   const totals = gs.addTally_(gs.addTally_(gs.emptyTally_(), CLEAN), MESSY)
   const tot = gs.summaryTotalRow_(cols, totals, 3, cur, [a, b, c])
-  eq(tot.slice(-3), [8.8, 10, 2], 'SGD 2.20 + 6.60, USD 10, A2 and C1 uncosted')
+  eq(tot.slice(-4), [8.8, 10, '', 2], 'SGD 2.20 + 6.60, USD 10, A2 and C1 uncosted')
   eq(tot.length, gs.summaryHeader_(cols, cur).length)
 })
 
@@ -9484,23 +9574,23 @@ check('a line with no listing id: blank cost cells, and the TOTAL still lines up
   const head = gs.summaryHeader_(cols, cur)
   const orphan = Object.assign({}, CLEAN, { listing_id: '', product_name: 'Mystery' })
   const row = gs.summaryRow_(cols, orphan, cur, null)
-  eq(row.slice(-3), ['', '', ''], 'no sheet, nothing to cost')
+  eq(row.slice(-4), ['', '', '', ''], 'no sheet, nothing to cost')
   eq(row.length, head.length)
   const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 1, cur, listingCosts)
-  eq(tot.slice(-3), ['', 6, 0])
+  eq(tot.slice(-4), ['', 6, '', 0])
   const onlyOrphans = gs.summaryTotalRow_(cols, gs.emptyTally_(), 0, cur, [null])
-  eq(onlyOrphans.slice(-3), ['', '', ''])
+  eq(onlyOrphans.slice(-4), ['', '', '', ''])
   eq(onlyOrphans.length, head.length)
 })
 
 check('a hand-typed other currency gets its own Summary column, not dropped', () => {
   const lc = gs.listingCost_(gs.applyCosts_([costVar('A1', 2)], { A1: { cost: 3, currency: 'EUR' } }))
   const cur = gs.summaryCostCurrencies_([lc])
-  eq(cur, ['SGD', 'USD', 'EUR'])
+  eq(cur, ['SGD', 'USD', 'CNY', 'EUR'])
   const cols = gs.tallyColumns_([CLEAN])
-  eq(gs.summaryHeader_(cols, cur).slice(-4),
-    ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (EUR)', 'Sold variations with no cost'])
-  eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-4), ['', '', 6, 0])
+  eq(gs.summaryHeader_(cols, cur).slice(-5),
+    ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (CNY)', 'Purchase cost (EUR)', 'Sold variations with no cost'])
+  eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-5), ['', '', '', 6, 0])
 })
 
 check('a renamed code (JP6 -> F6) is costed the same on the Summary as on its factory sheet', () => {
@@ -9523,7 +9613,7 @@ check('a renamed code (JP6 -> F6) is costed the same on the Summary as on its fa
   eq(itot.slice(-1)[0], 'SGD 6.00 + USD 5.00')
   const lc = gs.listingCost_(vars)
   const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, gs.summaryCostCurrencies_([lc]), lc)
-  eq(row.slice(-3), [6, 5, 1], 'same SGD and USD as the factory TOTAL; X9 sold uncosted')
+  eq(row.slice(-4), [6, 5, '', 1], 'same SGD and USD as the factory TOTAL; X9 sold uncosted')
 })
 
 check('the head block says the Summary carries the cost totals', () => {

@@ -13,6 +13,12 @@
 export const RATES = {
   /** S$ per US$. */
   fx: 1.3,
+  /**
+   * CN¥ per S$: 1 SGD buys 5.2 CNY, so a CNY cost is amount / 5.2 in S$.
+   * Brien, 9 Dec 2026 ("use the exchange rate of 5.2 against Singapore
+   * dollar"). Not on the Google Sheet's Settings tab: the owner's figure.
+   */
+  cnyPerSgd: 5.2,
   /** Sourcing agent, on the supplier cost. */
   agent: 0.05,
   /** Sea freight: S$4,000 per 68 CBM container. */
@@ -59,7 +65,7 @@ export function bulkyFee(cbm: number): number {
 export type CostInput = {
   /** Supplier cost per unit, in `currency`. */
   cost: number | null
-  currency: 'USD' | 'SGD'
+  currency: 'USD' | 'SGD' | 'CNY'
   /** Packed CBM per unit. Ignored when all three carton sides are given. */
   cbm: number | null
   /** Packed weight per unit, kg. */
@@ -87,13 +93,18 @@ export type Costs = {
   fromCarton: boolean
 }
 
+/** S$ per one unit of `currency`: 1.3 for US$, 1 / 5.2 for CN¥, 1 for S$. */
+export function toSgd(currency: CostInput['currency']): number {
+  return currency === 'USD' ? RATES.fx : currency === 'CNY' ? 1 / RATES.cnyPerSgd : 1
+}
+
 /** The cost of one unit, or null while the inputs cannot give one. */
 export function unitCosts(input: CostInput): Costs | null {
   const [l, w, h] = input.dims ?? [null, null, null]
   const fromCarton = !!(l && w && h && l > 0 && w > 0 && h > 0)
   const cbm = fromCarton ? (l! * w! * h!) / 1e6 : input.cbm
   if (input.cost == null || !(input.cost > 0) || cbm == null || !(cbm >= 0)) return null
-  const base = input.cost * (1 + RATES.agent) * (input.currency === 'USD' ? RATES.fx : 1)
+  const base = input.cost * (1 + RATES.agent) * toSgd(input.currency)
   const freight = input.freightOverride != null ? input.freightOverride : cbm * RATES.freightPerCbm
   const delivery = input.freeDelivery
     ? 0

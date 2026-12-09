@@ -362,6 +362,8 @@ export interface ListingState {
    * backend, which would drop a cost without a word, so no cost box then.
    */
   cost_supported?: boolean
+  /** The cost currencies this backend stores (9 Dec, with CNY). Absent from an older one: SGD and USD only. */
+  cost_currencies?: string[]
   /** This shop's variation cap (150 tried, or learned from TikTok's refusal). */
   max_skus: number
   /**
@@ -453,11 +455,19 @@ export interface ListingTotals extends Partial<Tally> {
   /**
    * What the units sold in the window cost us, from the cost typed on each
    * variation (29 Nov). Absent from an older backend, and for a listing with
-   * no cost typed on any variation. `currency` 'mixed' means costs in both
-   * SGD and USD: `amount` is then the SGD part ONLY — the two are never added.
+   * no cost typed on any variation. `currency` 'mixed' means costs in more
+   * than one of SGD, USD and CNY: `amount` is then the SGD part ONLY — they
+   * are never added — and `amounts` (9 Dec; absent from an older backend)
+   * carries every currency's part.
    * `units` = sold units in the window; `costed_units` = those with a cost.
    */
-  cost_total?: { amount: number; currency: 'SGD' | 'USD' | 'mixed'; costed_units: number; units: number }
+  cost_total?: {
+    amount: number
+    currency: 'SGD' | 'USD' | 'CNY' | 'mixed'
+    amounts?: Partial<Record<'SGD' | 'USD' | 'CNY', number>>
+    costed_units: number
+    units: number
+  }
   /**
    * Which factory the listing is for (9 Dec), from the shared Factories table:
    * its id listed there, else the "(X)" at the start of its title; otherwise
@@ -1255,7 +1265,7 @@ export const api = {
     /** Blank clears it. Two decimals at most, 0 to 100,000. */
     cost: string
     /** Ignored when `cost` is blank. */
-    cost_currency: 'SGD' | 'USD'
+    cost_currency: 'SGD' | 'USD' | 'CNY'
     /** The cost the screen showed, '' for none. */
     expected_before?: string
     expected_currency?: string

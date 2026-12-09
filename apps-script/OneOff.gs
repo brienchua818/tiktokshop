@@ -1360,7 +1360,7 @@ function seedPlan_(job) {
   }
   var bad = !cost ? 'no cost given.' : validateCost_(cost);
   if (bad || !COST_CURRENCIES[currency]) {
-    problem('The cost "' + cost + '" ' + currency + ' is not one the app stores: ' + (bad || 'the currency must be SGD or USD.'));
+    problem('The cost "' + cost + '" ' + currency + ' is not one the app stores: ' + (bad || 'the currency must be SGD, USD or CNY.'));
     return plan;
   }
 

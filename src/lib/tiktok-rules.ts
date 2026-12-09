@@ -421,9 +421,28 @@ export function validatePrice(raw: string): Violation[] {
   return []
 }
 
-/** The two currencies a unit cost may be typed in. Never converted. */
-export const COST_CURRENCIES = ['SGD', 'USD'] as const
+/**
+ * The currencies a unit cost may be typed in: SGD, USD and, from 9 Dec, CNY
+ * (Brien: "add another currency which would be the Chinese yuan"). The
+ * purchase order and the Orders screen keep each apart, never converted; the
+ * Profit tab converts to S$ (RATES in src/profit/calc.ts holds the rates).
+ * The same list as COST_CURRENCIES in apps-script/Product.gs.
+ */
+export const COST_CURRENCIES = ['SGD', 'USD', 'CNY'] as const
 export type CostCurrency = (typeof COST_CURRENCIES)[number]
+
+/** How a cost in each currency is written: S$4.20, US$3.00, CN¥21.84. */
+export const COST_SYMBOL: Record<CostCurrency, string> = { SGD: 'S$', USD: 'US$', CNY: 'CN¥' }
+
+/**
+ * A recorded currency read as the backend reads it: "usd" or " cny " typed
+ * by hand in the Sheet is that currency (costIndex_ upper-cases), and
+ * anything else, blank included, is SGD.
+ */
+export function costCurrencyOf(currency: string | null | undefined): CostCurrency {
+  const c = String(currency ?? '').trim().toUpperCase()
+  return (COST_CURRENCIES as readonly string[]).includes(c) ? (c as CostCurrency) : 'SGD'
+}
 export const COST_MAX = 100000
 
 /**

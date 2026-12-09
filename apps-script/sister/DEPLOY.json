@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "00018cc69a8c2df74d48e79173398f41cc7ad3ac388ef4c9ea35caa96229cc61",
+      "blobSha256": "70c53d38fd0c28dba87bd4650150eb28b1e6479920bdcee3872e55208516b7fb",
       "branch": "awb-tonight",
-      "build": "64dd3a6 2026-12-09",
-      "createdAt": "2026-12-09T16:54:34Z",
+      "build": "73b2727 2026-12-09",
+      "createdAt": "2026-12-09T18:18:53Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -15,31 +15,31 @@
       "deployments": 2,
       "files": [
         {
-          "bytes": 321659,
+          "bytes": 343067,
           "name": "Code",
           "path": "scheduler-gas/Code.gs",
-          "sha256": "6212a320f2d162858b9ab094345647d863c3e585b6f9269d708bd53a62fc669f",
+          "sha256": "b1b1c79e63ed12d279b3481d2c8ef376f261b0b23d86470120135a28f51288cc",
           "type": "SERVER_JS"
         },
         {
-          "bytes": 157872,
+          "bytes": 209769,
           "name": "PageJtCreate",
           "path": "scheduler-gas/PageJtCreate.html",
-          "sha256": "0f298a00d2ea5b7a4c3f325f91757b77b52cc846b3d4e152b8d8d9e600a16c9c",
+          "sha256": "6b3b9da0e59ba675695666e50c12f8d913cc269f79d1a45b268880d7803b1b4b",
           "type": "HTML"
         },
         {
-          "bytes": 195131,
+          "bytes": 203577,
           "name": "PageJtWatch",
           "path": "scheduler-gas/PageJtWatch.html",
-          "sha256": "095898e4d3417832ab0da9f30bc217bff59d5778cc49d234ccd8d104f644db24",
+          "sha256": "d6a73b6363ab8a0947327288523595b0590de1c8b90ec393374340a1e5230f82",
           "type": "HTML"
         },
         {
-          "bytes": 76025,
+          "bytes": 76245,
           "name": "PageJtReprint",
           "path": "scheduler-gas/PageJtReprint.html",
-          "sha256": "81c678556f6b7ac95054f6a5dbb326a1546e395356ec27d80845cab7ece402ad",
+          "sha256": "44cb1de0ae88688aa746c7e327ac84e6834cc3eba0308293e4c757b3486c3ae5",
           "type": "HTML"
         }
       ],
@@ -49,6 +49,46 @@
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"
+    },
+    {
+      "blob": "awb.enc",
+      "blobSha256": "f75dd18089e8a986cd4bed16bafb7a5409c53d5fadc6ed7985091c493ad5da4e",
+      "branch": "awb-tonight",
+      "build": "73b2727 2026-12-09",
+      "createdAt": "2026-12-09T18:18:53Z",
+      "deploymentIds": [
+        "AKfycbyFfezAdMG9C0CqeAq6K1oUGtMBDHYAuexcDdYudVZb5kCLY0gybf0pFq5rVkf6LB3-Ig"
+      ],
+      "deployments": 1,
+      "files": [
+        {
+          "bytes": 38475,
+          "name": "Code",
+          "path": "awb-generator/Code.gs",
+          "sha256": "f6f4da2c6984f18278dd7d24e75455cbbea3c07bcf0b17e25a2ad70dc6b20021",
+          "type": "SERVER_JS"
+        },
+        {
+          "bytes": 95969,
+          "name": "AppJs",
+          "path": "awb-generator/AppJs.html",
+          "sha256": "a547681663abc99aa9a5459906818a34cbfd4f033e6150c156eed4ffb8148dd6",
+          "type": "HTML"
+        },
+        {
+          "bytes": 63837,
+          "name": "Index",
+          "path": "awb-generator/Index.html",
+          "sha256": "83c4f6ea5c79831775d1928a087e91e315b909117b23450ba8414397e6edab53",
+          "type": "HTML"
+        }
+      ],
+      "force": false,
+      "keyFp": "c6d470d1d0a4d505",
+      "mode": "apply",
+      "name": "awb",
+      "scriptId": "1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER",
+      "title": "AWB Generator"
     }
   ]
 }

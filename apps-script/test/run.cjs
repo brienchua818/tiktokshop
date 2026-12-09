@@ -13800,7 +13800,7 @@ console.log('\nword pad')
     const res = L('ftRegenerateView_')(st.ss, L('ftIndex_')(L('ftReadTruth_')(st.ss).truth), {})
     eq(res.imported.length, 2, JSON.stringify(res.imported))
     const added = st.appends.slice(before).map((a) => a[1])
-    eq(added.map((r) => [r[0], r[1], r[6]]), [['7000000000000000050', 'F002', 'sheet'], ['7000000000000000001', 'F002', 'sheet']])
+    eq(added.map((r) => [r[0], r[1], r[6]]), [['7000000000000000050', 'F002', 'sheet'], ['7000000000000000001', 'F002', 'clash']])
     eq(/^clash/.test(added[1][10]), true, 'the clash row is history, not a lock')
     const i = L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
     const kept = L('ftResolve_')(i, '7000000000000000001', { current: '(A) x' })
@@ -14105,6 +14105,7 @@ console.log('\nword pad')
   // ── review fixes: the switch, the migration gates, order time, the AWB reader, big ledgers ──
   const fresh = () => { gs.__setFn('FT_MEMO_', null); CACHE.store = {}; gs.invalidateRead_() }
   const truthNow = (st) => L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
+  const ftName = (i, fid) => L('ftFactoryName_')(i, fid)
   const chinaTrip = (letters) => {
     const ids = {}
     Object.entries(letters).forEach(([L1, name]) => { ids[L1] = L('saveFactory_')({ name }, 'Brien').factory_id })
@@ -14169,6 +14170,173 @@ console.log('\nword pad')
     fresh()
     eq(L('factoryTripsForClient_')().sheet_letters, [])
     throws(() => L('saveFactory_')({ name: 'unassigned' }, 'Brien'), /means no factory/)
+  })
+
+  check('switch: a Manage factories save from a page loaded BEFORE the MIGRATION never pours India\'s letters into China', () => {
+    const st = migrationWorld()
+    const loadedBefore = st.tabs.Factories.map((r) => r.slice())   // an AWB page opened tonight, before the migration (blank Notes)
+    L('migrateFactoryTrips_')(false, 'Brien')
+    fresh(); logRows = []
+    const { trip, ids } = chinaTrip({ A: 'Guangzhou Ceramics' })
+    switchTo(trip.trip_id)
+    // Days later that page saves (one pickup changed): fpSaveFactories_ writes back the old table.
+    const stale = loadedBefore.map((r) => r.slice())
+    stale[stale.findIndex((r) => r[0] === 'B')][3] = 'Samarth pickup typed late'
+    st.tabs.Factories = stale
+    fresh()
+    L('ftTruth_')()
+    const i = truthNow(st)
+    eq(Object.keys(i.maps[trip.trip_id]), ['A'], 'China keeps only its own letters')
+    eq(i.maps[trip.trip_id].A, ids.A)
+    eq(i.factoryByName.samarth.pickup, '', 'nothing from the stale page')
+    eq([logged('trip_letter_imported').length, logged('stale_factories_save_ignored').length], [0, 1])
+    eq(logRows.some((r) => /TS-TRP-37/.test(r[4]) && /before the migration/.test(r[4])), true)
+    eq(L('ftPendingLetters_')(st.sheet('Factories')), [], 'nothing queued either: the whole save is stale')
+    eq(i.maps.T001.G, i.factoryByName.arawali.factory_id, 'India unchanged')
+    // A China (G) listing met now is pinned to China, never Arawali.
+    fresh()
+    L('lockListingsFrom_')([{ listing_id: '7000000000000000300', title: '(G) CHINA teapot' }], 'orders', 'system')
+    const last = ledgerRows().slice(-1)[0]
+    eq([last['Listing ID'], last.Source, last['Factory ID'], last['Trip ID']], ['7000000000000000300', 'pin', '', trip.trip_id])
+    eq(st.tabs.Factories[1].slice(0, 2), ['A', 'Guangzhou Ceramics'], 'the view is China\'s again')
+  })
+
+  check('a page loaded before the migration, saved while India is still active, still adds its new letter to India', () => {
+    const st = migrationWorld()
+    const loadedBefore = st.tabs.Factories.map((r) => r.slice())
+    L('migrateFactoryTrips_')(false, 'Brien')
+    fresh(); logRows = []
+    const stale = loadedBefore.map((r) => r.slice())
+    stale.push(['K', 'Door Knob', '', '', 'Yes', ''])
+    st.tabs.Factories = stale
+    fresh()
+    L('ftTruth_')()
+    const i = truthNow(st)
+    eq(i.maps.T001.K, i.factoryByName['door knob'].factory_id)
+    eq(logged('stale_factories_save_ignored').length, 0)
+  })
+
+  check('a letter typed on the sheet that a CLOSED trip maps to the same factory waits for an admin; Apply adds it', () => {
+    const st = migrated()
+    const { trip } = chinaTrip({ A: 'Guangzhou Ceramics' })
+    switchTo(trip.trip_id)
+    fresh()
+    L('ftTruth_')()
+    st.tabs.Factories.push(['G', 'Arawali', '', '', 'Yes', ''])       // India's G = Arawali, saved back or typed
+    st.tabs.Factories.push(['K', 'Door Knob', '', '', 'Yes', ''])     // a genuinely new letter for China
+    fresh()
+    L('ftTruth_')()
+    let i = truthNow(st)
+    eq([i.maps[trip.trip_id].G, !!i.maps[trip.trip_id].K], [undefined, true])
+    const p = L('ftPendingLetters_')(st.sheet('Factories'))
+    eq(p.map((x) => [x.letter, x.to_factory, x.added, x.seen_on, x.from_factory_id]), [['G', 'Arawali', true, 'India Dec 2026', '']])
+    eq(logRows.some((r) => /TS-TRP-49/.test(r[4])), true)
+    fresh()
+    eq(L('factoryTripsForClient_')().sheet_letters.length, 1)
+    const r = L('resolveSheetLetter_')({ trip_id: trip.trip_id, letter: 'G', decision: 'apply' }, 'Brien')
+    eq(/G = Arawali added to China Dec 2026/.test(r.said), true, r.said)
+    i = truthNow(st)
+    eq(i.maps[trip.trip_id].G, i.factoryByName.arawali.factory_id)
+  })
+
+  check('a torn write (Manage factories writing column by column while TikShop rewrites the view) adds no clash and no lock', () => {
+    const st = migrated()
+    fresh(); L('ftTruth_')()
+    const indiaPage = st.tabs.Factories.map((r) => r.slice())         // an AWB page loaded after the migration
+    const { trip } = chinaTrip({ A: 'Guangzhou Ceramics' })
+    switchTo(trip.trip_id)
+    fresh(); L('ftTruth_')()
+    const chinaView = st.tabs.Factories.map((r) => r.slice())
+    const n = ledgerRows().length
+    // Prefix and Factory from TikShop's China view; Listing IDs, Pickup, Active and Notes from the India page.
+    const rowsN = Math.max(chinaView.length, indiaPage.length)
+    const torn = [chinaView[0].slice()]
+    for (let k = 1; k < rowsN; k++) {
+      const c = chinaView[k] || ['', '', '', '', '', '']
+      const d = indiaPage[k] || ['', '', '', '', '', '']
+      torn.push([c[0], c[1], d[2], d[3], d[4], d[5]])
+    }
+    st.tabs.Factories = torn
+    fresh(); logRows = []
+    L('ftTruth_')()
+    eq(ledgerRows().length, n, 'no clash rows, no locks: ' + JSON.stringify(ledgerRows().slice(n)))
+    const i = truthNow(st)
+    eq(Object.keys(i.maps[trip.trip_id]), ['A'])
+    eq(L('ftResolve_')(i, '7000000000000000010', { current: '(A) INDIA Live Stream' }).factory, 'Malani')
+    eq(st.tabs.Factories.map((r) => r.slice(0, 6)), chinaView.map((r) => r.slice(0, 6)), 'the view is whole again')
+  })
+
+  check('a save landing AFTER the read-back is caught: the view is read again once the fingerprint is stored', () => {
+    const st = migrated()
+    fresh(); L('ftTruth_')()
+    const sheetNow = st.tabs.Factories.map((r) => r.slice())
+    const real = gs.__lookup('ftSetMeta_')
+    let fired = false
+    gs.__setFn('ftSetMeta_', (sh, k, v) => {
+      real(sh, k, v)
+      if (!fired && k === 'tikshop_factories_view_sha') { fired = true; st.tabs.Factories[1][5] = 'late write' }
+    })
+    try {
+      L('ftRegenerateView_')(st.ss, truthNow(st), { skipImport: true })
+    } finally { gs.__setFn('ftSetMeta_', real) }
+    eq(fired, true)
+    eq(st.tabs.Factories[1][5], sheetNow[1][5], 'the late write was read back and the view rewritten')
+    const stored = st.meta.Factories.find((m) => m.k === 'tikshop_factories_view_sha').v
+    eq(stored, L('ftViewFingerprint_')(L('ftReadViewBlock_')(st.sheet('Factories')).values), 'the stored fingerprint matches the sheet')
+  })
+
+  check('clash rows are history: sorting the Listing factory tab never makes one the lock', () => {
+    const st = migrated()
+    const row = st.tabs.Factories.findIndex((r) => r[0] === 'B')
+    st.tabs.Factories[row][2] = '7000000000000000010'                // Malani's listing typed under Samarth
+    fresh(); L('ftTruth_')()
+    const clash = ledgerRows().filter((x) => x['Listing ID'] === '7000000000000000010' && x.Source === 'clash')
+    eq(clash.length, 1)
+    // Someone sorts the tab (Factory Z to A): the clash row now sits above the real lock.
+    const head = st.tabs['Listing factory'][0]
+    const body = st.tabs['Listing factory'].slice(1).filter((r) => r.some((v) => v !== '' && v !== undefined))
+    const fcol = head.indexOf('Factory')
+    body.sort((a, b) => String(b[fcol]).localeCompare(String(a[fcol])))
+    st.tabs['Listing factory'] = [head].concat(body)
+    const i = truthNow(st)
+    const rows = i.byListing['7000000000000000010']
+    eq(rows[0].source, 'clash', 'the clash row is first in sheet order')
+    const r = L('ftResolve_')(i, '7000000000000000010', { current: '(A) INDIA Live Stream' })
+    eq([r.state, r.factory, r.conflict && r.conflict.source, r.conflict && r.conflict.says_factory], ['locked', 'Malani', 'sheet_edit', 'Samarth'])
+    // The first form (source `sheet`, Note "clash…") and a source typed by hand are never a lock either.
+    eq(L('effectiveLockOf_')([{ factory_id: 'F002', source: 'sheet', note: 'clash: x' }, { factory_id: 'F001', source: 'migration' }]).row.factory_id, 'F001')
+    eq(L('effectiveLockOf_')([{ factory_id: 'F002', source: 'Typo' }]).state, 'unlocked')
+  })
+
+  check('FactoryNames: the migration ports a letter the table lacks (as tonight\'s AWB Generator reads it), and China shadows it', () => {
+    const st = migrationWorld()
+    st.tabs.Factories.push(['N', 'KhatriTex', '', '', 'Yes', ''])
+    st.tabs.FactoryNames = [['Key', 'Name'], ['BB', 'Khatritex'], ['E', 'Arawali'], ['TT', 'Teak Works']]
+    listings.push({ listing_id: '7000000000000000040', shop_id: 'HZ', product_name: '(BB) INDIA cushion' })
+    listings.push({ listing_id: '7000000000000000041', shop_id: 'HZ', product_name: '(TT) INDIA stool' })
+    const legacy = L('ftReadLegacyNames_')(st.ss)
+    const before = L('ftPickerIndex_')(st.tabs.Factories.slice(1), legacy)
+    eq(L('ftPickerResolve_')({ listingId: '7000000000000000040', product: '(BB) INDIA cushion' }, before).factory, 'KhatriTex', 'tonight, before')
+    const r = L('migrateFactoryTrips_')(false, 'Brien')
+    eq([r.ok, r.verify_mismatches], [true, []])
+    let i = truthNow(st)
+    eq([ftName(i, i.maps.T001.BB), ftName(i, i.maps.T001.TT)], ['KhatriTex', 'Teak Works'])
+    eq(L('ftResolve_')(i, '7000000000000000040', {}).factory, 'KhatriTex', 'locked as the AWB Generator showed it')
+    eq(i.letterRows.T001.find((l) => l.letter === 'BB').notes, 'from the FactoryNames tab')
+    // China active without E or BB: the view shadows those keys, so the old reader says Unassigned, as TikShop does.
+    fresh()
+    const { trip } = chinaTrip({ A: 'Guangzhou Ceramics' })
+    switchTo(trip.trip_id)
+    fresh(); L('ftTruth_')()
+    i = truthNow(st)
+    i.legacyNames = legacy
+    const view = L('ftNormalView_')(L('ftReadViewBlock_')(st.sheet('Factories')).values)
+    eq(view.filter((x) => x[1] === 'Unassigned' && x[0]).map((x) => x[0]).sort(), ['BB', 'E', 'TT'])
+    const pix = L('ftPickerIndex_')(view, legacy)
+    eq(L('ftPickerResolve_')({ listingId: '7000000000000000099', product: '(E) CHINA lamp' }, pix).factory, 'Unassigned')
+    eq(L('ftResolve_')(i, '7000000000000000099', { current: '(E) CHINA lamp' }).factory, 'Unassigned')
+    eq(L('ftVerifyView_')(i, view, [{ listing_id: '7000000000000000040', title: '(BB) INDIA cushion' },
+      { listing_id: '7000000000000000099', title: '(E) CHINA lamp' }, { listing_id: '7000000000000000098', title: '(A) CHINA vase' }]), [])
   })
 
   check('migration: refused over a truth tab it cannot read (nothing rewritten); the app gets the reason, not Migrate', () => {

@@ -119,7 +119,7 @@ Rules:
 | Trip ID | The trip whose map was used (or that was active, for manual rows). |
 | Trip | The trip's name (informational). |
 | Letter | The title letter that was read; blank when none (manual, migration from a Listing IDs cell). |
-| Source | `created` / `added` / `orders` / `export` / `migration` / `sheet` / `awb` / `pin` / `manual` (meanings below). |
+| Source | `created` / `added` / `orders` / `export` / `migration` / `sheet` / `awb` / `pin` / `manual` / `clash` (meanings below). |
 | Locked at | ISO timestamp. |
 | By | App user name, or `system`, or the tool name (`AWB Generator`, `Scheduler`). |
 | Title | The title the letter was read from (product name, no buyer data). |
@@ -137,13 +137,28 @@ Row kinds:
 - **Pin**: Factory ID blank, Source `pin`. "This listing was first seen during
   trip T with a letter T's map does not have." It fixes **which trip's map**
   will be used, not a factory.
+- **Clash**: Source `clash`, Factory ID = the factory the Factories sheet
+  claimed for an already locked listing (5.3). **History only: never a lock**,
+  wherever it sits in the tab; readers use it only for the conflict badge.
+  (Review fix, 9 Dec: clashes were first written as source `sheet`, an auto
+  source, so sorting the tab could put one above the real lock and switch
+  the listing. A `sheet` row whose Note starts "clash" is read as a clash too.)
+  A row with any Source not listed above is ignored by the rule.
+
+**Do not sort or filter-in-place this tab.** The rule below is by sheet order,
+because rows are only ever appended: a row seen first stays first. Ordering
+by `Locked at` instead was considered and rejected — a row appended late with
+an earlier timestamp (two projects racing) would then displace a lock readers
+already acted on. (A sort can still reorder two auto rows or two manual
+rows; clash rows, the routine case, are safe whatever the order.)
 
 **Effective state of a listing** (the one function every reader implements,
 `effectiveLock_` in TikShop, `fpEffectiveLock_` in table.gs, tested on the same
 fixture):
 
 1. If any manual row exists → the **last** manual row (sheet order) wins.
-2. Else if any auto row exists → the **first** auto row (sheet order) wins.
+2. Else if any auto row exists → the **first** auto row (sheet order) wins
+   (auto = Factory ID set and Source one of the auto sources; a clash row never).
    Later auto rows for the same listing are ignored (they are the losers of a
    race, or a re-run) and are shown in the listing's history only.
 3. Else if a pin row exists → state `pinned` to the **first** pin row's trip:
@@ -370,6 +385,13 @@ Rows, in this order:
    whose pin trip now has its letter is written under that factory (the next
    write path locks it there). "Unassigned" can never be a factory name.
 
+5. **FactoryNames shadows.** For every FactoryNames key (1–4 letters) the
+   active trip does **not** have: `Prefix` = key, `Factory` = `Unassigned`,
+   Notes `Old FactoryNames letter, not on the active trip · kept by TikShop`.
+   Old readers use FactoryNames only for a key the view lacks, so while China
+   is active a "(E) CHINA …" title can no longer resolve to India's Arawali
+   through it; they say Unassigned, as TikShop does.
+
 Listing IDs are joined with `", "` (what `fpSaveFactories_` writes). Unlocked
 listings are **not** written (their answer is not final; old readers resolve
 their letter through the active trip's letters, as TikShop does).
@@ -408,9 +430,12 @@ How:
    (`tikshop_factories_view_trip`) and its letter rows as written
    (`tikshop_factories_view_rows`: prefix, factory, pickup, active), which is
    what 5.3 diffs against.
-5. Read the block back; if it does not match what was written (another
-   project saved at the same moment), go to 5.3 once more and rewrite. Still
-   mismatched → warn TS-TRP and leave it for the next detection (the truth is
+5. Read the block back **after** step 4 (tonight's Manage factories writes the
+   six columns one `setValues` at a time, so part of its save can land after a
+   read-back taken earlier); if it does not match what was written (another
+   project saved at the same moment), go to 5.3 against the rows just written,
+   rewrite, store, and read back again — twice at most. Still mismatched →
+   warn TS-TRP-04 and leave it for the next detection (the truth is
    unaffected; only old readers would see the other write).
 
 ### 5.3 Foreign edits (old Manage factories, hand edits): absorbed, never lost
@@ -435,8 +460,17 @@ changed) and imports:
   - **Never across a trip switch.** If the view was last written for another
     trip than the active one, or the row's Notes say `Trip <other trip> · kept
     by TikShop` (an AWB page loaded before the switch and saved after it),
-    no letter is imported: Log `stale_factories_save_ignored`, warning TS-TRP.
+    no letter is imported: Log `stale_factories_save_ignored`, warning TS-TRP-37.
     (Review fix, 9 Dec: India's letters were being poured into China.)
+  - **Never from a page loaded before the migration.** A whole table in which
+    no row carries any of TikShop's view notes (5.1) is the old table: it
+    belongs to the migration trip ("India Dec 2026"). While that trip is
+    active it is imported as below; while another trip is active it is
+    ignored like a save across a switch (letters and pickups; TS-TRP-37
+    "a page loaded before the migration"). (Second review, 9 Dec.)
+  - L absent from the active trip's map **and mapped to the same factory on a
+    Closed trip** → not added: queued for an admin like a re-pointed letter
+    (`added: true`, `seen_on`: that trip), warning TS-TRP-49. Apply adds it.
   - L absent from the active trip's map → added to it (factory created if
     new), Log `trip_letter_imported`.
   - L mapped to Y ≠ X, or `Active = No` on a mapped letter → **not applied**.
@@ -448,8 +482,14 @@ changed) and imports:
     with L are never changed.
 - **Pickup profile** differing on a changed row of the active trip → copied
   to Factory list.
-- Rows of factory `Unassigned` are the view's own (5.1 item 4) and are never
-  imported.
+- **Torn rows.** A row whose TikShop note does not fit its Prefix and Factory
+  (a `Trip X` row whose letter X does not map to that factory, a `Locked
+  listings only` row with a letter, a `continued` row not under a fitting row
+  of the same factory) is a write torn between two tools, or a re-pointed
+  letter (queued above anyway): its Listing IDs and Pickup are not read at
+  all — no lock, no clash row.
+- Rows of factory `Unassigned` are the view's own (5.1 item 4 and the
+  FactoryNames shadows) and are never imported.
 - **Rows or ids missing** from the tab that the truth has → ignored; the
   regeneration puts them back.
 
@@ -486,7 +526,15 @@ Steps:
 2. **Read the old table** with the existing `loadFactoryTable_` (Factories
    tab, or created with `FACTORY_DEFAULTS` if missing, as today). Keep the
    parsed rows and `factoryIndex_` (the old index) in memory; this exact index
-   is what tonight's tools use.
+   is what tonight's tools use. **Plus the FactoryNames tab** (Key → Name, same
+   spreadsheet): tonight's AWB Generator (`FP.index(rows, legacyNames())`) and
+   Scheduler still read it for a letter key the Factories tab lacks, the name
+   spelled as a Factories row of the same name. `ftPickerIndex_` ports that
+   fallback (second review, 9 Dec: without it a "(BB) …" listing that tonight
+   resolved to KhatriTex through FactoryNames was pinned, and the verify did
+   not see the changed answer). Such a key becomes a letter of India Dec 2026
+   (step 4, Notes "from the FactoryNames tab"), and its factory joins the
+   Factory list if new.
 3. **Factory list.** One factory per distinct Factory name (first appearance
    order; active if any of its rows is active), pickup profile from its first
    row with one, Notes from its rows. Matched by name (case-insensitive):

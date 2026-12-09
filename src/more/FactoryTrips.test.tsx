@@ -203,6 +203,21 @@ describe('Factories & trips', () => {
     expect(el.textContent).toContain('Applied: B on India Dec 2026')
   })
 
+  it('a NEW letter held back from the sheet (a closed trip has it) says so; Add sends apply', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), sheet_letters: [
+      { trip_id: 'T001', trip: 'India Dec 2026', letter: 'G', from_factory_id: '', from_factory: '', to_factory: 'Arawali', remove: false,
+        added: true, seen_on: 'China Nov 2026', seen_at: '' },
+    ] }) as unknown)
+    const el = await render()
+    await click(button(el, /^Conflicts \(2\)/))
+    const row = el.querySelector('[data-sheet-letter-row]')!
+    expect(row.textContent).toContain('Sheet added letter G on India Dec 2026')
+    expect(row.textContent).toContain('as on China Nov 2026')
+    expect(button(row, /^Don't add G$/)).toBeDefined()
+    await click(button(row, /^Add G = Arawali$/))
+    expect(h.api.resolveSheetLetter).toHaveBeenCalledWith({ trip_id: 'T001', letter: 'G', decision: 'apply' })
+  })
+
   it('letter editor: three blank rows on a new trip, the keyboard moves on by itself, blank rows are never marked wrong', async () => {
     const el = await render()
     await click(button(el, /^New trip$/))

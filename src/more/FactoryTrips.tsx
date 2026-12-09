@@ -359,12 +359,19 @@ function SheetLetterRow({
   return (
     <li className="px-3 py-2.5 space-y-1.5" data-sheet-letter-row>
       <p className="text-sm text-fg break-words">
-        Sheet changed letter <span className="font-mono font-semibold">{item.letter}</span> on {item.trip}
+        Sheet {item.added ? 'added' : 'changed'} letter <span className="font-mono font-semibold">{item.letter}</span> on {item.trip}
       </p>
-      <p className="text-xs text-muted break-words">
-        Now {item.from_factory} · <span className="text-bad">the sheet says {said}</span>. Listings already locked keep their
-        factory either way.
-      </p>
+      {item.added ? (
+        <p className="text-xs text-muted break-words">
+          Not on {item.trip} · <span className="text-bad">the sheet says {said}</span>, as on {item.seen_on || 'a closed trip'}.
+          Most likely an old page saved that trip&apos;s table back, so it was not added by itself.
+        </p>
+      ) : (
+        <p className="text-xs text-muted break-words">
+          Now {item.from_factory} · <span className="text-bad">the sheet says {said}</span>. Listings already locked keep their
+          factory either way.
+        </p>
+      )}
       {admin && (
         <div className="flex flex-wrap gap-2">
           <button
@@ -372,14 +379,14 @@ function SheetLetterRow({
             disabled={busy}
             className="min-h-11 px-3 rounded-lg border border-accent text-sm font-semibold text-accent disabled:opacity-50 whitespace-normal break-words text-left"
           >
-            {item.remove ? `Remove ${item.letter}` : `Apply: ${item.letter} = ${item.to_factory}`}
+            {item.remove ? `Remove ${item.letter}` : item.added ? `Add ${item.letter} = ${item.to_factory}` : `Apply: ${item.letter} = ${item.to_factory}`}
           </button>
           <button
             onClick={() => void decide('ignore')}
             disabled={busy}
             className="min-h-11 px-3 rounded-lg border border-line text-sm text-fg2 disabled:opacity-50 whitespace-normal break-words text-left"
           >
-            Keep {item.from_factory}
+            {item.added ? `Don't add ${item.letter}` : `Keep ${item.from_factory}`}
           </button>
         </div>
       )}

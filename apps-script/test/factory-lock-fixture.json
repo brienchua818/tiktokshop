@@ -28,7 +28,10 @@
     { "listing_id": "9000000000000000002", "factory_id": "F010", "trip_id": "T002", "letter": "A", "source": "awb" },
     { "listing_id": "9000000000000000003", "factory_id": "", "trip_id": "T001", "letter": "Z", "source": "pin" },
     { "listing_id": "9000000000000000004", "factory_id": "", "trip_id": "T001", "letter": "B", "source": "pin" },
-    { "listing_id": "9000000000000000004", "factory_id": "", "trip_id": "T002", "letter": "B", "source": "pin" }
+    { "listing_id": "9000000000000000004", "factory_id": "", "trip_id": "T002", "letter": "B", "source": "pin" },
+    { "listing_id": "9000000000000000008", "factory_id": "F002", "trip_id": "T001", "letter": "", "source": "clash", "note": "clash: the Factories sheet says Samarth, locked to Malani; kept Malani" },
+    { "listing_id": "9000000000000000008", "factory_id": "F001", "trip_id": "T001", "letter": "A", "source": "migration" },
+    { "listing_id": "9000000000000000009", "factory_id": "F003", "trip_id": "T001", "letter": "", "source": "typed by hand" }
   ],
   "cases": [
     { "why": "the FIRST auto row wins; a later auto row is a race loser",
@@ -54,6 +57,12 @@
       "state": "unlocked", "factory_id": "", "trip_id": "T002", "via": "", "reason": "letter_not_in_trip:AA@China Dec 2026" },
     { "why": "no letter: Unassigned, never guessed",
       "listing_id": "9000000000000000007", "title": "Bowl with no letter",
-      "state": "unlocked", "factory_id": "", "trip_id": "", "via": "", "reason": "no_letter" }
+      "state": "unlocked", "factory_id": "", "trip_id": "", "via": "", "reason": "no_letter" },
+    { "why": "a clash row is history, never a lock, even above the real lock (a sorted tab); it shows as a conflict",
+      "listing_id": "9000000000000000008", "title": "(A) INDIA Live Stream",
+      "state": "locked", "factory_id": "F001", "trip_id": "T001", "via": "lock", "conflict": { "letter": "", "says_factory_id": "F002" } },
+    { "why": "only the auto sources of 2.4 lock: a row with any other Source is ignored",
+      "listing_id": "9000000000000000009", "title": "(B) CHINA Live Stream",
+      "state": "unlocked", "factory_id": "F011", "trip_id": "T002", "via": "provisional" }
   ]
 }

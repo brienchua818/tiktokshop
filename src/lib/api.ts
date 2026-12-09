@@ -589,7 +589,7 @@ export interface FactoryTrips {
   migration_trip: string
 }
 
-/** A letter re-pointed (or switched off) on the Factories sheet, waiting for an admin. */
+/** A letter re-pointed, switched off or (held back) added on the Factories sheet, waiting for an admin. */
 export interface SheetLetter {
   trip_id: string
   trip: string
@@ -599,6 +599,9 @@ export interface SheetLetter {
   /** '' when the sheet switched the letter off (`remove`). */
   to_factory: string
   remove: boolean
+  /** A NEW letter held back because a closed trip (`seen_on`) maps it to the same factory; from_factory is ''. */
+  added?: boolean
+  seen_on?: string
   seen_at: string
 }
 

@@ -84,6 +84,12 @@ var FT_TIME_KEYS = { created_at: 1, activated_at: 1, closed_at: 1, locked_at: 1 
 var FT_AUTO_SOURCES = { created: 1, added: 1, orders: 1, 'export': 1, migration: 1, sheet: 1, awb: 1 };
 var FT_SOURCE_PIN = 'pin';
 var FT_SOURCE_MANUAL = 'manual';
+/**
+ * A clash imported from the Factories sheet (5.3): an id under another factory
+ * than its lock. History only: never a lock, whatever its place in the tab
+ * (a sorted tab must not turn it into the "first auto row"). ftConflict_ reads it.
+ */
+var FT_SOURCE_CLASH = 'clash';
 
 var FT_STATUS_ACTIVE = 'Active';
 var FT_STATUS_DRAFT = 'Draft';
@@ -124,6 +130,14 @@ var FT_PENDING_MAX = 30;
 var FT_META_MAX = 20000;
 /** The view's row for pinned listings that resolve to no factory: old readers then say Unassigned too. */
 var FT_VIEW_UNASSIGNED_NOTE = 'Pinned to a trip without their letter · check in TikShop';
+/**
+ * The old FactoryNames tab (Key, Name) of the same spreadsheet. Tonight's AWB
+ * Generator and Scheduler still read it for a letter the Factories tab lacks
+ * (picker.js index(rows, legacyNames)), so the migration ports it and the
+ * view shadows every key the active trip does not have.
+ */
+var FT_TAB_LEGACY_NAMES = 'FactoryNames';
+var FT_VIEW_LEGACY_NOTE = 'Old FactoryNames letter, not on the active trip · kept by TikShop';
 
 // ─── Parsing (pure) ───────────────────────────────────────────────────────
 
@@ -297,7 +311,8 @@ function effectiveLockOf_(rows) {
       if (r.factory_id) manual = r;
     } else if (src === FT_SOURCE_PIN || !r.factory_id) {
       if (src === FT_SOURCE_PIN && !pin && r.trip_id) pin = r;
-    } else if (!auto) {
+    } else if (!auto && FT_AUTO_SOURCES[src] && !ftIsClashRow_(r)) {
+      // Only the auto sources of 2.4 lock: a clash row, or a source typed by hand, never does.
       auto = r;
     }
   });
@@ -305,6 +320,12 @@ function effectiveLockOf_(rows) {
   if (auto) return { state: 'locked', row: auto, pin: pin };
   if (pin) return { state: 'pinned', row: pin, pin: pin };
   return { state: 'unlocked', row: null, pin: null };
+}
+
+/** A clash row: source `clash`, or (as first written) `sheet` with a Note starting "clash". */
+function ftIsClashRow_(r) {
+  var src = String(r.source || '').toLowerCase();
+  return src === FT_SOURCE_CLASH || (src === 'sheet' && /^clash/i.test(ftText_(r.note)));
 }
 
 /** effectiveLockOf_ for one listing of a whole ledger (the spec's effectiveLock_). */
@@ -354,7 +375,7 @@ function ftConflict_(ix, eff, rows, currentTitle) {
   (rows || []).forEach(function (r, i) { if (r.source === FT_SOURCE_MANUAL && r.factory_id) lastManualAt = i; });
   for (var i = (rows || []).length - 1; i > lastManualAt; i--) {
     var r = rows[i];
-    if (r.source === 'sheet' && /^clash/i.test(r.note || '') && r.factory_id && r.factory_id !== lock.factory_id) {
+    if (ftIsClashRow_(r) && r.factory_id && r.factory_id !== lock.factory_id) {
       return { letter: '', says_factory_id: r.factory_id, says_factory: ftFactoryName_(ix, r.factory_id, r.factory), source: 'sheet_edit' };
     }
   }
@@ -591,7 +612,35 @@ function ftViewRows_(ix) {
       rows.push(['', UNASSIGNED_FACTORY, cell, '', 'Yes', i ? 'continued' : FT_VIEW_UNASSIGNED_NOTE]);
     });
   }
+  // Old readers fall back to the FactoryNames tab for a letter the view lacks:
+  // a key the active trip does not have gets an Unassigned row, so they say
+  // Unassigned too instead of reading another trip's factory through it.
+  var map = trip ? (ix.maps[trip.trip_id] || {}) : {};
+  var shadowed = {};
+  Object.keys(ix.legacyNames || {}).forEach(function (k) {
+    var key = String(k).replace(/[()\s]/g, '').toUpperCase();
+    if (!/^[A-Z]{1,4}$/.test(key) || !ftText_(ix.legacyNames[k]) || map[key] || shadowed[key]) return;
+    shadowed[key] = 1;
+    rows.push([key, UNASSIGNED_FACTORY, '', '', 'Yes', FT_VIEW_LEGACY_NOTE]);
+  });
   return rows;
+}
+
+/**
+ * The FactoryNames tab as the AWB tools load it ({ Key: Name }, row 2 on).
+ * Never throws: {} when the tab is absent or unreadable.
+ */
+function ftReadLegacyNames_(ss) {
+  var out = {};
+  try {
+    var sh = ss.getSheetByName(FT_TAB_LEGACY_NAMES);
+    if (!sh || sh.getLastRow() < 2) return out;
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+      var k = String(r[0] == null ? '' : r[0]).trim();
+      if (k) out[k] = String(r[1] == null ? '' : r[1]).trim();
+    });
+  } catch (e) { /* no fallback names */ }
+  return out;
 }
 
 /** Six-column values as compared: cells as trimmed text, trailing blank rows dropped. */
@@ -613,10 +662,12 @@ function ftViewFingerprint_(values) {
  * resolve) as built for tonight's AWB Generator. That reader — not TikShop's
  * own titlePrefix_/resolveFactory_ — is what the view must satisfy: it also
  * reads the old "G: …" form and the pick code's letters (G12 -> G), and only
- * ids of 10 digits or more. (Its old FactoryNames fallback is not ported: that
- * tab is not part of the view.)
+ * ids of 10 digits or more. `legacyNames` is the FactoryNames tab ({ Key:
+ * Name }): as the AWB Generator's legacyNames() + index() do, a key counts
+ * only where the view has no such prefix, its spelling taken from a
+ * Factories row of the same name.
  */
-function ftPickerIndex_(values) {
+function ftPickerIndex_(values, legacyNames) {
   var parsed = factoryRowsFromValues_([FACTORIES_HEADERS].concat(values)).rows;
   var ix = { byPrefix: {}, byId: {} };
   parsed.forEach(function (r) {
@@ -626,6 +677,14 @@ function ftPickerIndex_(values) {
     (r.listing_ids || []).forEach(function (id) {
       if (String(id).length >= 10 && !ix.byId[id]) ix.byId[id] = r.factory;
     });
+  });
+  Object.keys(legacyNames || {}).forEach(function (k) {
+    var key = String(k).replace(/[()\s]/g, '').toUpperCase();
+    var n = String(legacyNames[k] == null ? '' : legacyNames[k]);
+    var hit = parsed.filter(function (r) { return ftNameKey_(r.factory) === ftNameKey_(n); })[0];
+    var name = (hit ? hit.factory : n).trim();
+    if (!/^[A-Z]{1,4}$/.test(key) || !name || ix.byPrefix[key]) return;
+    ix.byPrefix[key] = name;
   });
   return ix;
 }
@@ -654,7 +713,7 @@ function ftPickerResolve_(it, ix) {
  * current, code, sku }. Answers the ones that differ.
  */
 function ftVerifyView_(ix, viewRows, items) {
-  var pix = ftPickerIndex_(viewRows);
+  var pix = ftPickerIndex_(viewRows, ix.legacyNames);
   var bad = [];
   (items || []).forEach(function (raw) {
     var it = typeof raw === 'string' ? { listing_id: raw } : raw;
@@ -952,7 +1011,10 @@ function ftLastView_(sh) {
   }
 }
 
-/** Letter changes from the sheet waiting for an admin: [{ trip_id, trip, letter, from_factory_id, from_factory, to_factory, remove, seen_at }]. */
+/**
+ * Letter changes from the sheet waiting for an admin: [{ trip_id, trip, letter, from_factory_id, from_factory, to_factory,
+ * remove, seen_at }]; a NEW letter held back (`added`: true, from_factory_id '', `seen_on`: the closed trip that has it).
+ */
 function ftPendingLetters_(sh) {
   try {
     var list = JSON.parse(ftMetaValue_(sh, FT_VIEW_PENDING_KEY) || '[]');
@@ -972,6 +1034,51 @@ function ftSetPendingLetters_(sh, list) {
 function ftNoteTrip_(note) {
   var m = /^Trip (.+?) · kept by TikShop/.exec(ftText_(note));
   return m ? m[1] : '';
+}
+
+/** "Locked listings only (not on trip X)" -> true. */
+function ftIsLockedOnlyNote_(note) {
+  return /^Locked listings only \(not on trip /.test(ftText_(note));
+}
+
+/** A note only TikShop writes on the view (5.1). */
+function ftIsViewNote_(note) {
+  var n = ftText_(note);
+  return !!ftNoteTrip_(n) || ftIsLockedOnlyNote_(n) || n === 'continued' || n === FT_VIEW_UNASSIGNED_NOTE ||
+    n === FT_VIEW_LEGACY_NOTE;
+}
+
+/**
+ * Per row of `values`: does its TikShop note fit its Prefix and Factory? A
+ * "Trip X" row must carry a letter of X that X maps to that factory; a
+ * "Locked listings only" row no letter; a "continued" row follows a fitting
+ * row of the same factory. A row with any other note (typed by a person) fits.
+ * A row that does not fit is a torn write — tonight's Manage factories writes
+ * the six columns one at a time, so a TikShop rewrite can land between them —
+ * or a re-pointed letter, which is queued as a letter change anyway.
+ */
+function ftAlignedRows_(ix, values) {
+  var out = [];
+  var prev = null;
+  values.forEach(function (raw, i) {
+    var note = ftText_(raw[5]);
+    var name = ftNameKey_(raw[1]);
+    var L = ftLetter_(raw[0]);
+    var ok = true;
+    var tripName = ftNoteTrip_(note);
+    if (tripName) {
+      var t = ix.tripByName[ftNameKey_(tripName)];
+      var fid = t && L ? (ix.maps[t.trip_id] || {})[L] : '';
+      ok = !!fid && ftNameKey_(ftFactoryName_(ix, fid)) === name;
+    } else if (ftIsLockedOnlyNote_(note)) {
+      ok = !ftText_(raw[0]);
+    } else if (note === 'continued') {
+      ok = !!(prev && prev.ok && prev.name === name && !ftText_(raw[0]));
+    }
+    out[i] = ok;
+    if (name) prev = { ok: ok, name: name };
+  });
+  return out;
 }
 
 /**
@@ -1020,6 +1127,13 @@ function ftImportForeign_(ss, ix, values, last) {
     return { letter: l.letter, factory_id: l.factory_id, notes: l.notes };
   }) : [];
   var staleView = !!(trip && before.trip_id && before.trip_id !== trip.trip_id);
+  // A whole table saved from a page loaded BEFORE the migration carries none
+  // of TikShop's notes: it is the old table, i.e. the migration trip's world.
+  // Its letters belong to that trip and are never imported into another one.
+  var unmarked = !!(trip && Object.keys(before.keys).length && values.some(function (r) { return ftText_(r[1]); }) &&
+    !values.some(function (r) { return ftIsViewNote_(r[5]); }));
+  var unmarkedTrip = unmarked ? (ix.tripByName[ftNameKey_(FT_MIGRATION_TRIP)] || { name: FT_MIGRATION_TRIP, trip_id: '' }) : null;
+  if (unmarkedTrip && unmarkedTrip.trip_id === trip.trip_id) unmarkedTrip = null;
   var pending = sh ? ftPendingLetters_(sh) : [];
   var pendingDirty = false;
   var staleSeen = {};
@@ -1032,7 +1146,8 @@ function ftImportForeign_(ss, ix, values, last) {
   });
   var rowTrip = function (note) {
     var name = ftNoteTrip_(note);
-    return name ? (ix.tripByName[ftNameKey_(name)] || { name: name, trip_id: '' }) : null;
+    if (!name) return unmarkedTrip;
+    return ix.tripByName[ftNameKey_(name)] || { name: name, trip_id: '' };
   };
   var seenLetter = {};
   changed.forEach(function (c) {
@@ -1049,14 +1164,35 @@ function ftImportForeign_(ss, ix, values, last) {
       if (!staleSeen[from]) {
         staleSeen[from] = 1;
         warn_('TS-TRP-37', 'The Factories tab was saved with ' + from + '\'s letters while ' + trip.name +
-          ' is active (a page loaded before the trip switch). Its letters were not imported into ' + trip.name +
-          '; edit letters in the app.');
+          ' is active (a page loaded before the ' + (noteTrip === unmarkedTrip && unmarkedTrip ? 'migration' : 'trip switch') +
+          '). Its letters were not imported into ' + trip.name + '; edit letters in the app.');
         logEvent_('sheet', 'stale_factories_save_ignored', '', from + ' letters seen while ' + trip.name + ' is active', 'warn');
       }
       return;
     }
     if (!map[L]) {
       if (!active) return;
+      // The same letter for the same factory on a Closed trip: most likely that
+      // trip's table saved back, not a letter typed for this one. An admin decides.
+      var known0 = ix.factoryByName[ftNameKey_(name)];
+      var closedTrip = known0 ? ix.truth.trips.filter(function (t) {
+        return t.trip_id !== trip.trip_id && t.status === FT_STATUS_CLOSED && (ix.maps[t.trip_id] || {})[L] === known0.factory_id;
+      })[0] : null;
+      if (closedTrip) {
+        var add = {
+          trip_id: trip.trip_id, trip: trip.name, letter: L, from_factory_id: '', from_factory: '', to_factory: known0.name,
+          remove: false, added: true, seen_on: closedTrip.name, seen_at: new Date().toISOString()
+        };
+        if (pending.some(function (p) { return p.trip_id === add.trip_id && p.letter === L && p.to_factory === add.to_factory && !p.remove; })) return;
+        pending = pending.filter(function (p) { return !(p.trip_id === add.trip_id && p.letter === L); });
+        pending.push(add);
+        pendingDirty = true;
+        imported.push('letter ' + L + ' = ' + known0.name + ' (as on ' + closedTrip.name + ') seen on the sheet: waiting for an admin, not added to ' + trip.name);
+        warn_('TS-TRP-49', 'The Factories sheet has letter ' + L + ' = ' + known0.name + ', as on the closed trip ' + closedTrip.name +
+          ', which ' + trip.name + ' does not have. Not added: an admin applies or ignores it under More → Factories & trips.');
+        logEvent_('sheet', 'trip_letter_change_pending', '', L + ' on ' + trip.name + ': (new) -> ' + known0.name + ' (as on ' + closedTrip.name + ')', 'warn');
+        return;
+      }
       var f = ftFactoryForName_(ix, name, 'sheet', createdNames);
       if (!f) return;
       factoriesDirty = factoriesDirty || createdNames.length > 0;
@@ -1090,12 +1226,13 @@ function ftImportForeign_(ss, ix, values, last) {
       (item.remove ? '(off)' : name), 'warn');
   });
   // Pickup profiles, from changed rows of the active trip (or rows naming no trip).
+  var aligned = ftAlignedRows_(ix, values);
   var pickupDone = {};
   changed.forEach(function (c) {
     var raw = c.raw;
     var pickup = ftText_(raw[3]);
     var f = ix.factoryByName[ftNameKey_(raw[1])];
-    if (!f || pickupDone[f.factory_id] || !pickup || staleView) return;
+    if (!f || pickupDone[f.factory_id] || !pickup || staleView || !aligned[c.row]) return;
     var noteTrip = rowTrip(raw[5]);
     if (noteTrip && trip && noteTrip.trip_id !== trip.trip_id) return;
     // A letter row pointed at another factory still carries the old one's pickup in its cell.
@@ -1110,8 +1247,14 @@ function ftImportForeign_(ss, ix, values, last) {
   });
   var appends = [];
   var now = new Date().toISOString();
-  parsed.rows.forEach(function (r) {
+  // parsed.rows are the rows of `values` with a factory, in order.
+  var rawAt = [];
+  values.forEach(function (raw, i) { if (ftText_(raw[1])) rawAt.push(i); });
+  parsed.rows.forEach(function (r, k) {
     if (!r.active || ftNameKey_(r.factory) === ftNameKey_(UNASSIGNED_FACTORY)) return;
+    // A row whose TikShop note does not fit its letter and factory is a torn
+    // write (two tools saving at once): its ids are not read at all.
+    if (!aligned[rawAt[k]]) return;
     var noteTrip = rowTrip(r.notes);
     var lockTrip = noteTrip && noteTrip.trip_id ? noteTrip : trip;
     (r.listing_ids || []).forEach(function (id) {
@@ -1124,12 +1267,12 @@ function ftImportForeign_(ss, ix, values, last) {
         var f = ftFactoryForName_(ix, r.factory, 'sheet', createdNames);
         if (!f) return;
         if (createdNames.length > created0) factoriesDirty = true;
-        var already = rows.some(function (x) { return x.source === 'sheet' && x.factory_id === f.factory_id && /^clash/i.test(x.note || ''); });
+        var already = rows.some(function (x) { return ftIsClashRow_(x) && x.factory_id === f.factory_id; });
         if (already) return;
         var kept = ftFactoryName_(ix, eff.row.factory_id);
         var clash = {
           listing_id: id, factory_id: f.factory_id, factory: f.name, trip_id: eff.row.trip_id, trip: ftTripName_(ix, eff.row.trip_id),
-          letter: '', source: 'sheet', locked_at: now, by: 'sheet', title: '',
+          letter: '', source: FT_SOURCE_CLASH, locked_at: now, by: 'sheet', title: '',
           note: 'clash: the Factories sheet says ' + f.name + ', locked to ' + kept + '; kept ' + kept
         };
         appends.push(clash);
@@ -1188,6 +1331,7 @@ function ftRegenerateView_(ss, ix, opts) {
     sh = ss.insertSheet(FACTORIES_TAB);
     sh.getRange(1, 1, 1, FACTORIES_HEADERS.length).setValues([FACTORIES_HEADERS]);
   }
+  if (!ix.legacyNames) ix.legacyNames = ftReadLegacyNames_(ss);
   var imported = [];
   var block = ftReadViewBlock_(sh);
   var stored = ftMetaValue_(sh, FT_VIEW_SHA_KEY);
@@ -1197,23 +1341,33 @@ function ftRegenerateView_(ss, ix, opts) {
   var rows = ftViewRows_(ix);
   ftWriteView_(sh, block, rows);
   var sha = ftViewFingerprint_(rows);
-  var back = ftReadViewBlock_(sh);
-  if (ftViewFingerprint_(back.values) !== sha) {
-    // Diffed against what was JUST written: only the other tool's changes count.
+  var store = function () {
+    ftSetMeta_(sh, FT_VIEW_SHA_KEY, sha);
+    ftSetMeta_(sh, FT_VIEW_AT_KEY, new Date().toISOString());
+    ftStoreLastView_(sh, ix, rows);
+  };
+  store();
+  // Read back AFTER the fingerprint is stored: tonight's Manage factories
+  // writes the six columns one setValues at a time, so part of its save can
+  // land after a read-back taken before the store. A difference is imported
+  // (diffed against what was just written: only the other tool's changes
+  // count) and the view rewritten, twice at most.
+  for (var round = 0; ; round++) {
+    var back = ftReadViewBlock_(sh);
+    if (ftViewFingerprint_(back.values) === sha) break;
+    if (round >= 2) {
+      warn_('TS-TRP-04', 'The Factories view changed again while it was being rewritten (another tool saving at ' +
+        'the same moment). The truth is unaffected; it is checked again on the next read.');
+      break;
+    }
     var justWritten = { trip_id: ix.activeTrip ? ix.activeTrip.trip_id : '', keys: {} };
     rows.forEach(function (r) { justWritten.keys[ftViewRowKey_(r)] = 1; });
     imported = imported.concat(ftImportForeign_(ss, ix, back.values, justWritten));
     rows = ftViewRows_(ix);
     ftWriteView_(sh, back, rows);
     sha = ftViewFingerprint_(rows);
-    if (ftViewFingerprint_(ftReadViewBlock_(sh).values) !== sha) {
-      warn_('TS-TRP-04', 'The Factories view changed again while it was being rewritten (another tool saving at ' +
-        'the same moment). The truth is unaffected; it is checked again on the next read.');
-    }
+    store();
   }
-  ftSetMeta_(sh, FT_VIEW_SHA_KEY, sha);
-  ftSetMeta_(sh, FT_VIEW_AT_KEY, new Date().toISOString());
-  ftStoreLastView_(sh, ix, rows);
   return { rows: rows.length, imported: imported, fingerprint: sha, ix: ix };
 }
 
@@ -2020,13 +2174,16 @@ function resolveSheetLetter_(input, actor) {
       if (!f) throw fail_('TS-TRP-44', '"' + item.to_factory + '" is not a factory name.');
       if (!f.active) throw fail_('TS-TRP-48', f.name + ' is inactive; make it active first, then apply.');
       if (created.length) ftRewriteTab_(ss, FT_TAB_FACTORIES, ix.truth.factories);
-      letters.forEach(function (l) { if (l.letter === letter) l.factory_id = f.factory_id; });
-      said = letter + ' on ' + trip.name + ': ' + item.from_factory + ' -> ' + f.name;
+      var had = false;
+      letters.forEach(function (l) { if (l.letter === letter) { l.factory_id = f.factory_id; had = true; } });
+      if (!had) letters.push({ letter: letter, factory_id: f.factory_id, notes: 'from the Factories sheet' });
+      said = had ? letter + ' on ' + trip.name + ': ' + item.from_factory + ' -> ' + f.name : letter + ' = ' + f.name + ' added to ' + trip.name;
     }
     ftSetTripLetters_(ix, tripId, letters);
     ftRewriteTab_(ss, FT_TAB_LETTERS, ix.truth.letters);
   } else {
-    said = letter + ' on ' + (trip ? trip.name : tripId) + ' kept as ' + item.from_factory + ' (sheet said ' +
+    said = item.added ? letter + ' not added to ' + (trip ? trip.name : tripId) + ' (sheet said ' + item.to_factory + ')' :
+      letter + ' on ' + (trip ? trip.name : tripId) + ' kept as ' + item.from_factory + ' (sheet said ' +
       (item.remove ? 'off' : item.to_factory) + ')';
   }
   if (sh) ftSetPendingLetters_(sh, pending.filter(function (p) { return p !== item; }));
@@ -2089,9 +2246,12 @@ function migrateFactoryTrips_(dryRun, actor) {
   var oldValues = [FACTORIES_HEADERS].concat(old.rows.map(function (r) {
     return [r.prefix, r.factory, (r.listing_ids || []).join(', '), r.pickup, r.active ? 'Yes' : 'No', r.notes];
   }));
-  var oldPicker = ftPickerIndex_(oldValues.slice(1));
+  // Tonight's AWB Generator also reads the FactoryNames tab for a letter the table lacks.
+  var legacy = ftReadLegacyNames_(ss);
+  var oldPicker = ftPickerIndex_(oldValues.slice(1), legacy);
   // The truth so far: empty before the first run (tabs absent or just created).
   var ix = ftIndex_(got.truth || ftEmptyTruth_());
+  ix.legacyNames = legacy;
   var actorName = String(actor || 'system');
   // Step 3: the Factory list, one per distinct name, matched by name.
   var seenName = {};
@@ -2113,6 +2273,14 @@ function migrateFactoryTrips_(dryRun, actor) {
       if (!f.pickup && r.pickup) f.pickup = r.pickup;
       if (r.notes && f.notes.indexOf(r.notes) < 0) f.notes = f.notes + '; ' + r.notes;
     }
+  });
+  // A FactoryNames letter the table lacks names a factory the AWB tools use: it joins the list too.
+  Object.keys(oldPicker.byPrefix).forEach(function (p) {
+    var name = oldPicker.byPrefix[p];
+    var key = ftNameKey_(name);
+    if (!key || key === ftNameKey_(UNASSIGNED_FACTORY) || ix.factoryByName[key]) return;
+    var f = ftFactoryForName_(ix, name, actorName, result.factories_created);
+    if (f) { f.active = true; f.notes = 'from the FactoryNames tab'; }
   });
   // Step 4: the trip and its letters (first active row wins a clash, as the readers do).
   var trip = ix.tripByName[ftNameKey_(FT_MIGRATION_TRIP)];
@@ -2141,7 +2309,8 @@ function migrateFactoryTrips_(dryRun, actor) {
     if (!map[L]) {
       // A re-run never adds letters to the trip: they are edited in the app.
       if (existed) { result.letters_conflicting.push(L + ': on the Factories tab (' + f.name + ') but not on the trip; not added'); return; }
-      letters.push({ letter: L, factory_id: f.factory_id, notes: '' });
+      var fromTable = old.rows.some(function (r) { return r.active && ftLetter_(r.prefix) === L; });
+      letters.push({ letter: L, factory_id: f.factory_id, notes: fromTable ? '' : 'from the FactoryNames tab' });
       result.letters_added.push(L + ' ' + f.name);
     } else if (map[L] !== f.factory_id) {
       result.letters_conflicting.push(L + ': the trip has ' + ftFactoryName_(ix, map[L]) + ', the Factories tab says ' + f.name);
@@ -2246,6 +2415,7 @@ function migrateFactoryTrips_(dryRun, actor) {
   // Step 7: the view, from the truth just written (nothing to import: it was built from that very table).
   var fresh = ftReadTruth_(ss);
   var fix = fresh.ok ? ftIndex_(fresh.truth) : ix;
+  fix.legacyNames = legacy;
   if (fresh.ok && fresh.truth.ledger.length < ix.truth.ledger.length) {
     warn_('TS-TRP-47', 'Migration: ' + (ix.truth.ledger.length - fresh.truth.ledger.length) + ' ledger row(s) did not read back ' +
       '(an id stored as a number?). See the Listing factory tab.');

@@ -125,6 +125,8 @@ const TRIPS = {
   // A letter re-pointed on the Factories sheet, waiting for an admin (5.3).
   sheet_letters: [
     { trip_id: 'T001', trip: 'India Dec 2026', letter: 'F', from_factory_id: 'F006', from_factory: 'Natural Fibres + Marble Supplier', to_factory: 'Jodhpur Furniture Supplier', remove: false, seen_at: '2026-12-09T10:00:00.000Z' },
+    // A NEW letter held back: a closed trip maps it to the same factory (second review, 9 Dec).
+    { trip_id: 'T001', trip: 'India Dec 2026', letter: 'OA', from_factory_id: '', from_factory: '', to_factory: 'Natural Fibres + Marble Supplier', remove: false, added: true, seen_on: 'China Nov 2026 (closed)', seen_at: '2026-12-09T10:00:00.000Z' },
   ],
 }
 const LISTING_FACTORY = {
@@ -2513,9 +2515,9 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           if (JSON.stringify(trips) !== JSON.stringify(['Active', 'Draft'])) issues.push(`trips listed ${JSON.stringify(trips)}, not Active then Draft`)
           const factories = await page.locator('[aria-label="Factory list"] li').count()
           if (factories !== 8) issues.push(`${factories} factories listed, not 8`)
-          await page.locator('button', { hasText: /^Conflicts \(2\)/ }).first().click()
+          await page.locator('button', { hasText: /^Conflicts \(3\)/ }).first().click()
           await page.waitForTimeout(150)
-          if (!(await page.locator('[data-sheet-letter-row]').count())) issues.push('the sheet letter change is not listed under Conflicts')
+          if ((await page.locator('[data-sheet-letter-row]').count()) !== 2) issues.push('the two sheet letter changes are not listed under Conflicts')
           report(issues, 'trips screen', await page.evaluate(GEO, '[data-factory-trips]'))
           if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trips-list-${tag}.png`, fullPage: true })
 

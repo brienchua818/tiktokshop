@@ -539,8 +539,11 @@ export interface VariationTotals extends Partial<Tally> {
 /** A buyer as TikTok's Get Order Detail returns them; masked fields arrive masked. Admins only. */
 export interface OrderBuyer {
   name: string
-  /** TikTok display nickname (buyer_nickname). */
-  username: string
+  /**
+   * TikTok display nickname (buyer_nickname): '' when TikTok sent it blank
+   * (hidden), null when its reply had no such field at all (not sent).
+   */
+  username: string | null
   phone: string
 }
 

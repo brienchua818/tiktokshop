@@ -4098,7 +4098,19 @@ function describe_backgroundSync() {
     ] } })
     const got = withClock(() => gs.buyerDetails_('HZ', ['1', '2']))
     eq(got.byId['1'], { name: 'J***r', username: '', phone: '(+65)9***67' })
-    eq(got.byId['2'], { name: '', username: '', phone: '' })
+    eq(got.byId['2'], { name: '', username: null, phone: '' }, 'no buyer_nickname in the reply: null, "not sent", not "hidden"')
+  })
+
+  test('a line synced with no seller_sku, under a TikTok id no row holds, still finds its cost by name (as the listing card does)', () => {
+    skuWorld()
+    putRows('Order Items', [{
+      order_id: '7001', shop_id: 'HZ', listing_id: 'P1', sku_id: 'S9', seller_sku: '', variation: 'A1 Mug',
+      quantity: 1, sale_price: '10', status: 'AWAITING_SHIPMENT', created_epoch: T - 100, line_item_id: 'x7001',
+    }])
+    gs.invalidateRead_()
+    const out = withClock(() => gs.listingOrders_('P1', today(), '00:00', today(), '23:59'))
+    const v = out.variations.find((x) => x.key === 'S9')
+    eq([v.seller_sku, v.unit_cost, v.unit_cost_currency], ['A1', 2, 'USD'])
   })
 
   test('only the newest 200 orders of a SKU are looked up; the rest say so', () => {

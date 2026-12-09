@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type DateWindow, type ListingOrders, type SkuOrder, type SkuOrders } from '../lib/api'
 import CopyId from '../ui/CopyId'
 import Icon from '../ui/Icon'
-import { COLUMN_HELP, skuRow, skuTotals, type SkuRow, type SkuTotals } from './skuSummary'
+import { COLUMN_HELP, FREIGHT_NOTE, skuRow, skuTotals, type SkuRow, type SkuTotals } from './skuSummary'
 
 /**
  * A listing's variations, opened (Brien, 9 Dec): per SKU the cost in S$,
@@ -100,8 +100,14 @@ export default function SkuSummary({ detail, win }: { detail: ListingOrders; win
                   {detail.order_count === 1 ? '' : 's'}
                 </span>
               </td>
-              <td className="py-2 pl-1.5 text-right tabular-nums" title="What the net units cost, in S$">
+              {/* Not a unit cost like the rows above: labelled on screen, as a
+                  title never shows on a touch screen. */}
+              <td className="py-2 pl-1.5 text-right tabular-nums" data-total-cost>
                 {totals.cost === null ? <span className="text-faint">—</span> : num(totals.cost)}
+                <span className="block text-[11px] font-normal text-faint">total cost</span>
+                {totals.cost !== null && totals.uncosted > 0 && (
+                  <span className="block text-[11px] font-normal text-warn">{totals.uncosted} no cost</span>
+                )}
               </td>
               <td className="py-2 pl-1.5 text-right tabular-nums">{totals.gross}</td>
               <td className="py-2 pl-1.5 text-right tabular-nums">
@@ -149,6 +155,10 @@ export default function SkuSummary({ detail, win }: { detail: ListingOrders; win
         </ul>
       )}
 
+      <p className="text-xs text-faint" data-freight-note>
+        * {FREIGHT_NOTE}
+      </p>
+
       <p className="text-xs text-faint">
         {totals.net} sold across {detail.order_count} order
         {detail.order_count === 1 ? '' : 's'} · S${num(totals.revenue)}
@@ -192,7 +202,7 @@ function headerText(k: string): string {
       net: 'Net',
       price: 'Price',
       revenue: 'Revenue S$',
-      profit: 'Profit S$',
+      profit: 'Profit S$*',
     }[k] ?? k
   )
 }
@@ -319,7 +329,7 @@ function SkuCard({
           </Metric>
           <Metric label="Price">{r.price === null ? '—' : num(r.price)}</Metric>
           <Metric label="Revenue">{num(r.revenue)}</Metric>
-          <Metric label="Profit">
+          <Metric label="Profit*">
             <ProfitText value={r.profit} noCost={r.cost === null} />
           </Metric>
         </dl>
@@ -336,8 +346,9 @@ function SkuCard({
 function TotalsGrid({ t }: { t: SkuTotals }) {
   return (
     <dl className="mt-1 grid grid-cols-3 min-[360px]:grid-cols-4 gap-x-2 gap-y-1.5">
-      <Metric label="Cost" title="What the net units cost, in S$">
+      <Metric label="Total cost">
         {t.cost === null ? '—' : num(t.cost)}
+        {t.cost !== null && t.uncosted > 0 && <span className="block text-[11px] text-warn">{t.uncosted} no cost</span>}
       </Metric>
       <Metric label="Total">{t.gross}</Metric>
       <Metric label="Cxl | Ret">
@@ -349,7 +360,7 @@ function TotalsGrid({ t }: { t: SkuTotals }) {
       </Metric>
       <Metric label="Price">{t.price === null ? '—' : num(t.price)}</Metric>
       <Metric label="Revenue">{num(t.revenue)}</Metric>
-      <Metric label="Profit">
+      <Metric label="Profit*">
         <ProfitText value={t.profit} />
         {t.uncosted > 0 && <span className="block text-[11px] text-warn">{t.uncosted} no cost</span>}
       </Metric>
@@ -406,6 +417,20 @@ export function SkuOrdersPanel({ listingId, skuKey, win }: { listingId: string; 
 
 const HIDDEN = 'hidden by TikTok'
 
+/**
+ * '' is TikTok sending the nickname blank: hidden. null is its reply having no
+ * buyer_nickname at all, which is "not sent", not something TikTok hid.
+ */
+export function usernameText(u: string | null | undefined): string {
+  if (u === null || u === undefined) return 'username not sent by TikTok'
+  return u ? `@${u}` : `username ${HIDDEN}`
+}
+
+/** A masked number ("(+65)9***01") is not worth copying: Copy only for a whole one. */
+export function copyablePhone(p: string | undefined): boolean {
+  return !!p && !p.includes('*')
+}
+
 function outcomeText(o: SkuOrder): string {
   return Object.entries(o.outcomes)
     .map(([w, n]) => `${n} ${w}`)
@@ -420,15 +445,20 @@ function OrderLine({ o, admin }: { o: SkuOrder; admin: boolean }) {
       <div className="md:flex-1 min-w-0 text-xs space-y-0.5">
         {/* The ID alone on its line, so a 320px phone never cuts it short. */}
         <p className="font-mono text-fg whitespace-nowrap">{o.order_id}</p>
-        <p className="min-w-0 truncate text-muted">
+        {/* Wraps rather than truncating: the outcome is the word that says
+            whether the units were sold, cancelled or refunded, and a 320px
+            phone cut it to "1 refu…" (review, 9 Dec). */}
+        <p className="min-w-0 break-words text-muted" data-order-meta>
           <span className="text-faint">{o.created_at_sgt || 'time unknown'}</span> · Qty {o.qty} ·{' '}
-          <span className={lost ? 'text-warn' : 'text-fg2'}>{outcomeText(o)}</span>
+          <span className={`whitespace-nowrap ${lost ? 'text-warn' : 'text-fg2'}`} data-outcome>
+            {outcomeText(o)}
+          </span>
         </p>
         <p className="min-w-0 truncate text-ghost">{o.status}</p>
         {admin && b && (
           <div data-buyer>
             <p className="min-w-0 truncate text-fg2">{b.name || HIDDEN}</p>
-            <p className="min-w-0 truncate text-muted">{b.username ? `@${b.username}` : `username ${HIDDEN}`}</p>
+            <p className="min-w-0 truncate text-muted">{usernameText(b.username)}</p>
             <p className="min-w-0 truncate text-muted">{b.phone || `phone ${HIDDEN}`}</p>
           </div>
         )}
@@ -438,7 +468,7 @@ function OrderLine({ o, admin }: { o: SkuOrder; admin: boolean }) {
           width; beside them from md. */}
       <div className="shrink-0 flex gap-1 -ml-2.5 md:ml-0 md:flex-col md:items-end">
         <CopyId id={o.order_id} label="order ID" word="Copy ID" />
-        {admin && b?.phone && <CopyId id={b.phone} label="phone" word="Copy phone" />}
+        {admin && b && copyablePhone(b.phone) && <CopyId id={b.phone} label="phone" word="Copy phone" />}
       </div>
     </li>
   )

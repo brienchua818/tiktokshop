@@ -8763,7 +8763,9 @@ function buyerDetails_(shopId, orderIds) {
       var a = o.recipient_address || {};
       out.byId[String(o.id)] = {
         name: String(a.name || ''),
-        username: String(o.buyer_nickname || ''),
+        // null when TikTok's reply has no buyer_nickname at all (the field is
+        // not sent), '' when it is sent blank (hidden): the screen says which.
+        username: Object.prototype.hasOwnProperty.call(o, 'buyer_nickname') ? String(o.buyer_nickname || '') : null,
         phone: String(a.phone_number || '')
       };
     });
@@ -18832,4 +18834,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'fd8ef37-dirty 2026-12-09';
+var BACKEND_BUILD = '3166553-dirty 2026-12-09';

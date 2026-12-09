@@ -15,7 +15,7 @@ vi.mock('../lib/api', async (orig) => {
   return { ...real, api: { ...real.api, skuOrders: ctl.skuOrders } }
 })
 
-import SkuSummary from './SkuSummary'
+import SkuSummary, { copyablePhone, usernameText } from './SkuSummary'
 import { skuRow, skuTotals } from './skuSummary'
 
 const WIN = {
@@ -157,7 +157,7 @@ describe('the per-SKU table (iPad and up)', () => {
   it('the seven figures, from skuRow, with header help', async () => {
     await render()
     const heads = [...table().querySelectorAll('thead th')].map((th) => th.textContent)
-    expect(heads).toEqual(['SKU', 'Cost S$', 'Total', 'Cxl | Ret', 'Net', 'Price', 'Revenue S$', 'Profit S$', 'Orders'])
+    expect(heads).toEqual(['SKU', 'Cost S$', 'Total', 'Cxl | Ret', 'Net', 'Price', 'Revenue S$', 'Profit S$*', 'Orders'])
     for (const th of [...table().querySelectorAll('thead th[scope="col"]')])
       expect(th.getAttribute('title')).toBeTruthy()
     const a1 = skuRow(DETAIL.variations[0]!)
@@ -184,10 +184,23 @@ describe('the per-SKU table (iPad and up)', () => {
     const t = skuTotals(DETAIL.variations.map(skuRow))
     const cells = [...table().querySelectorAll('tfoot [data-sku-totals] td')].map((td) => td.textContent)
     expect(cells[0]).toBe('Total5 orders')
-    expect(cells.slice(1, 7)).toEqual(['7.80', '7', '1 | 1', '4+1 pending', '13.13', '52.50'])
+    expect(cells.slice(1, 7)).toEqual(['7.80total cost1 no cost', '7', '1 | 1', '4+1 pending', '13.13', '52.50'])
     expect(cells[7]).toContain('1 no cost')
     expect(t.uncosted).toBe(1)
     expect(el.textContent).toContain('profit leaves out 1 SKU with no cost')
+  })
+
+  it('the Total line’s cost says on screen that it is the total cost, not a unit cost (no hover on a touch screen)', async () => {
+    await render()
+    const cell = table().querySelector('tfoot [data-total-cost]')!
+    expect(cell.textContent).toContain('total cost')
+    expect(cell.getAttribute('title')).toBeNull()
+  })
+
+  it('profit says on screen, not only in a tooltip, that it is before freight and delivery', async () => {
+    await render()
+    expect(el.querySelector('[data-freight-note]')!.textContent).toMatch(/^\* Profit is before freight and delivery/)
+    expect(el.querySelector('[data-freight-note]')!.closest('details')).toBeNull()
   })
 
   it('a legend that explains every column', async () => {
@@ -200,7 +213,7 @@ describe('the per-SKU table (iPad and up)', () => {
       'Net sold',
       'Price / unit',
       'Revenue (S$)',
-      'Profit (S$)',
+      'Profit* (S$)',
       'admins only',
     ])
       expect(legend.textContent).toContain(w)
@@ -223,8 +236,14 @@ describe('the per-SKU cards (phones)', () => {
       'Price=10.83',
       'Revenue=32.50',
     ])
+    expect(pairs[6]).toMatch(/^Profit\*=/)
     expect(cards().querySelector('[data-sku-totals]')!.textContent).toContain('Total · 5 orders')
+    const tot = [...cards().querySelectorAll('[data-sku-totals] dl > div')].map(
+      (d) => `${d.querySelector('dt')!.textContent}=${d.querySelector('dd')!.textContent}`,
+    )
+    expect(tot[0]).toBe('Total cost=7.801 no cost')
     expect(cards().textContent).toContain('All money in S$ (SGD)')
+    expect(el.querySelector('[data-freight-note]')).not.toBeNull()
   })
 })
 
@@ -269,6 +288,26 @@ describe('the orders behind a SKU', () => {
       'hidden by TikTokusername hidden by TikTokphone hidden by TikTok',
     )
     expect(lines[1]!.querySelector('button[aria-label^="Copy phone"]')).toBeNull()
+    // The outcome is never cut to "1 refu…" at 320: its line wraps.
+    for (const m of cards().querySelectorAll('[data-order-meta]')) expect(m.className).not.toContain('truncate')
+    expect(lines[1]!.querySelector('[data-outcome]')!.textContent).toBe('1 cancelled')
+  })
+
+  it('a masked phone has no Copy; a username TikTok did not send says so, not "hidden"', async () => {
+    const d = ORDERS('shown')
+    d.orders[0]!.buyer = { name: 'T***e', username: null, phone: '(+65)9***01' }
+    ctl.skuOrders.mockResolvedValue(d)
+    await render(393)
+    await tap(cards().querySelector('[data-sku-row="S1"] button')!)
+    const line = cards().querySelector('[data-order]')!
+    expect(line.querySelector('[data-buyer]')!.textContent).toBe('T***eusername not sent by TikTok(+65)9***01')
+    expect(line.querySelector('button[aria-label^="Copy phone"]')).toBeNull()
+    expect(line.querySelector('button[aria-label^="Copy order ID"]')).not.toBeNull()
+    expect(copyablePhone('(+65)9123-4567')).toBe(true)
+    expect(copyablePhone('')).toBe(false)
+    expect(usernameText('')).toBe('username hidden by TikTok')
+    expect(usernameText(null)).toBe('username not sent by TikTok')
+    expect(usernameText('abc')).toBe('@abc')
   })
 
   it('closing the SKU drops the buyer details from the page; nothing is written to storage', async () => {

@@ -96,6 +96,15 @@ describe('per-SKU summary: cost converted with the Profit tab’s one rate sourc
     expect(r.cost).toBeNull()
     expect(r.profit).toBeNull()
   })
+
+  it('no cost typed and nothing net sold: still "no cost", not a profit of 0.00', () => {
+    const r = skuRow(V({ unit_cost: null, unit_cost_currency: '', sold_units: 0, sold_value: 0, sold_prices: [] }))
+    expect(r.cost).toBeNull()
+    expect(r.profit).toBeNull()
+    // Nothing sold, so it is not "left out" of the totals' profit.
+    expect(skuTotals([r]).uncosted).toBe(0)
+    expect(skuTotals([r]).profit).toBe(0)
+  })
 })
 
 describe('per-SKU profit equals the Profit tab’s formula on the same input', () => {
@@ -167,5 +176,7 @@ describe('the column help', () => {
     expect(COLUMN_HELP[0]!.help).toContain(`S$${RATES.fx.toFixed(2)}`)
     expect(COLUMN_HELP[0]!.help).toContain(`CN¥${RATES.cnyPerSgd.toFixed(2)}`)
     expect(COLUMN_HELP[6]!.help).toContain('7.085%')
+    expect(COLUMN_HELP[6]!.help).toContain('before freight and delivery')
+    expect(COLUMN_HELP[0]!.help).toContain('total cost')
   })
 })

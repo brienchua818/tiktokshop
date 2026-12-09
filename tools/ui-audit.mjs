@@ -984,7 +984,7 @@ async function skuSummaryCheck(page, device, asked, issues, shot) {
       const cut = (n) => n.scrollWidth > n.clientWidth + 1
       if (table) {
         const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
-        const want = ['SKU', 'Cost S$', 'Total', 'Cxl | Ret', 'Net', 'Price', 'Revenue S$', 'Profit S$', 'Orders']
+        const want = ['SKU', 'Cost S$', 'Total', 'Cxl | Ret', 'Net', 'Price', 'Revenue S$', 'Profit S$*', 'Orders']
         if (heads.join('|') !== want.join('|')) found.push(`table heads ${JSON.stringify(heads)}`)
         for (const th of table.querySelectorAll('thead th[scope="col"]')) if (!th.getAttribute('title')) found.push(`column "${th.textContent}" has no explanation`)
         const box = table.parentElement.getBoundingClientRect()
@@ -1011,6 +1011,11 @@ async function skuSummaryCheck(page, device, asked, issues, shot) {
         if (touch && r.height < 43.5) found.push(`"${b.getAttribute('aria-label')}" is ${Math.round(r.height)}px tall, under 44`)
       }
       if (!root.querySelector('[data-sku-legend]')) found.push('no legend for the columns')
+      // Said on screen, not in a tooltip a touch screen never shows (review, 9 Dec).
+      const note = root.querySelector('[data-freight-note]')
+      if (!note || note.closest('details') || !/before freight and delivery/.test(note.textContent) || note.getBoundingClientRect().height < 1) found.push('profit does not say on screen that it is before freight and delivery')
+      const tot = root.querySelector('[data-sku-totals]')
+      if (!tot || !/total cost/i.test(tot.textContent)) found.push('the Total line\'s cost is not labelled "total cost" on screen')
       return { issues: found }
     }, device.touch)
     sum.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
@@ -1029,7 +1034,9 @@ async function skuSummaryCheck(page, device, asked, issues, shot) {
       const ids = panel.querySelectorAll('button[aria-label^="Copy order ID "]')
       const phones = panel.querySelectorAll('button[aria-label^="Copy phone "]')
       if (ids.length !== 3) found.push(`${ids.length} Copy ID buttons for 3 orders`)
-      if (phones.length !== 2) found.push(`${phones.length} Copy phone buttons for 2 phones`)
+      // Three buyers: a whole phone, a masked one ("(+65)9***01": nothing to copy) and none.
+      if (phones.length !== 1) found.push(`${phones.length} Copy phone buttons for 1 unmasked phone`)
+      for (const b of phones) if (b.getAttribute('aria-label').includes('*')) found.push(`Copy offered for a masked phone: ${b.getAttribute('aria-label')}`)
       if (!/hidden by TikTok/.test(panel.textContent)) found.push('a blank buyer field does not say "hidden by TikTok"')
       const buttons = [...panel.querySelectorAll('button')]
       const rects = buttons.map((b) => b.getBoundingClientRect())
@@ -1051,6 +1058,16 @@ async function skuSummaryCheck(page, device, asked, issues, shot) {
           if (ir && ir.right > br.left + 0.5 && br.right > ir.left + 0.5 && ir.bottom > br.top + 0.5 && br.bottom > ir.top + 0.5) found.push(`order ID ${id.textContent} is drawn under "${b.textContent}"`)
         }
         if (id && (id.scrollWidth > id.clientWidth + 1 || id.textContent !== line.getAttribute('data-order'))) found.push(`order ID ${line.getAttribute('data-order')} is cut short`)
+        // The outcome (sold, cancelled, refunded, awaiting payment) whole: an
+        // ellipsis is allowed elsewhere, not on the word that says what happened.
+        const meta = line.querySelector('[data-order-meta]')
+        const out = line.querySelector('[data-outcome]')
+        if (!meta || !out) found.push(`order ${line.getAttribute('data-order')} shows no outcome`)
+        else {
+          const mr = meta.getBoundingClientRect()
+          const or = out.getBoundingClientRect()
+          if (meta.scrollWidth > meta.clientWidth + 1 || getComputedStyle(meta).textOverflow === 'ellipsis' || or.right > mr.right + 0.5 || or.width < 1) found.push(`order ${line.getAttribute('data-order')}: outcome "${out.textContent}" is cut off`)
+        }
       }
       return { issues: found }
     }, device.touch)

@@ -43,11 +43,15 @@ export interface SkuRow {
   revenue: number
   /** S$ per net unit, or null when nothing is net sold. */
   price: number | null
-  /** S$, or null when no cost is typed (and something sold). */
+  /** S$, or null when no cost is typed ("no cost", whether or not anything sold). */
   profit: number | null
 }
 
 export interface SkuTotals {
+  /**
+   * What the NET UNITS cost, S$ (unit cost × net, summed): not a unit cost,
+   * so the screen labels it "total cost". Leaves out the uncosted SKUs.
+   */
   cost: number | null
   /** SKUs with net sales and no cost: their profit is missing from `profit`. */
   uncosted: number
@@ -111,7 +115,7 @@ export function skuRow(v: VariationTotals): SkuRow {
     net,
     revenue: r2(revenue),
     price: net ? revenue / net : null,
-    profit: hasCost ? r2(skuProfit(prices, v.unit_cost as number, cur)) : net ? null : 0,
+    profit: hasCost ? r2(skuProfit(prices, v.unit_cost as number, cur)) : null,
   }
 }
 
@@ -146,6 +150,14 @@ export function sgd(n: number | null): string {
   return `${n < 0 ? '−' : ''}S$${s}`
 }
 
+/**
+ * Said on screen under the table and the cards, not only in a tooltip
+ * (review, 9 Dec): phones have no hover, and without it the figure reads as
+ * the Profit tab's, which takes freight and delivery off.
+ */
+export const FREIGHT_NOTE =
+  'Profit is before freight and delivery: they are not recorded per variation, so this reads higher than the Profit tab for the same product.'
+
 const pct = (x: number) => `${+(x * 100).toFixed(3)}%`
 
 /** What each column means, for the header tooltips and the legend. One list, so they cannot differ; rates read from RATES. */
@@ -159,7 +171,7 @@ export const COLUMN_HELP: {
     key: 'cost',
     label: 'Cost (S$)',
     short: 'Cost',
-    help: `Unit cost typed on the variation, converted to S$ at the Profit tab’s rates (US$1 = S$${RATES.fx.toFixed(2)}, S$1 = CN¥${RATES.cnyPerSgd.toFixed(2)}). “no cost” when none was typed.`,
+    help: `Unit cost typed on the variation, converted to S$ at the Profit tab’s rates (US$1 = S$${RATES.fx.toFixed(2)}, S$1 = CN¥${RATES.cnyPerSgd.toFixed(2)}). “no cost” when none was typed. On the Total line it is the total cost: unit cost × net units, added up over the SKUs that have a cost.`,
   },
   {
     key: 'gross',
@@ -193,8 +205,8 @@ export const COLUMN_HELP: {
   },
   {
     key: 'profit',
-    label: 'Profit (S$)',
+    label: 'Profit* (S$)',
     short: 'Profit',
-    help: `As the Profit tab works it out when we host: price less ${pct(RATES.gst)} GST, commission ${pct(RATES.commission)}, LIVE Xtra ${pct(RATES.liveXtra)}, transaction ${pct(RATES.transaction)}, cashback ${pct(RATES.cashback)} (cap S$${RATES.cashbackCap}), and the cost plus ${pct(RATES.agent)} agent; each unit at the price it sold for. Freight and delivery are not recorded per variation, so they are not taken off.`,
+    help: `As the Profit tab works it out when we host: price less ${pct(RATES.gst)} GST, commission ${pct(RATES.commission)}, LIVE Xtra ${pct(RATES.liveXtra)}, transaction ${pct(RATES.transaction)}, cashback ${pct(RATES.cashback)} (cap S$${RATES.cashbackCap}), and the cost plus ${pct(RATES.agent)} agent; each unit at the price it sold for. ${FREIGHT_NOTE}`,
   },
 ]

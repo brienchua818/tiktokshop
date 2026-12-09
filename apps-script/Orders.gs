@@ -1507,7 +1507,9 @@ function buyerDetails_(shopId, orderIds) {
       var a = o.recipient_address || {};
       out.byId[String(o.id)] = {
         name: String(a.name || ''),
-        username: String(o.buyer_nickname || ''),
+        // null when TikTok's reply has no buyer_nickname at all (the field is
+        // not sent), '' when it is sent blank (hidden): the screen says which.
+        username: Object.prototype.hasOwnProperty.call(o, 'buyer_nickname') ? String(o.buyer_nickname || '') : null,
         phone: String(a.phone_number || '')
       };
     });

@@ -121,6 +121,8 @@ describe('the write list mirrors the backend', () => {
       'addListing', 'saveSku', 'pushSku', 'setRole', 'hideListing',
       'setStock', 'setPrice', 'setCost', 'reserveIdentifier', 'removeVariation', 'restoreVariation',
       'wordPadEdit',
+      'saveFactory', 'saveTrip', 'activateTrip', 'changeListingFactory', 'lockListings',
+      'migrateFactoryTrips', 'rebuildFactoriesView',
     ]) {
       const err = await api
         .call(a, { body: {}, timeoutMs: 1 })

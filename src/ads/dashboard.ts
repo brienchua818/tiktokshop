@@ -1,11 +1,13 @@
 import { blendedProfitRoi, contribution, daysLeft, profitRoi, roas } from './metrics'
 import { checkBudget, checkTurnOn } from './rules'
-import { addDays, sgDate } from './mock'
+import { addDays, hourShare, sgDate } from './mock'
+import { HOURLY_CHART_MAX_MS, resolveWindow, windowProblem, type LiveWindow } from './window'
 import {
   ADS_SHOPS,
   type AdsShopKey,
   type AdsSource,
   type GmvMaxCampaign,
+  type GmvMaxHourlyReportRow,
   type GmvMaxReportRow,
   type MarginSource,
   type OperationStatus,
@@ -19,16 +21,21 @@ import {
  * tile, card and test agrees on what "ROAS" or "contribution" means.
  */
 
-export type AdsRange = 'today' | '7d' | '30d'
-export const RANGES: { id: AdsRange; label: string; days: number }[] = [
+/** The whole-day periods, and 'live': a window of the owner's choosing (window.ts). */
+export type AdsRange = 'today' | '7d' | '30d' | 'live'
+export type DayRange = Exclude<AdsRange, 'live'>
+export const RANGES: { id: DayRange; label: string; days: number }[] = [
   { id: 'today', label: 'Today', days: 1 },
   { id: '7d', label: '7 days', days: 7 },
   { id: '30d', label: '30 days', days: 30 },
 ]
+/** The Period control's segments, in order. */
+export const PERIODS: { id: AdsRange; label: string }[] = [...RANGES.map(({ id, label }) => ({ id, label })), { id: 'live', label: 'Live' }]
 
 export type FullSource = AdsSource & ShopSalesSource & MarginSource
 
 export interface DayPoint {
+  /** "YYYY-MM-DD" for a day; "YYYY-MM-DD HH:00" for an hour (Singapore time). */
   date: string
   spend: number
   revenue: number
@@ -72,8 +79,11 @@ export interface Dashboard {
   end: string
   shops: ShopView[]
   totals: Figures & { shopGmv: number; profitRoi: number | null; contribution: number | null }
-  /** The chart: seven days for Today and 7 days, thirty for 30 days. */
+  /** The chart: seven days for Today and 7 days, thirty for 30 days; a Live window's hours (or days, past 48 h). */
   series: DayPoint[]
+  seriesUnit: 'day' | 'hour'
+  /** For Live: the instants read, and whether the end was "now". */
+  window?: { from: number; to: number; now: boolean }
   checkedAt: number
 }
 
@@ -97,7 +107,7 @@ function figures(rows: GmvMaxReportRow[]): Figures {
 
 const dayOf = (r: GmvMaxReportRow) => r.dimensions.stat_time_day.slice(0, 10)
 
-export function rangeDates(range: AdsRange, today: string): { start: string; end: string; chartStart: string } {
+export function rangeDates(range: DayRange, today: string): { start: string; end: string; chartStart: string } {
   const days = RANGES.find((r) => r.id === range)?.days ?? 1
   return { start: addDays(today, -(days - 1)), end: today, chartStart: addDays(today, range === '30d' ? -29 : -6) }
 }
@@ -107,7 +117,12 @@ export async function loadDashboard(
   shops: AdsShopKey[],
   range: AdsRange,
   now: number = Date.now(),
+  live?: LiveWindow,
 ): Promise<Dashboard> {
+  if (range === 'live') {
+    if (!live) throw new Error('Choose the live window first.')
+    return loadLive(source, shops, live, now)
+  }
   const today = sgDate(now)
   const { start, end, chartStart } = rangeDates(range, today)
   const balanceFrom = addDays(today, -7)
@@ -156,9 +171,13 @@ export async function loadDashboard(
       }
     }),
   )
+  return { range, start, end, ...combine(views), seriesUnit: 'day', checkedAt: now }
+}
+
+/** Every shop together: the totals and the chart, from the shops' own. */
+function combine(views: ShopView[]): Pick<Dashboard, 'shops' | 'totals' | 'series'> {
   // Always in HZ, TM, PM order, whatever order the accounts came back in.
   views.sort((x, y) => ADS_SHOPS.findIndex((s) => s.key === x.shop) - ADS_SHOPS.findIndex((s) => s.key === y.shop))
-
   const spend = views.reduce((s, v) => s + v.range.spend, 0)
   const revenue = views.reduce((s, v) => s + v.range.revenue, 0)
   const orders = views.reduce((s, v) => s + v.range.orders, 0)
@@ -169,9 +188,6 @@ export async function loadDashboard(
     revenue: views.reduce((s, v) => s + (v.series[i]?.revenue ?? 0), 0),
   }))
   return {
-    range,
-    start,
-    end,
     shops: views,
     totals: {
       spend,
@@ -183,6 +199,105 @@ export async function loadDashboard(
       contribution: contribution(revenue, shopGmv),
     },
     series,
+  }
+}
+
+/** The instant an hourly row's hour began ("YYYY-MM-DD HH:00:00", Singapore). */
+export function hourStart(row: GmvMaxHourlyReportRow): number {
+  const t = row.dimensions.stat_time_hour
+  return Date.parse(`${t.slice(0, 10)}T${t.slice(11, 13)}:00:00Z`) - 8 * 3600_000
+}
+
+/** Hourly rows, each counted for the part of its hour inside [from, to). */
+function windowFigures(rows: { row: GmvMaxHourlyReportRow; share: number }[]): Figures {
+  let spend = 0
+  let revenue = 0
+  let orders = 0
+  for (const { row, share } of rows) {
+    spend += metric(row.metrics.cost) * share
+    revenue += metric(row.metrics.gross_revenue) * share
+    orders += metric(row.metrics.orders) * share
+  }
+  spend = Math.round(spend * 100) / 100
+  revenue = Math.round(revenue * 100) / 100
+  return { spend, revenue, orders: Math.round(orders), roas: roas(spend, revenue) }
+}
+
+/**
+ * The Live window: every tile, shop, campaign and the chart for exactly
+ * [from, to), from TikTok's hourly report. An hour the window covers in part
+ * counts in part, by the minute (hourShare): the report goes no finer.
+ */
+async function loadLive(source: FullSource, shops: AdsShopKey[], live: LiveWindow, now: number): Promise<Dashboard> {
+  const problem = windowProblem(live, now)
+  if (problem) throw new Error(problem)
+  if (!source.reportHourly || !source.totalGmvBetween) throw new Error('This source has no hourly figures, so it cannot show a live window.')
+  const { from, to } = resolveWindow(live, now)
+  const today = sgDate(now)
+  const start = sgDate(from)
+  const end = sgDate(to - 1)
+  const balanceFrom = addDays(today, -7)
+  const hourly = to - from <= HOURLY_CHART_MAX_MS
+  const accounts = (await source.accounts()).filter((a) => shops.includes(a.shop_key))
+
+  const views = await Promise.all(
+    accounts.map(async (a): Promise<ShopView> => {
+      const [campaigns, hours, days, bal, shopGmv] = await Promise.all([
+        source.campaigns(a.advertiser_id),
+        source.reportHourly!(a.advertiser_id, start, end),
+        source.report(a.advertiser_id, balanceFrom, today),
+        source.balance(a.advertiser_id),
+        source.totalGmvBetween!(a.shop_key, from, to),
+      ])
+      const inside = hours
+        .map((row) => ({ row, at: hourStart(row), share: hourShare(hourStart(row), from, to, now) }))
+        .filter((x) => x.share > 0)
+      const range_ = windowFigures(inside)
+      const margin = source.margin(a.shop_key)
+      const dailySpend = figures(days.filter((r) => dayOf(r) >= balanceFrom && dayOf(r) < today)).spend / 7
+      const balance = metric(bal.balance)
+      const series: DayPoint[] = []
+      if (hourly) {
+        for (let h = Math.floor(from / 3600_000) * 3600_000; h < to; h += 3600_000) {
+          const f = windowFigures(inside.filter((x) => x.at === h))
+          series.push({ date: `${sgDate(h)} ${String(new Date(h + 8 * 3600_000).getUTCHours()).padStart(2, '0')}:00`, spend: f.spend, revenue: f.revenue })
+        }
+      } else {
+        for (let d = start; d <= end; d = addDays(d, 1)) {
+          const f = windowFigures(inside.filter((x) => x.row.dimensions.stat_time_hour.startsWith(d)))
+          series.push({ date: d, spend: f.spend, revenue: f.revenue })
+        }
+      }
+      return {
+        shop: a.shop_key,
+        brand: ADS_SHOPS.find((s) => s.key === a.shop_key)?.brand ?? a.shop_key,
+        advertiser_id: a.advertiser_id,
+        balance,
+        dailySpend,
+        daysLeft: daysLeft(balance, dailySpend),
+        range: range_,
+        shopGmv,
+        margin,
+        profitRoi: profitRoi(range_.spend, range_.revenue, margin),
+        contribution: contribution(range_.revenue, shopGmv),
+        campaigns: campaigns.map((c) => ({
+          shop: a.shop_key,
+          advertiser_id: a.advertiser_id,
+          campaign: c,
+          today: figures(days.filter((r) => r.dimensions.campaign_id === c.campaign_id && dayOf(r) === today)),
+          range: windowFigures(inside.filter((x) => x.row.dimensions.campaign_id === c.campaign_id)),
+        })),
+        series,
+      }
+    }),
+  )
+  return {
+    range: 'live',
+    start,
+    end,
+    ...combine(views),
+    seriesUnit: hourly ? 'hour' : 'day',
+    window: { from, to, now: live.to === 'now' },
     checkedAt: now,
   }
 }

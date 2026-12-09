@@ -9,6 +9,7 @@ import PasteButton, { listingIdFrom } from '../ui/PasteButton'
 import CopyId from '../ui/CopyId'
 import { useSkin } from '../lib/skin'
 import { leaveCameraScreens } from '../capture/warmCamera'
+import { TripPill } from '../factory/ActiveTrip'
 
 /**
  * Pick the factory livestream to list against, or add a new one.
@@ -493,7 +494,11 @@ function AddListing({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2">
-          <p className="text-sm font-semibold text-fg flex-1">Add a listing</p>
+          <p className="text-sm font-semibold text-fg flex-1 min-w-0">
+            Add a listing
+            {/* Its "(letter)" is read through this trip's letters when it is added, then locked. */}
+            <TripPill className="ml-2 align-middle" />
+          </p>
           <button
             onClick={onClose}
             className="min-h-11 min-w-11 -mr-1 inline-flex items-center justify-center text-muted hover:text-fg"

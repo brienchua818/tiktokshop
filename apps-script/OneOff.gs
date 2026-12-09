@@ -13,12 +13,12 @@
  * -----
  * - ONE_OFF_JOB names the job, and its `kind` says which: 'manuPrices' (done,
  *   kept dormant below), 'renamePrefix', 'orderLookup', 'findProducts'
- *   (read-only), 'codeListing', 'seedSkuCosts', 'fixCostCurrency' or 'scopeCheck'
- *   (read-only). ONE_OFF_JOB may be one job or a list run in order. A run
- *   records its id in the one Script Property ONE_OFF_DONE (a comma-joined
- *   list of ids) BEFORE doing anything, so a job runs at most once, even if it
- *   dies half way. A fresh id runs it again. Set ONE_OFF_JOB to null when
- *   nothing is pending.
+ *   (read-only), 'codeListing', 'seedSkuCosts', 'factoryTrips', 'fixCostCurrency',
+ *   'scopeCheck' (read-only) or 'sisterExport' (read-only on the sisters).
+ *   ONE_OFF_JOB may be one job or a list run in order. A run records its id
+ *   in the one Script Property ONE_OFF_DONE (a comma-joined list of ids) BEFORE doing anything, so a job runs at most
+ *   once, even if it dies half way. A fresh id runs it again. Set ONE_OFF_JOB
+ *   to null when nothing is pending.
  * - Everything it finds or does goes to the Log tab (actor 'one-off', action
  *   the job id), where it can be read without the editor.
  * - mode 'preview' only reads TikTok and the Sheet. mode 'apply' writes, and
@@ -78,6 +78,17 @@ var ONE_OFF_JOB = [{
   cost: '5', from: 'SGD', to: 'USD'
 }, {
   kind: 'scopeCheck', id: 'scope-check-2026-12-10b', mode: 'preview', shop: 'ALL'
+}, {
+  // Read-only on the sister projects (Factory Trips release, 10 Dec): the four
+  // files Brien edited by hand in the editor, as the editor shows them, into
+  // one private Drive file so they can be diffed and kept. See kind
+  // 'sisterExport' below.
+  kind: 'sisterExport', id: 'sister-export-2026-12-10', mode: 'preview', shop: '',
+  name: 'Sister live export 2026-12-10 (do not share)',
+  files: {
+    '1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM': ['Code', 'PageJtReprint'],
+    '1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER': ['AppJs', 'Index']
+  }
 }];
 /**
  * The ids of the jobs that have run, comma-joined, newest last. It held one id
@@ -351,16 +362,20 @@ function runOneOffJobOnce_(job) {
       if (job.kind === 'seedSkuCosts') return { status: 'claimed' };
       // Read-only, a dozen TikTok round trips: no lock held for them either.
       if (job.kind === 'scopeCheck') return { status: 'claimed' };
+      // Read-only, two Apps Script API reads and one Drive file: no lock either.
+      if (job.kind === 'sisterExport') return { status: 'claimed' };
       if (job.kind === 'manuPrices') return manuJob_(job);
       if (job.kind === 'orderLookup') return orderLookup_(job);
       if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
       if (job.kind === 'codeListing') return job.mode === 'apply' ? codeApply_(job) : codePreview_(job);
+      if (job.kind === 'factoryTrips') return factoryTripsJob_(job);
       if (job.kind === 'fixCostCurrency') return fixCostCurrency_(job);
       logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
       return { status: 'refused' };
     });
     if (result && result.status === 'claimed') {
       if (job.kind === 'scopeCheck') return scopeCheck_(job);
+      if (job.kind === 'sisterExport') return sisterExport_(job);
       return job.kind === 'seedSkuCosts' ? seedSkuCosts_(job) : findProducts_(job);
     }
     return result;
@@ -368,6 +383,27 @@ function runOneOffJobOnce_(job) {
     try { logEvent_('one-off', job.id, shop, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000); } catch (ignored) { /* never throw */ }
     return { status: 'error' };
   }
+}
+
+// ── kind 'factoryTrips' ──────────────────────────────────────────────────
+/**
+ * The factory trips migration (docs/factory-trips.md section 6) as a one-off,
+ * for when it should run from the deploy trigger rather than the app's
+ * "Migrate India Dec 2026" button. Same function, same rules: 'preview' is
+ * the dry run (writes nothing), 'apply' writes, and running it again adds
+ * nothing. Job: { kind: 'factoryTrips', id, mode: 'preview' | 'apply' }.
+ * Runs under the lock runOneOffJob_ already holds.
+ */
+function factoryTripsJob_(job) {
+  var apply = job.mode === 'apply';
+  var r = migrateFactoryTrips_(!apply, 'one-off');
+  logEvent_('one-off', job.id, '', (apply ? 'applied' : 'preview') + ': trip ' + r.trip_id + (r.trip_created ? ' (new)' : '') +
+    ', factories ' + r.factories_created.length + ' new / ' + r.factories_reused.length + ' reused, letters ' + r.letters_added.length +
+    (r.letters_conflicting.length ? ' (conflicting: ' + r.letters_conflicting.join('; ') + ')' : '') +
+    ', locks ' + r.locks_added + ', pins ' + r.pins_added + ', already ' + r.already_locked + ', no letter ' + r.no_letter +
+    (r.activated ? ', activated' : r.active_other ? ', ' + r.active_other + ' stays active' : '') +
+    ', mismatches ' + r.verify_mismatches.length, r.ok ? 'ok' : 'warn', 2000);
+  return { status: apply ? 'applied' : 'previewed', result: r };
 }
 
 // ── kind 'orderLookup' (read-only) ───────────────────────────────────────
@@ -1800,4 +1836,94 @@ function scopeCheck_(job) {
     }
   });
   return out;
+}
+
+// ── kind 'sisterExport' (read-only on the sister projects) ──────────────
+/**
+ * The live source of named files in the sister projects (Scheduler, AWB
+ * Generator), as the editor shows them (the project's HEAD content), into ONE
+ * new plain-text Drive file, private to the script owner. Each file starts
+ * with a line "===== <project>/<file>.<gs|html|json> =====".
+ *
+ * Why: sister-deploy reported hand edits (TS-SIS-35) that must be kept when
+ * the next build goes out; they have to be read exactly to be merged.
+ *
+ * Never writes to a sister project. Only SISTER_ALLOWED projects are read.
+ * The Log gets the Drive file id and, per file, its byte count and sha256 of
+ * the text as exported: never the content. Anything that looks like a secret
+ * (app_secret=..., sk-..., a private key, an OAuth access token) is replaced
+ * with [REDACTED] in the export and counted in the Log ("redacted N").
+ *
+ * Job: { kind: 'sisterExport', id, name, files: { <scriptId>: [fileName, ...] } }
+ */
+var SISTER_EXPORT_SECRETS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /(app_secret|client_secret|api_secret|access_token|refresh_token)(["']?\s*[=:]\s*["']?)[A-Za-z0-9._\/+-]{8,}/gi,
+  /\bsk-[A-Za-z0-9_-]{16,}/g,
+  /\bya29\.[A-Za-z0-9._-]{20,}/g
+];
+
+/** `text` with anything that looks like a secret replaced; { text, count }. */
+function sisterExportRedact_(text) {
+  var count = 0;
+  var out = String(text == null ? '' : text);
+  SISTER_EXPORT_SECRETS.forEach(function (re) {
+    out = out.replace(re, function (m, name, sep) {
+      count++;
+      // Without groups the 2nd argument is the offset (a number): replace it all.
+      return typeof name === 'string' ? name + sep + '[REDACTED]' : '[REDACTED]';
+    });
+  });
+  return { text: out, count: count };
+}
+
+function sisterExportExt_(type) {
+  return type === 'SERVER_JS' ? 'gs' : type === 'HTML' ? 'html' : type === 'JSON' ? 'json' : String(type || 'txt').toLowerCase();
+}
+
+function sisterExport_(job) {
+  var log = function (detail, result) { logEvent_('one-off', job.id, '', detail, result, 1000); };
+  try {
+    var want = job.files || {};
+    var ids = Object.keys(want);
+    if (!ids.length || !ids.every(sisterAllowed_)) {
+      log('NOTHING READ: every project must be one of the sister projects (SISTER_ALLOWED).', 'refused');
+      return { status: 'refused' };
+    }
+    var parts = [], stats = [], missing = [], redacted = 0;
+    ids.forEach(function (scriptId) {
+      var project = SISTER_ALLOWED[scriptId];
+      var files;
+      try {
+        files = sisterContent_({ scriptId: scriptId });
+      } catch (e) {
+        missing.push(project + ' (not read: ' + String((e && e.message) || e).slice(0, 200) + ')');
+        return;
+      }
+      (want[scriptId] || []).forEach(function (name) {
+        var f = files.filter(function (x) { return x.name === name; })[0];
+        if (!f) { missing.push(project + '/' + name); return; }
+        var r = sisterExportRedact_(f.source);
+        redacted += r.count;
+        var label = project + '/' + name + '.' + sisterExportExt_(f.type);
+        parts.push('===== ' + label + ' =====\n' + r.text + (/\n$/.test(r.text) ? '' : '\n'));
+        stats.push(label + ' ' + bytesOfText_(r.text) + ' B sha256 ' + textSha256_(r.text) +
+          (r.count ? ' (redacted ' + r.count + ')' : ''));
+      });
+    });
+    if (!parts.length) {
+      log('NOTHING EXPORTED: ' + (missing.join('; ') || 'no files named'), 'error');
+      return { status: 'error', missing: missing };
+    }
+    var file = DriveApp.createFile(String(job.name || ('Sister live export ' + job.id + ' (do not share)')),
+      parts.join(''), 'text/plain');
+    var fileId = file.getId();
+    log('Drive file ' + fileId + ': ' + stats.length + ' files. ' + stats.join('; ') + '.', 'ok');
+    if (redacted) log('redacted ' + redacted, 'warn');
+    if (missing.length) log('missing: ' + missing.join('; '), 'warn');
+    return { status: missing.length ? 'partial' : 'exported', fileId: fileId, files: stats.length, redacted: redacted, missing: missing };
+  } catch (e) {
+    try { log('failed: ' + (e && e.message ? e.message : e), 'error'); } catch (ignored) { /* never throw */ }
+    return { status: 'error' };
+  }
 }

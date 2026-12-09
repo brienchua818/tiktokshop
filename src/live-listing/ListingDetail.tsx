@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, retryRead, type ListingState, type VariantStyle } from '../lib/api'
+import { api, retryRead, type ListingFactory, type ListingState, type VariantStyle } from '../lib/api'
 import { activePrefixFrom, formatIdentifier, nextIdentifier, parseIdentifier, pickNext } from '../lib/identifiers'
 import {
   validateVariantName,
@@ -58,6 +58,8 @@ import {
   previousDetails,
   type PrevDetails,
 } from './PrevFill'
+import FactoryChip from '../factory/FactoryChip'
+import { TripPill, useActiveTrip } from '../factory/ActiveTrip'
 
 /**
  * Build SKUs against one factory stream.
@@ -387,6 +389,9 @@ export default function ListingDetail({
         <ListingPill status={productStatus} />
       </div>
 
+      {/* Its factory (factory trips, 9 Dec), once the backend has locks. */}
+      <ListingFactoryLine listingId={listing.listing_id} title={listingName} />
+
       {/* The daily cap is surfaced before it bites. New shops are limited to
           100 uploads a day, which a 200-SKU stream would hit at item 101.
           Only warned on a number we actually know: without server-side push
@@ -504,6 +509,44 @@ export default function ListingDetail({
 
       {/* Clears the fixed List bar this screen adds. */}
       <BarSpacer />
+    </div>
+  )
+}
+
+/**
+ * The listing's factory under its title: the chip the Orders screen shows,
+ * read once when the listing opens. Silent on any failure and on a backend
+ * without factory locks — listing must never wait on it.
+ */
+function ListingFactoryLine({ listingId, title }: { listingId: string; title: string }) {
+  const [info, setInfo] = useState<ListingFactory | null>(null)
+  // The trip whose letters a new "(A)" is read through: seen before anything locks.
+  const trip = useActiveTrip()
+  useEffect(() => {
+    let live = true
+    if (!listingId || typeof api.listingFactories !== 'function') return
+    api
+      .listingFactories({ listing_ids: [listingId] })
+      .then((r) => {
+        if (live && r && r.source === 'truth' && r.listings?.[0]) setInfo(r.listings[0])
+      })
+      .catch(() => {
+        /* no chip: the listing works the same */
+      })
+    return () => {
+      live = false
+    }
+  }, [listingId])
+  if (!info && !trip.known) return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 -mt-2 min-w-0" data-listing-factory-row>
+      {info && (
+        <span className="flex items-center gap-2 min-w-0 max-w-full">
+          <span className="text-xs text-muted shrink-0">Factory</span>
+          <FactoryChip listingId={listingId} info={info} title={title} onChanged={setInfo} />
+        </span>
+      )}
+      <TripPill className={info ? '' : 'my-1'} />
     </div>
   )
 }

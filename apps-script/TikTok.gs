@@ -422,12 +422,14 @@ function ttParse_(res) {
  * ACTIVATE and its siblings only: a draft or a deleted product is not something
  * a livestream can add variations to, and offering one is offering a dead end.
  */
-function ttSearchProducts_(prefix, pageToken) {
+function ttSearchProducts_(prefix, pageToken, status) {
   var query = { page_size: '50' };
   if (pageToken) query.page_token = pageToken;
 
+  // `status`: ACTIVATE unless a caller asks for another (the one-off product
+  // finder, OneOff.gs, also looks at listings that are not live).
   var r = ttFetch_(prefix, 'post', '/product/202502/products/search', query, {
-    status: 'ACTIVATE'
+    status: status || 'ACTIVATE'
   });
   if (r.code !== 0) throw fail_('TS-TT-07', ttReason_(r) || 'Could not read products from TikTok.');
 

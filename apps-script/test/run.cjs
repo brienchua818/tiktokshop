@@ -6622,11 +6622,13 @@ const PRICE_CASES = [
     id: o.id, seller_sku: o.seller || '',
     price: { sale_price: o.price, currency: 'SGD' },
     inventory: [{ warehouse_id: 'W1', quantity: o.qty }],
-    sales_attributes: [{ id: '100089', name: 'Design', value_id: 'v' + o.id,
-      value_name: o.name || ((o.seller || 'SC') + ' item'), sku_img: { uri: 'img' + o.id } }],
+    sales_attributes: [{ id: '100089', name: 'Design', value_id: o.vid || 'v' + o.id,
+      value_name: o.name || ((o.seller || 'SC') + ' item'), sku_img: o.noImg ? undefined : { uri: 'img' + o.id } }]
+      // Seller Center's further attributes (Color + Size), when a test gives them.
+      .concat(o.extra || []),
   })
   const product = (v) => ({ code: 0, data: {
-    id: 'P1', title: 'Stream', status: v.status, main_images: [{ uri: 'main' }], skus: v.skus.map(rawSku),
+    id: 'P1', title: v.title || 'Stream', status: v.status, main_images: [{ uri: 'main' }], skus: v.skus.map(rawSku),
   } })
   const each = (body, fn) => body.skus.forEach((sent) =>
     [tt.v1, tt.v2].forEach((v) => v && v.skus.forEach((x) => { if (x.id === sent.id) fn(x, sent) })))
@@ -6651,6 +6653,19 @@ const PRICE_CASES = [
       return product(tt.v2)
     }
     if (where === '/product/202309/images/upload') return { code: 0, data: { uri: 'tos-img' } }
+    // Any other product read: one the test gave (tt.others), or not found.
+    const other = where.match(/^\/product\/202309\/products\/(\d+|P\d+)$/)
+    if (other) {
+      tt.reads++
+      const v = (tt.others || {})[other[1]]
+      return v ? product(v) : { code: 12052001, message: 'product not found' }
+    }
+    // Search Products is a read, whatever its method.
+    if (where === '/product/202502/products/search') {
+      const token = (url.match(/[?&]page_token=([^&]*)/) || [])[1] || ''
+      tt.searches.push({ token: decodeURIComponent(token), body })
+      return tt.search ? tt.search(decodeURIComponent(token), body) : { code: 0, data: { products: [] } }
+    }
     tt.writes.push({ path: where, body })
     if (where.endsWith('/prices/update')) return tt.onPrice(body)
     if (where.endsWith('/inventory/update')) return tt.onInventory(body)
@@ -6672,6 +6687,20 @@ const PRICE_CASES = [
   const blank = () => ({ getValues: () => [[]], setValue() {}, setValues() { return this }, setFontWeight() { return this }, clearContent() { return this } })
   const tab = (name) => {
     if (name === 'Log') return { appendRow: (r) => logRows.push(r), getLastRow: () => 1, getLastColumn: () => 6, getRange: blank }
+    if (name === 'Listings') {
+      return {
+        getLastRow: () => tt.listingRows.length + 1,
+        getLastColumn: () => gs.__realHeaders.Listings.length,
+        getRange: (r, c, nr, nc) => ({
+          getValues: () => (r === 1 ? [gs.__realHeaders.Listings.slice()]
+            : tt.listingRows.slice(r - 2, r - 2 + (nr || 1)).map((x) => x.slice(c - 1, c - 1 + (nc || 1)))),
+          setValues(vals) { if (r > 1) vals.forEach((v) => tt.listingRows.push(v.slice())); return this },
+          setValue: (v) => { tt.listingRows[r - 2][c - 1] = v },
+          setFontWeight() { return this }, clearContent() { return this },
+        }),
+        appendRow: () => {},
+      }
+    }
     if (name !== 'SKUs') return { getLastRow: () => 1, getLastColumn: () => 1, getRange: blank, appendRow: () => {} }
     return {
       getLastRow: () => skuRows.length + 1,
@@ -6707,9 +6736,10 @@ const PRICE_CASES = [
   const setup = (o = {}) => {
     const v2 = o.v2 || [A1, B2, SC]
     tt = {
-      v2: { status: o.v2status || 'ACTIVATE', skus: copy(v2) },
-      v1: o.v1 === null ? null : { status: o.v1status || 'ACTIVATE', skus: copy(o.v1 || v2) },
-      reads: 0, writes: [], appended: [], events: [],
+      v2: { status: o.v2status || 'ACTIVATE', skus: copy(v2), title: o.title },
+      v1: o.v1 === null ? null : { status: o.v1status || 'ACTIVATE', skus: copy(o.v1 || v2), title: o.title },
+      reads: 0, writes: [], appended: [], events: [], searches: [], search: o.search || null,
+      listingRows: (o.listings || []).map((r) => gs.__realHeaders.Listings.map((h) => (r[h] === undefined ? '' : r[h]))),
       onPrice: o.onPrice || priceBoth,
       onInventory: o.onInventory || setQty,
       onEdit: o.onEdit || null,
@@ -6717,6 +6747,7 @@ const PRICE_CASES = [
     skuRows = (o.rows || ROWS).map(asRow)
     logRows = []
     gs.__setHeaders('SKUs', HEAD)
+    gs.__setHeaders('Listings', gs.__realHeaders.Listings)
     gs.__setSheetImpl(tab)
     gs.invalidateRead_()
     cacheState.store = {}
@@ -8492,8 +8523,10 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: no job is left pending', () => {
-      eq(gs.__lookup('ONE_OFF_JOB'), null)
+    check('one-off: the pending job is the read-only door knob finder', () => {
+      const job = gs.__lookup('ONE_OFF_JOB')
+      eq([job.kind, job.id, job.mode, job.shop], ['findProducts', 'find-door-knob-2026-12-09-1', 'preview', 'HZ'])
+      eq(job.keywords, ['door knob', 'doorknob', 'knob', 'door handle'])
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {
@@ -8685,6 +8718,238 @@ const PRICE_CASES = [
         { order_id: 'o1', listing_id: 'P1', seller_sku: 'JP6', sku_id: '9106', sale_price: '8', status: 'DELIVERED', quantity: 2 },
       ], {}, () => ({ costs: { F6: { cost: 3, currency: 'SGD' } }, rows: [{ tiktok_sku_id: '9106', identifier: 'F6' }] }))
       eq(listings[0].cost_total, { amount: 6, currency: 'SGD', costed_units: 2, units: 2 })
+    })
+
+    // ── one-off: code a Seller Center listing H1..HN and prefix its title (door knob, 9 Dec) ──
+
+    const KTITLE = 'Door Knob Premium Brass and Crystal Handles for Interior Doors'
+    const K1 = { id: '7001', seller: '', name: 'Brass Door Knob Round', price: '25.00', qty: 3 }
+    const K2 = { id: '7002', seller: 'DK-2', name: 'A4 Black Door Knob', price: '28.00', qty: 0 }
+    const K3 = { id: '7003', seller: '', name: 'Crystal Knob', price: '30.00', qty: 5 }
+    const CODES = { 7001: 1, 7002: 2, 7003: 3 }
+    const CJOB = (o = {}) => Object.assign({
+      kind: 'codeListing', id: 'code-' + Math.random(), mode: 'apply', shop: 'HZ', listingId: 'P1',
+      prefix: 'H', titlePrefix: '(H) ', codes: CODES,
+    }, o)
+    // TikTok as assumed: names and seller_skus land on both versions at once; a title waits in review.
+    const codeEdit = (body) => {
+      each(body, (x, sent) => {
+        sent.sales_attributes.forEach((a, i) => {
+          if (a.value_name === undefined) return
+          if (i === 0) x.name = a.value_name
+          else x.extra = x.extra.map((e, j) => (j === i - 1 ? Object.assign({}, e, { value_name: a.value_name, value_id: undefined }) : e))
+        })
+        if (sent.seller_sku !== undefined) x.seller = sent.seller_sku
+      })
+      if (body.title) tt.v2.title = body.title
+      return { code: 0, data: {} }
+    }
+    // K1 was repriced and sold one live; the copy under review lags.
+    const kSetup = (o = {}) => setup(Object.assign({
+      v2: [K1, K2, K3], v1: [Object.assign({}, K1, { price: '22.00', qty: 2 }), K2, K3],
+      rows: [], title: KTITLE, onEdit: codeEdit,
+    }, o))
+    const listingIds = () => tt.listingRows.map((r) => r[gs.__realHeaders.Listings.indexOf('listing_id')])
+
+    check('findProducts: pages the search, logs only titles with a keyword, every SKU, and sends nothing', () => {
+      kSetup({ search: (token, body) => {
+        if (body.status !== 'ACTIVATE') return { code: 0, data: { products: [] } }
+        if (!token) return { code: 0, data: { next_page_token: 'pg2', products: [
+          { id: 'P1', title: KTITLE, status: 'ACTIVATE', skus: [{}, {}, {}] },
+          { id: 'P9', title: '(H) INDIA Live Stream | HOUZE Dec 2026', status: 'ACTIVATE', skus: [{}] },
+        ] } }
+        return { code: 0, data: { products: [{ id: 'P8', title: 'Walnut DOORKNOB set', status: 'ACTIVATE', skus: [] }] } }
+      } })
+      const out = run({ kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ',
+        keywords: ['door knob', 'doorknob', 'knob', 'door handle'], statuses: ['ACTIVATE', 'PENDING'] })
+      eq(out.status, 'previewed', JSON.stringify(out))
+      eq([out.scanned, out.matches], [3, 2])
+      eq(tt.writes.length, 0, JSON.stringify(tt.writes.map((w) => w.path)))
+      eq(tt.searches.map((x) => [x.body.status, x.token]), [['ACTIVATE', ''], ['ACTIVATE', 'pg2'], ['PENDING', '']])
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l.indexOf('Product P1 "' + KTITLE + '" | status ACTIVATE | 3 SKUs | matched "door knob" | NOT in the app') === 0), true, lines.join('\n'))
+      eq(lines.some((l) => l.indexOf('P9') >= 0 && /^Product/.test(l)), false, 'the (H) INDIA listing is not a door knob')
+      eq(lines.some((l) => /^Product P8 .*could not read it/.test(l)), true, 'a match that cannot be read is logged, not thrown')
+      eq(lines.some((l) => l === '  P1 SKU 7001 | seller_sku "" | Design=Brass Door Knob Round | price 22.00 (live) | stock 2 (live) | image yes'), true, lines.join('\n'))
+      eq(lines.some((l) => /^  P1 SKU 7002 \| seller_sku "DK-2" \| Design=A4 Black Door Knob \| price 28.00 \(live\) \| stock 0/.test(l)), true)
+      eq(lines.some((l) => l.indexOf('  P1 codes in read order') === 0 && l.indexOf('{"7001":1,"7002":2,"7003":3}') > 0), true)
+      eq(lines.some((l) => /^Searched ACTIVATE, PENDING: 3 products, 2 with/.test(l)), true, lines.join('\n'))
+      eq(tt.listingRows.length, 0)
+    })
+
+    check('findProducts: a search TikTok refuses is logged as incomplete, never thrown', () => {
+      kSetup({ search: () => ({ code: 36009002, message: 'Too many requests' }) })
+      const out = run({ kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ', keywords: ['knob'] })
+      eq(out.status, 'previewed')
+      eq(oneOffLog().some((r) => /INCOMPLETE: ACTIVATE: page 1 refused/.test(r[4]) && r[5] === 'problems'), true)
+    })
+
+    check('codeListing names and title: a leading code is replaced, the title prefixed once', () => {
+      const name = gs.__lookup('codedName_')
+      eq(name('Brass Door Knob Round', 'H', 1), 'H1 Brass Door Knob Round')
+      eq(name('A4 Black Door Knob', 'H', 2), 'H2 Black Door Knob')
+      eq(name('JP12  Glass knob', 'H', 12), 'H12 Glass knob')
+      eq(name('4 inch knob', 'H', 3), 'H3 4 inch knob', 'a number alone is not a code')
+      eq(name('Abcd5 knob', 'H', 3), 'H3 Abcd5 knob', 'four letters is not a code')
+      eq(name('a4 knob', 'H', 3), 'H3 a4 knob', 'lower case is not a code')
+      const title = gs.__lookup('codedTitle_')
+      eq(title(KTITLE, '(H) '), '(H) ' + KTITLE)
+      eq(title('(H) ' + KTITLE, '(H) '), '(H) ' + KTITLE)
+      eq(title('(H)' + KTITLE, '(H) '), '(H)' + KTITLE, 'never doubled, nothing stripped')
+    })
+
+    check('codeListing preview: logs each SKU old and new, the title and the payload, and sends NOTHING', () => {
+      kSetup()
+      const out = run(CJOB({ mode: 'preview' }))
+      eq(out.status, 'previewed')
+      eq(tt.writes.length, 0, JSON.stringify(tt.writes.map((w) => w.path)))
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l.indexOf('H1 | sku 7001 | now "Brass Door Knob Round" [] | new "H1 Brass Door Knob Round" [H1] | 22.00, 2 in stock') === 0), true, lines.join('\n'))
+      eq(lines.some((l) => l.indexOf('H2 | sku 7002 | now "A4 Black Door Knob" [DK-2] | new "H2 Black Door Knob" [H2]') === 0), true)
+      eq(lines.some((l) => l === 'Title: "' + KTITLE + '" -> "(H) ' + KTITLE + '"'), true)
+      eq(lines.some((l) => l === 'H2: seller_sku "DK-2" is replaced.'), true)
+      eq(lines.some((l) => /^Planned partial_edit: 3 SKUs \(3 read\), title changed, attribute "Design"/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /every check passed$/.test(l)), true, lines.join('\n'))
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined])
+    })
+
+    check('codeListing apply: one partial_edit, every SKU at its live price, stock and photo; only names, seller_skus and title change', () => {
+      kSetup()
+      const before = gs.productVersions_('HZ', 'P1')
+      const plain = plainPayload(gs.pricedFromLive_(before.pending, before.buyable), [], {})
+      tt.writes = []
+      const out = run(CJOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      eq(edits().length, 1)
+      const body = edits()[0].body
+      eq(Object.keys(body).sort(), ['skus', 'title'])
+      eq(body.title, '(H) ' + KTITLE)
+      eq(body.skus.map((x) => x.id), ['7001', '7002', '7003'], 'every SKU, by id, none added')
+      eq(body.skus[0], { id: '7001', seller_sku: 'H1', price: { amount: '22.00', currency: 'SGD' },
+        inventory: [{ warehouse_id: 'W1', quantity: 2 }],
+        sales_attributes: [{ id: '100089', sku_img: { uri: 'img7001' }, value_name: 'H1 Brass Door Knob Round' }] },
+        'live price and stock, photo kept, renamed by name with no old value_id')
+      eq(body.skus[1].inventory, [{ warehouse_id: 'W1', quantity: 0 }], 'the sold-out 0 is echoed')
+      eq(body.skus.map((x) => [x.seller_sku, x.sales_attributes[0].value_name]),
+        [['H1', 'H1 Brass Door Knob Round'], ['H2', 'H2 Black Door Knob'], ['H3', 'H3 Crystal Knob']])
+      body.skus.forEach((x, i) => {
+        const y = JSON.parse(JSON.stringify(x))
+        y.seller_sku = plain.skus[i].seller_sku
+        if (y.seller_sku === undefined) delete y.seller_sku
+        y.sales_attributes[0] = plain.skus[i].sales_attributes[0]
+        eq(y, plain.skus[i], 'nothing else differs on ' + x.id)
+      })
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => /^3 of 3 codes confirmed, title confirmed; 3 SKUs on the listing now \(3 before\)$/.test(l)), true, lines.join('\n'))
+    })
+
+    check('codeListing apply: the listing is added to the Listings tab once, and the counter makes the next code H4', () => {
+      kSetup()
+      run(CJOB())
+      eq(listingIds(), ['P1'])
+      const H = gs.__realHeaders.Listings
+      eq([tt.listingRows[0][H.indexOf('shop_id')], tt.listingRows[0][H.indexOf('product_name')]], ['HZ', '(H) ' + KTITLE])
+      eq(authState.props.SEQ_P1_H, '3')
+      eq(gs.reserveIdentifier_('P1', 'H').identifier, 'H4')
+      eq(skuRows.length, 0, 'no SKUs-tab rows: addListing writes none')
+      // Already on the list: not added again.
+      kSetup({ listings: [{ listing_id: 'P1', shop_id: 'HZ', brand: 'HOUZE', product_name: 'old', created_at: '2026-12-01T00:00:00Z' }] })
+      run(CJOB())
+      eq(listingIds(), ['P1'])
+      eq(oneOffLog().some((r) => /^Listings tab: already there/.test(r[4])), true)
+      eq(authState.props.SEQ_P1_H, '3')
+    })
+
+    check('codeListing apply: a title already prefixed is not sent, and not doubled', () => {
+      kSetup({ title: '(H) ' + KTITLE })
+      const out = run(CJOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      eq(Object.keys(edits()[0].body), ['skus'])
+      eq(tt.v2.title, '(H) ' + KTITLE)
+    })
+
+    check('codeListing apply on a multi-attribute listing renames only the attribute that differs per SKU', () => {
+      const M = (k, model) => Object.assign({}, k, { vid: 'gold', name: 'Gold',
+        extra: [{ id: '200', name: 'Model', value_id: 'm' + k.id, value_name: model }] })
+      const ms = [M(K1, 'Round knob'), M(K2, 'Lever'), M(K3, 'Crystal')]
+      kSetup({ v2: ms, v1: ms })
+      const out = run(CJOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      const body = edits()[0].body
+      eq(body.skus[0].sales_attributes, [{ id: '100089', value_id: 'gold', sku_img: { uri: 'img7001' } }, { id: '200', value_name: 'H1 Round knob' }])
+      eq(body.skus.map((x) => x.sales_attributes[1].value_name), ['H1 Round knob', 'H2 Lever', 'H3 Crystal'])
+      eq(body.skus.map((x) => x.sales_attributes[0].value_id), ['gold', 'gold', 'gold'], 'the shared Design is kept by id')
+    })
+
+    const codeRefused = (o, jobO, re) => {
+      kSetup(o)
+      const out = run(CJOB(jobO))
+      eq(out.status, 'refused', JSON.stringify(out))
+      eq(edits().length, 0, 'nothing sent')
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined], 'nothing recorded')
+      const last = oneOffLog().map((r) => r[4]).filter((l) => /^NOTHING SENT/.test(l))
+      eq(last.length, 1)
+      eq(re.test(last[0]), true, last[0])
+    }
+
+    check('codeListing apply refuses a live SKU missing from the codes, or a code for a SKU not there', () => {
+      codeRefused({}, { codes: { 7001: 1, 7002: 2 } }, /SKU 7003 "Design=Crystal Knob" \[\] is on the listing but not in job.codes/)
+      codeRefused({}, { codes: { 7001: 1, 7002: 2, 7003: 3, 7009: 4 } }, /job.codes names SKU 7009 \(H4\), which is not on the listing/)
+      codeRefused({ v1: [K1, K2] }, {}, /SKU 7003 "Design=Crystal Knob" is not live yet/)
+    })
+
+    check('codeListing apply refuses codes that are not 1..N each once', () => {
+      codeRefused({}, { codes: { 7001: 1, 7002: 1, 7003: 3 } }, /H1 is given to two SKUs \(7001 and 7002\)/)
+      codeRefused({}, { codes: { 7001: 1, 7002: 2, 7003: 4 } }, /No SKU has H3/)
+      codeRefused({}, { codes: { 7001: 1, 7002: 2, 7003: 2.5 } }, /not a whole number/)
+    })
+
+    check('codeListing apply refuses when a SKU already carries a target name or code', () => {
+      codeRefused({ v2: [K1, K2, Object.assign({}, K3, { seller: 'H1' })] }, {}, /SKU 7003 already has seller_sku H1/)
+      const done = Object.assign({}, K2, { name: 'H2 Black Door Knob' })
+      codeRefused({ v2: [K1, done, K3], v1: [K1, done, K3] }, {}, /SKU 7002 is already named "H2 Black Door Knob"/)
+    })
+
+    check('codeListing apply refuses a listing that is not ACTIVATE', () => {
+      codeRefused({ v1status: 'SELLER_DEACTIVATED' }, {}, /The listing is SELLER_DEACTIVATED, not ACTIVATE/)
+      codeRefused({ v1: null }, {}, /No live version on TikTok/)
+    })
+
+    check('codeListing apply refuses a title the prefix would push past TikTok\'s limit', () => {
+      const long = 'Door knob ' + 'x'.repeat(gs.__lookup('TITLE_MAX') - 'Door knob '.length - 2)
+      codeRefused({ title: long }, {}, /breaks TikTok's title rules: Title must be at most 255 characters/)
+    })
+
+    check('codeListing apply refuses a multi-attribute listing where the naming attribute is ambiguous', () => {
+      const A = (k, color) => Object.assign({}, k, { extra: [{ id: '300', name: 'Color', value_id: 'c' + k.id, value_name: color }] })
+      const amb = [A(K1, 'Gold'), A(K2, 'Black'), A(K3, 'Clear')]
+      codeRefused({ v2: amb, v1: amb }, {}, /Cannot tell which attribute to rename: .*Design, Color.*2 of them \(Design, Color\) differ.*ambiguous/)
+      const S = (k) => Object.assign({}, k, { vid: 'gold', name: 'Gold', extra: [{ id: '300', name: 'Size', value_id: 's1', value_name: 'One' }] })
+      const none = [S(K1), Object.assign(S(K2), { extra: [{ id: '300', name: 'Size', value_id: 's2', value_name: 'Two' }] }), S(K3)]
+      codeRefused({ v2: none, v1: none }, {}, /Cannot tell which attribute to rename/)
+    })
+
+    check('codeListing apply: TikTok refusing the edit records nothing', () => {
+      kSetup({ onEdit: () => ({ code: 12052251, message: 'A value for sale attribute is already in use' }) })
+      eq(run(CJOB()).status, 'refused-by-tiktok')
+      eq(edits().length, 1)
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined])
+    })
+
+    check('codeListing apply: TikTok answering 0 with no change shown records nothing', () => {
+      kSetup({ onEdit: () => ({ code: 0, data: {} }) })
+      eq(run(CJOB()).status, 'not-confirmed')
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined])
+      eq(oneOffLog().some((r) => /read-back shows 0 of 3 codes/.test(r[4])), true)
+    })
+
+    check('codeListing apply runs once: the same id again does nothing', () => {
+      kSetup()
+      const job = CJOB()
+      run(job)
+      tt.writes = []
+      eq(run(job).status, 'done')
+      eq(tt.writes.length, 0)
     })
   }
 }

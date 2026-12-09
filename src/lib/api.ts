@@ -453,6 +453,12 @@ export interface ListingTotals extends Partial<Tally> {
   revenue: number
   latest_order_sgt: string
   /**
+   * The cancelled units by SKU, [[sku, units], ...], most first (Brien,
+   * 10 Dec: "8 cancelled" names where). Awaiting payment is not in it.
+   * Absent from an older backend.
+   */
+  cancelled_skus?: [string, number][]
+  /**
    * What the units sold in the window cost us, from the cost typed on each
    * variation (29 Nov). Absent from an older backend, and for a listing with
    * no cost typed on any variation. `currency` 'mixed' means costs in more

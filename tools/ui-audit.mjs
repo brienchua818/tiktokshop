@@ -175,7 +175,9 @@ const REPLIES = {
     listings: [
       // Each in a factory (9 Dec), so the factory chips and their export are
       // drawn and clicked: the longest real name, and one Unassigned.
-      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48', factory: 'Natural Fibres + Marble Supplier', factory_via: 'prefix' },
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', order_count: 43, units: 50, unsold_units: 7, revenue: 2114.75, ordered_value: 2412.45, latest_order_sgt: '2026-09-04 14:48', factory: 'Natural Fibres + Marble Supplier', factory_via: 'prefix',
+        // Where the 7 cancelled were (10 Dec): five SKUs, so a phone shows "+2 more".
+        cancelled_skus: [['F20', 2], ['F38', 2], ['F44', 1], ['F51', 1], ['F60', 1]] },
       { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', order_count: 1, units: 1, unsold_units: 0, revenue: 9.79, latest_order_sgt: '2026-09-04 15:22', factory: 'Unassigned', factory_via: '' },
     ],
     factories: { names: ['Malani', 'Natural Fibres + Marble Supplier'], source: 'sheet', sheet_url: 'https://docs.google.com/spreadsheets/d/FACTORIES/edit' },
@@ -1017,9 +1019,38 @@ async function skuSummaryCheck(page, device, asked, issues, shot) {
       if (!note || note.closest('details') || !/before freight and delivery/.test(note.textContent) || note.getBoundingClientRect().height < 1) found.push('profit does not say on screen that it is before freight and delivery')
       const tot = root.querySelector('[data-sku-totals]')
       if (!tot || !/total cost/i.test(tot.textContent)) found.push('the Total line\'s cost is not labelled "total cost" on screen')
+      // Cancelled easy to spot (10 Dec): a summary line first, the SKUs with
+      // anything cancelled or returned on top, their Cxl | Ret a pill.
+      const top = root.querySelector('[data-sku-topline]')
+      if (!top || root.firstElementChild !== top) found.push('no summary line above the table')
+      else {
+        if (!/\d+ cancelled/.test(top.textContent) || !/\d+ returned/.test(top.textContent)) found.push(`the summary line does not say cancelled and returned: "${top.textContent}"`)
+        if (top.getBoundingClientRect().right > window.innerWidth + 0.5 || [...top.querySelectorAll('span')].some(cut)) found.push('the summary line runs off or cuts a figure')
+      }
+      const rows = [...root.querySelectorAll('[data-sku-row]')]
+      const lost = rows.map((r) => !!r.querySelector('[data-lost]'))
+      if (!lost[0]) found.push('the SKU with cancellations is not first')
+      if (lost.indexOf(false) !== -1 && lost.slice(lost.indexOf(false)).some(Boolean)) found.push(`a SKU with cancellations sits below one without: ${lost.join(',')}`)
+      for (const p of root.querySelectorAll('[data-lost]')) {
+        const bg = getComputedStyle(p).backgroundColor
+        if (!bg || bg === 'rgba(0, 0, 0, 0)') found.push(`the Cxl | Ret pill "${p.textContent}" has no fill`)
+        if (cut(p)) found.push(`the Cxl | Ret pill "${p.textContent}" is cut`)
+      }
+      // The listing card names the cancelled SKUs; a phone stops at three.
+      const pill = document.querySelector('[data-cancelled]')
+      if (!pill) found.push('the listing card does not show its cancelled units as a pill')
+      else {
+        const said = [...pill.querySelectorAll('span')].filter((x) => x.getBoundingClientRect().width > 0).map((x) => x.textContent).join('')
+        const want = window.innerWidth >= 768 ? ' (F20 ×2, F38 ×2, F44, F51, F60)' : ' (F20 ×2, F38 ×2, F44, +2 more)'
+        if (said !== want) found.push(`the card names the cancelled SKUs as "${said}", not "${want}"`)
+        const pr = pill.getBoundingClientRect()
+        if (pr.right > window.innerWidth + 0.5 || pr.left < 0) found.push('the cancelled pill runs off the screen')
+      }
       return { issues: found }
     }, device.touch)
     sum.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
+    // The opened listing alone (its card and the per-SKU table), for looking at.
+    if (shot) await page.locator('li:has([data-sku-summary])').first().screenshot({ path: shot.replace(/\.png$/, '-card.png') }).catch(() => {})
 
     const askedBefore = asked.length
     await page.locator('[data-sku-summary] button[aria-label^="Orders for "]').first().click()

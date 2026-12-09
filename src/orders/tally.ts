@@ -71,6 +71,19 @@ export function unsoldText(unsold: number, t: Partial<Tally> | null | undefined)
     .join(' · ')
 }
 
+/**
+ * Where the cancellations were: "E38 ×2, E64 ×2, E69 ×2, E94, E96", the
+ * first `max` SKUs then "+N more" for the rest (Brien, 10 Dec). '' when the
+ * backend did not say.
+ */
+export function cancelledWhere(skus: readonly (readonly [string, number])[] | undefined, max = Infinity): string {
+  const list = (skus ?? []).filter(([, n]) => n > 0)
+  if (!list.length) return ''
+  const shown = list.length > max ? list.slice(0, Math.max(1, max)) : list
+  const rest = list.length - shown.length
+  return shown.map(([sku, n]) => (n > 1 ? `${sku} ×${n}` : sku)).join(', ') + (rest > 0 ? `, +${rest} more` : '')
+}
+
 /** "1 refunded · 2 on hold", or '' when there is nothing to say. */
 export function bucketText(t: Tally): string {
   return otherBuckets(t)

@@ -7655,7 +7655,17 @@ function summariseItems_(items, refunds) {
      * was sold here and not sold there, and the export — built from this side
      * — was the one paying for it. Two aggregators, two rules, one payout.
      */
-    addLine_(g, r, refunds);
+    var meaning = addLine_(g, r, refunds);
+    // Which variations the cancellations were (Brien, 10 Dec: "8 cancelled"
+    // should say where). Cancelled only: awaiting payment is not a
+    // cancellation, the same split as the screen's unsoldText.
+    if (meaning === 'unsold') {
+      var label = String(r.seller_sku || r.variation || r.sku_id || '?');
+      var q = Number(r.quantity);
+      if (!isFinite(q) || q <= 0) q = 1;
+      g.cancelledBy = g.cancelledBy || {};
+      g.cancelledBy[label] = (g.cancelledBy[label] || 0) + q;
+    }
 
     if (Number(r.created_epoch || 0) > g.latest_epoch) {
       g.latest_epoch = Number(r.created_epoch || 0);
@@ -7677,6 +7687,8 @@ function summariseItems_(items, refunds) {
     g.order_ids = Object.keys(g.orders);
     g.latest_order_sgt = g.latest_epoch ? sgtStampFromEpoch_(g.latest_epoch) : '';
     delete g.orders;
+    g.cancelled_skus = cancelledSkus_(g.cancelledBy);
+    delete g.cancelledBy;
     return g;
   }).sort(function (a, b) { return b.sold_value - a.sold_value; });
 
@@ -7698,6 +7710,16 @@ function summariseItems_(items, refunds) {
     totals: totals
   };
   return out;
+}
+
+/**
+ * [[sku, units], ...] of a listing's cancelled units, most first, then by
+ * code in natural order (E9 before E38). Empty when none were cancelled.
+ */
+function cancelledSkus_(by) {
+  return Object.keys(by || {}).map(function (k) { return [k, by[k]]; }).sort(function (a, b) {
+    return b[1] - a[1] || String(a[0]).localeCompare(String(b[0]), 'en', { numeric: true });
+  });
 }
 
 /**
@@ -18980,4 +19002,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '5158f82-dirty 2026-12-09';
+var BACKEND_BUILD = 'b502acb-dirty 2026-12-09';

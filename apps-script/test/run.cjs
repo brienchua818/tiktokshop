@@ -1030,6 +1030,24 @@ check('a cancelled line is reported, not counted as sold', () => {
   eq(r.listings[0].unsold_units, 2, 'but they must still be visible')
 })
 
+check('the cancelled units are named by SKU, most first; awaiting payment is not among them (10 Dec)', () => {
+  const r = gs.summariseItems_([
+    item({ order_id: 'o1', seller_sku: 'E96', status: 'CANCELLED' }),
+    item({ order_id: 'o2', seller_sku: 'E38', status: 'CANCELLED' }),
+    item({ order_id: 'o3', seller_sku: 'E38', status: 'CANCELLED' }),
+    item({ order_id: 'o4', seller_sku: 'E9', status: 'CANCELLED' }),
+    item({ order_id: 'o5', seller_sku: 'E64', status: 'cancel', quantity: 2 }),
+    item({ order_id: 'o6', seller_sku: 'E12', status: 'UNPAID' }),
+    item({ order_id: 'o7', seller_sku: '', variation: 'Seller Center mat', status: 'CANCELLED' }),
+    item({ order_id: 'o8', seller_sku: 'E1' }),
+  ])
+  eq(JSON.stringify(r.listings[0].cancelled_skus),
+    JSON.stringify([['E38', 2], ['E64', 2], ['E9', 1], ['E96', 1], ['Seller Center mat', 1]]))
+  const named = r.listings[0].cancelled_skus.reduce((n, x) => n + x[1], 0)
+  eq(named, r.listings[0].unsold_units - r.listings[0].unpaid_units, 'every cancelled unit is named once')
+  eq(JSON.stringify(gs.summariseItems_([item({})]).listings[0].cancelled_skus), '[]')
+})
+
 check('an unpaid line is treated the same as cancelled', () => {
   const r = gs.summariseItems_([item({ quantity: 4, status: 'UNPAID' })])
   eq(r.listings[0].units, 0)

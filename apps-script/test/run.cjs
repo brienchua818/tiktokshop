@@ -12250,9 +12250,18 @@ console.log('\nword pad')
     eq(w.api().length, 0)
   })
 
-  check('sister: the committed manifest lists no project, so the live backend only makes the key', () => {
+  check('sister: the committed manifest is well formed (allowed projects, sealed ids, blobs present and matching)', () => {
     const m = JSON.parse(fs.readFileSync(path.join(DIR, 'sister', 'DEPLOY.json'), 'utf8'))
-    eq([m.format, m.projects], ['sister-deploy-v1', []])
+    eq(m.format, 'sister-deploy-v1')
+    eq(Array.isArray(m.projects), true)
+    m.projects.forEach((p) => {
+      eq(Object.prototype.hasOwnProperty.call(gs.SISTER_ALLOWED, p.scriptId), true, 'allowed ' + p.scriptId)
+      eq(['preview', 'apply'].indexOf(p.mode) >= 0, true, 'mode')
+      eq(/^[0-9a-f]{16}$/.test(p.keyFp || ''), true, 'keyFp')
+      eq(Array.isArray(p.deploymentIds) && p.deploymentIds.length === p.deployments, true, 'sealed ids')
+      const blob = fs.readFileSync(path.join(DIR, 'sister', p.blob), 'utf8')
+      eq(require('crypto').createHash('sha256').update(blob, 'utf8').digest('hex'), p.blobSha256, 'blob sha ' + p.blob)
+    })
   })
 
   check('sister: a Drive failure is logged without the key and tried again an hour later, never with a new key', () => {

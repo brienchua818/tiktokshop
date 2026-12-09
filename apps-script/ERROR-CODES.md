@@ -355,10 +355,10 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-TT-01` | TikTok.gs:20 | No app credentials for . Add _APP_KEY and _APP_SECRET in Script Properties. |
 | `TS-TT-02` | TikTok.gs:72 | Set _SERVICE_ID in Script Properties first.\n\n It comes from THIS project\'s app in TikTok Partner Center — next to the App Key and App Secret, or as the number after "service_id=" in the authorisation link Partner Cent… |
 | `TS-TT-03` | TikTok.gs:201 | token exchange failed |
-| `TS-TT-04` | TikTok.gs:238 | is not authorised yet. |
-| `TS-TT-05` | TikTok.gs:243 | refresh failed: |
-| `TS-TT-06` | TikTok.gs:259 | is not connected to TikTok yet. |
-| `TS-TT-07` | TikTok.gs:434 | Could not read products from TikTok. |
+| `TS-TT-04` | TikTok.gs:250 | is not authorised yet. |
+| `TS-TT-05` | TikTok.gs:255 | refresh failed: |
+| `TS-TT-06` | TikTok.gs:343 | is not connected to TikTok yet. |
+| `TS-TT-07` | TikTok.gs:521 | Could not read products from TikTok. |
 | `TS-WPD-01` | WordPad.gs:109 | An empty cannot be saved. |
 | `TS-WPD-02` | WordPad.gs:110 | The " " is longer than characters. |
 | `TS-WPD-03` | WordPad.gs:112 | The contains a control character. |

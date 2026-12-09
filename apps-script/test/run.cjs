@@ -8808,8 +8808,9 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: the only job pending is the E1-E5 cost currency fix (10 Dec)', () => {
-      eq(gs.__lookup('ONE_OFF_JOB').id, 'e1-e5-usd-2026-12-10')
+    check('one-off: pending are the E1-E5 cost currency fix (10 Dec), first, then the read-only scope check', () => {
+      eq(gs.__lookup('ONE_OFF_JOB').map((j) => j.id), ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10b'])
+      eq(gs.__lookup('ONE_OFF_JOB')[1].kind, 'scopeCheck')
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {
@@ -9467,12 +9468,12 @@ const PRICE_CASES = [
       eRow(6, { cost: '5', cost_currency: 'SGD' }),                 // not in the job: untouched
       ours({ listing_id: 'P9', sku_id: 'o1', identifier: 'E1', tiktok_sku_id: '8801', cost: '5', cost_currency: 'SGD' }), // another listing
     ])
-    const FJOB = (o = {}) => Object.assign({}, gs.__lookup('ONE_OFF_JOB'), { id: 'fix-' + Math.random() }, o)
+    const FJOB = (o = {}) => Object.assign({}, gs.__lookup('ONE_OFF_JOB')[0], { id: 'fix-' + Math.random() }, o)
     const eCost = (id) => { const r = skuRows.find((x) => x[HEAD.indexOf('sku_id')] === id); return [String(r[HEAD.indexOf('cost')]), r[HEAD.indexOf('cost_currency')]] }
     const eCostLines = () => logRows.filter((r) => r[2] === 'set_cost').map((r) => [r[1], r[3], r[4], r[5]])
 
-    check('fixCostCurrency: ONE_OFF_JOB is the E1-E5 US$5 job, in apply mode', () => {
-      const j = gs.__lookup('ONE_OFF_JOB')
+    check('fixCostCurrency: ONE_OFF_JOB[0] is the E1-E5 US$5 job, in apply mode, unchanged', () => {
+      const j = gs.__lookup('ONE_OFF_JOB')[0]
       eq([j.kind, j.id, j.mode, j.shop, j.listingId, j.identifiers.join(','), j.cost, j.from, j.to],
         ['fixCostCurrency', 'e1-e5-usd-2026-12-10', 'apply', 'HZ', EL, 'E1,E2,E3,E4,E5', '5', 'SGD', 'USD'])
     })
@@ -9535,6 +9536,184 @@ const PRICE_CASES = [
       eq(threw, null, 'never throws into the deploy trigger')
       eq(['nothing-to-do', 'error'].includes(out.status), true, JSON.stringify(out))
       eq(eCostLines().length, 0)
+    })
+
+    // ── one-off: which API permissions each shop's token has (Brien, 9 Dec) ──
+
+    const SECRETS = ['APPKEY-HZ', 'SECRET-HZ', 'ACCESS-OLD', 'REFRESH-OLD', 'ACCESS-NEW', 'REFRESH-NEW']
+    const SCOPES = ['seller.product.basic', 'seller.finance.info', 'seller.order.info', 'seller.product.basic']
+    // A TikTok that answers token refresh and every probe, recording each call's method.
+    const scopeTT = (o = {}) => {
+      const calls = []
+      gs.__setUrlFetch({
+        fetch: (url, opts) => {
+          const where = url.split('?')[0]
+          calls.push({ where, method: String((opts && opts.method) || 'get').toLowerCase(), url })
+          if (where === 'https://auth.tiktok-shops.com/api/v2/token/refresh') {
+            const data = { access_token: 'ACCESS-NEW', access_token_expire_in: Math.floor(Date.now() / 1000) + 7 * 86400,
+              refresh_token: 'REFRESH-NEW', refresh_token_expire_in: Math.floor(Date.now() / 1000) + 60 * 86400 }
+            if (o.scopes !== null) data.granted_scopes = o.scopes || SCOPES
+            return reply({ code: 0, data })
+          }
+          const path = where.replace(HOST, '')
+          if (o.answer) { const a = o.answer(path); if (a) return reply(a) }
+          return reply({ code: 0, data: { statements: [{ id: 'st1', buyer: 'SECRET BUYER' }] } })
+        },
+        fetchAll: () => { throw new Error('not used') },
+      })
+      return calls
+    }
+    const scopeProps = () => {
+      authState.props = {
+        HZ_APP_KEY: 'APPKEY-HZ', HZ_APP_SECRET: 'SECRET-HZ', HZ_ACCESS_TOKEN: 'ACCESS-OLD', HZ_REFRESH_TOKEN: 'REFRESH-OLD',
+        HZ_SHOP_CIPHER: 'c', HZ_ACCESS_EXPIRES: String(Math.floor(Date.now() / 1000) + 30 * 86400),
+      }
+    }
+    const SCJOB = (o = {}) => Object.assign({}, gs.__lookup('ONE_OFF_JOB')[1], { id: 'scope-' + Math.random() }, o)
+    const noSecrets = () => {
+      const all = JSON.stringify(logRows)
+      SECRETS.forEach((x) => eq(all.indexOf(x), -1, x + ' must never be logged'))
+      eq(all.indexOf('SECRET BUYER'), -1, 'no response body is logged')
+    }
+    const scopeRows = () => logRows.filter((r) => r[2] === 'scopes')
+
+    check('scopes: a refresh logs the shop\'s granted_scopes once, sorted, and again only when they change', () => {
+      setup(); scopeProps()
+      scopeTT()
+      gs.__lookup('ttRefresh_')('HZ')
+      eq(scopeRows().map((r) => [r[1], r[3], r[4], r[5]]),
+        [['system', 'HZ', '3 scopes: seller.finance.info,seller.order.info,seller.product.basic', 'changed']])
+      gs.__lookup('ttRefresh_')('HZ')
+      gs.__lookup('ttRefresh_')('HZ')
+      eq(scopeRows().length, 1, 'the same set is not logged again')
+      scopeTT({ scopes: SCOPES.concat(['seller.promotion.info']) })
+      gs.__lookup('ttRefresh_')('HZ')
+      eq(scopeRows().length, 2)
+      eq(scopeRows()[1][4], '4 scopes: seller.finance.info,seller.order.info,seller.product.basic,seller.promotion.info')
+      scopeTT({ scopes: null })
+      gs.__lookup('ttRefresh_')('HZ')
+      eq(scopeRows().length, 2, 'no granted_scopes: nothing to compare, nothing logged')
+      eq(gs.__lookup('ttRefresh_')('HZ'), 'ACCESS-NEW', 'the refresh still answers the new token')
+      eq(Object.keys(authState.props).filter((k) => /SCOPE/i.test(k)), [], 'no new Script Property')
+      noSecrets()
+    })
+
+    check('scopes: with the cache empty, the newest Log row for that shop is what is compared', () => {
+      setup(); scopeProps()
+      scopeTT()
+      const old = [
+        ['t', 'system', 'scopes', 'HZ', '1 scopes: seller.product.basic', 'changed'],
+        ['t', 'system', 'scopes', 'TM', '3 scopes: seller.finance.info,seller.order.info,seller.product.basic', 'changed'],
+        ['t', 'system', 'scopes', 'HZ', '3 scopes: seller.finance.info,seller.order.info,seller.product.basic', 'changed'],
+        ['t', 'one-off', 'x', 'HZ', 'something else', 'ok'],
+      ]
+      gs.__setSheetImpl((name) => name === 'Log'
+        ? { appendRow: (r) => logRows.push(r), getLastRow: () => old.length + 1, getLastColumn: () => 6,
+            getRange: (r, c, nr, nc) => ({ getValues: () => old.slice(r - 2, r - 2 + nr).map((x) => x.slice(c - 1, c - 1 + nc)) }) }
+        : tab(name))
+      gs.__lookup('ttRefresh_')('HZ')
+      gs.__setSheetImpl(tab)
+      eq(scopeRows().length, 0, 'unchanged since the last Log row: not logged again')
+    })
+
+    check('scopeCheck: refreshes, logs scopes, probes each area with GETs only, logs ok / codes, no secrets or bodies', () => {
+      setup(); scopeProps()
+      const calls = scopeTT({ answer: (path) => (path === '/customer_service/202309/conversations'
+        ? { code: 105005, message: 'Access denied: scope not granted' } : null) })
+      const job = SCJOB()
+      const out = run(job)
+      eq(out.status, 'checked', JSON.stringify(out))
+      eq(calls.every((c) => c.method === 'get'), true, JSON.stringify(calls.map((c) => c.method + ' ' + c.where)))
+      eq(calls.filter((c) => c.where.endsWith('/token/refresh')).length, 1, 'one forced refresh')
+      const probes = gs.__lookup('SCOPE_PROBES')
+      eq(calls.filter((c) => c.where.indexOf(HOST) === 0).map((c) => c.where.replace(HOST, '')), probes.map((p) => p.path))
+      eq(calls.filter((c) => /[?&]page_size=/.test(c.url)).every((c) => /[?&]page_size=1(&|$)/.test(c.url)), true)
+      const lines = oneOffLog().filter((r) => r[2] === job.id).map((r) => r[4])
+      eq(lines.includes('HZ scopes (3): seller.finance.info,seller.order.info,seller.product.basic'), true, lines.join('\n'))
+      eq(lines.includes('HZ finance: statements | GET /finance/202309/statements: ok (1 statements)'), true, lines.join('\n'))
+      eq(lines.includes('HZ customer service: conversations | GET /customer_service/202309/conversations: code 105005 Access denied: scope not granted'), true, lines.join('\n'))
+      eq(lines.includes('HZ: 8 of 9 probes ok, refused: /customer_service/202309/conversations.'), true, lines.join('\n'))
+      eq(lines.includes('TM: not connected, skipped.') && lines.includes('PM: not connected, skipped.'), true, lines.join('\n'))
+      noSecrets()
+    })
+
+    check('scopeCheck: one endpoint failing (throw, non-JSON, refusal) does not stop the others', () => {
+      setup(); scopeProps()
+      const calls = scopeTT({ answer: (path) => {
+        if (path === '/seller/202309/permissions') return { __raw: '<html>502</html>', __status: 502 }
+        if (path === '/finance/202309/payments') throw new Error('Address unavailable')
+        if (path === '/event/202309/webhooks') return { code: 36009004, message: 'invalid path' }
+        return null
+      } })
+      const job = SCJOB()
+      const out = run(job)
+      eq(out.shops.HZ.ok.length, 6, JSON.stringify(out))
+      eq(out.shops.HZ.refused, ['/seller/202309/permissions', '/finance/202309/payments', '/event/202309/webhooks'])
+      const lines = oneOffLog().filter((r) => r[2] === job.id).map((r) => r[4])
+      eq(lines.includes('HZ seller: permissions | GET /seller/202309/permissions: no JSON answer, HTTP 502'), true, lines.join('\n'))
+      eq(lines.some((l) => /^HZ finance: payments \| GET \/finance\/202309\/payments: failed: Address unavailable/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => l.indexOf('<html>') >= 0), false, 'no body, even an error page')
+      eq(calls.every((c) => c.method === 'get'), true)
+    })
+
+    check('scopeCheck: no granted_scopes is said; a failed refresh still probes with the current token', () => {
+      setup(); scopeProps()
+      scopeTT({ scopes: null })
+      const job = SCJOB()
+      run(job)
+      eq(oneOffLog().some((r) => r[4] === 'HZ scopes: TikTok did not return granted_scopes'), true)
+      setup(); scopeProps()
+      const calls = scopeTT()
+      gs.__setUrlFetch({
+        fetch: (url, opts) => (url.indexOf('/token/refresh') > 0
+          ? reply({ code: 36004013, message: 'refresh token invalid' }) : reply({ code: 0, data: {} })),
+        fetchAll: () => { throw new Error('not used') },
+      })
+      const j2 = SCJOB()
+      const out = run(j2)
+      eq(oneOffLog().some((r) => /^HZ: token refresh failed: .*refresh token invalid/.test(r[4])), true)
+      eq(out.shops.HZ.ok.length, 9)
+      noSecrets()
+    })
+
+    check('scopeCheck: a network error naming the refresh or probe URL never puts its query (secret, tokens, app key) in the Log', () => {
+      setup(); scopeProps()
+      scopeTT()
+      gs.__setUrlFetch({
+        fetch: (url, opts) => { throw new Error('Address unavailable: ' + url) },
+        fetchAll: () => { throw new Error('not used') },
+      })
+      const job = SCJOB()
+      const out = run(job)
+      eq(out.shops.HZ.refused.length, 9, JSON.stringify(out))
+      const lines = oneOffLog().filter((r) => r[2] === job.id).map((r) => r[4])
+      eq(lines.some((l) => /^HZ: token refresh failed: .*token\/refresh\?…/.test(l)), true, lines.join('\n'))
+      const all = JSON.stringify(logRows)
+      ;['SECRET-HZ', 'REFRESH-OLD', 'APPKEY-HZ', 'ACCESS-OLD', 'sign='].forEach((x) => eq(all.indexOf(x), -1, x + ' must never be logged'))
+    })
+
+    check('scopeCheck is idempotent by id; the list runs E1-E5 first, each once, and an old single ONE_OFF_DONE stays done', () => {
+      setup({ rows: eRows() }); scopeProps()
+      const calls = scopeTT()
+      const list = gs.__lookup('ONE_OFF_JOB')
+      const out = run(list)
+      eq(out.status, 'list')
+      eq(out.results.map((r) => r.status), ['applied', 'checked'])
+      const starts = oneOffLog().filter((r) => r[5] === 'start').map((r) => r[2])
+      eq(starts, ['e1-e5-usd-2026-12-10', 'scope-check-2026-12-10b'], 'E1-E5 first')
+      eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10b')
+      const n = calls.length
+      const again = run(list)
+      eq(again.results.map((r) => r.status), ['done', 'done'])
+      eq(calls.length, n, 'no second TikTok call')
+      // Deployed before the list: ONE_OFF_DONE held the E1-E5 id alone.
+      setup({ rows: eRows() }); scopeProps()
+      scopeTT()
+      authState.props.ONE_OFF_DONE = 'e1-e5-usd-2026-12-10'
+      const third = run(list)
+      eq(third.results.map((r) => r.status), ['done', 'checked'])
+      eq(eCostLines().length, 0, 'E1-E5 not run twice')
+      eq(authState.props.ONE_OFF_DONE, 'e1-e5-usd-2026-12-10,scope-check-2026-12-10b')
     })
   }
 }

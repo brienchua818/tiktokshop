@@ -207,6 +207,8 @@ function ttHandleAuthCallback_(e) {
     set[prefix + '_REFRESH_TOKEN'] = d.refresh_token;
     set[prefix + '_REFRESH_EXPIRES'] = String(d.refresh_token_expire_in || 0);
     setProps_(set);
+    // Which API permissions this token carries, logged only when they change.
+    ttNoteScopes_(prefix, d);
 
     // Ask TikTok which shops the token covers, and keep the cipher. Never
     // hardcode it — the docs say so explicitly.
@@ -233,6 +235,16 @@ function ttHandleAuthCallback_(e) {
 
 /** Refresh, storing BOTH tokens — TikTok issues a new refresh token too. */
 function ttRefresh_(prefix) {
+  return ttRefreshData_(prefix).access_token;
+}
+
+/**
+ * The refresh itself, returning TikTok's `data` (tokens included, so it never
+ * leaves this file's callers' hands and is never logged). Separate so the
+ * one-off scope check (OneOff.gs, kind 'scopeCheck') can read granted_scopes
+ * from a forced refresh.
+ */
+function ttRefreshData_(prefix) {
   var c = ttCreds_(prefix);
   var rt = prop_(prefix + '_REFRESH_TOKEN');
   if (!rt) throw fail_('TS-TT-04', prefix + ' is not authorised yet.');
@@ -249,7 +261,79 @@ function ttRefresh_(prefix) {
     set[prefix + '_REFRESH_EXPIRES'] = String(d.refresh_token_expire_in || 0);
   }
   setProps_(set);
-  return d.access_token;
+  ttNoteScopes_(prefix, d);
+  return d;
+}
+
+/**
+ * The API permissions (scopes) a token answer says it carries.
+ *
+ * TikTok Shop's /api/v2/token/get and /api/v2/token/refresh return them in
+ * `data.granted_scopes`, an array of names such as "seller.product.basic".
+ * Sorted and de-duplicated, so the same set always reads the same. null when
+ * TikTok sent none, which is not the same as an empty set.
+ */
+function ttScopesOf_(d) {
+  var raw = d ? d.granted_scopes : null;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'string') raw = raw.split(/[\s,]+/);
+  if (!Array.isArray(raw)) return null;
+  var seen = {};
+  return raw.map(function (x) { return String(x || '').trim(); })
+    .filter(function (x) { if (!x || seen[x]) return false; seen[x] = true; return true; })
+    .sort();
+}
+
+/**
+ * One Log line per shop when its scopes change (Brien, 9 Dec: he turned on
+ * every API feature in Partner Center and asked whether we can see them).
+ *
+ *   actor 'system', action 'scopes', shop {P}, detail "<n> scopes: a,b,c",
+ *   result 'changed'
+ *
+ * Compared against the last set seen: a CacheService key first, then (on a
+ * cache miss) the newest 'scopes' row for that shop in the Log tab's tail. No
+ * Script Property: the owner keeps those few. Only scope NAMES are written,
+ * never a token, secret or app key. Never throws: a token refresh must not
+ * fail over a log line.
+ */
+var SCOPES_LOG_TAIL = 500;
+
+function ttNoteScopes_(prefix, d) {
+  try {
+    var scopes = ttScopesOf_(d);
+    if (!scopes) return false;
+    var joined = scopes.join(',');
+    var key = 'TT_SCOPES_' + prefix;
+    var cache = null, last = null;
+    try { cache = CacheService.getScriptCache(); last = cache.get(key); } catch (e) { cache = null; }
+    if (last === null || last === undefined) last = lastLoggedScopes_(prefix);
+    var changed = last !== joined;
+    if (changed) logEvent_('system', 'scopes', prefix, scopes.length + ' scopes: ' + joined, 'changed', 20000);
+    try { if (cache) cache.put(key, joined, 21600); } catch (e) { /* only a shortcut */ }
+    return changed;
+  } catch (e) {
+    return false;
+  }
+}
+
+/** The scope list in the newest 'scopes' Log row for a shop, or null. */
+function lastLoggedScopes_(prefix) {
+  try {
+    var sh = sheet_(TAB_LOG);
+    var last = sh.getLastRow();
+    if (last < 2) return null;
+    var n = Math.min(SCOPES_LOG_TAIL, last - 1);
+    var rows = sh.getRange(last - n + 1, 1, n, 6).getValues();
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var r = rows[i] || [];
+      if (r[2] === 'scopes' && String(r[3]) === prefix) {
+        var m = String(r[4] || '').match(/^\d+ scopes: (.*)$/);
+        if (m) return m[1];
+      }
+    }
+  } catch (e) { /* unreadable: treated as never logged */ }
+  return null;
 }
 
 /** A live access token, refreshed inside 24h of expiry. */
@@ -279,7 +363,10 @@ function ttToken_(prefix) {
  * parameter. Kept as a list here rather than a flag at the call site, because
  * the rule belongs to the endpoint, not to whoever happens to be calling it.
  */
-var PATHS_WITHOUT_CIPHER = ['/product/202309/images/upload'];
+// The two seller reads are account-level, not shop-level; only the one-off
+// scope check (OneOff.gs, kind 'scopeCheck') calls them.
+var PATHS_WITHOUT_CIPHER = ['/product/202309/images/upload',
+  '/seller/202309/shops', '/seller/202309/permissions'];
 
 function cipherAllowed_(path) {
   for (var i = 0; i < PATHS_WITHOUT_CIPHER.length; i++) {

@@ -7,6 +7,8 @@ import {
   progressText,
   secondsText,
   MAX_LOST_REPLIES,
+  STALE_RUN_MS,
+  onlyDeadRunning,
 } from './factories'
 
 const listing = (id: string, factory: string | undefined, units: number) => ({
@@ -115,6 +117,26 @@ describe('draining the queue', () => {
     expect(await drainBatch('B1', t.d)).toBe('finished')
     expect(t.asks()).toBe(2)
     expect(t.runs()).toBe(3)
+  })
+
+  it('a run that died is claimed again by the phone, not waited on for ever', async () => {
+    const now = Date.parse('2026-12-09T12:00:00Z')
+    const dead = batch([job({ status: 'running', started_at: new Date(now - STALE_RUN_MS - 1000).toISOString() }), job()])
+    const all = batch([job({ status: 'done' }), job({ status: 'done' })])
+    // The status keeps saying "running" (only a claim resets a dead run).
+    const t = deps([{ state: 'busy', batch: dead }, { state: 'ran', batch: all, ok: true }, { state: 'empty', batch: all }], [dead])
+    expect(await drainBatch('B1', { ...t.d, now: () => now })).toBe('finished')
+    expect(t.asks()).toBe(1)
+    expect(t.runs()).toBe(3)
+  })
+
+  it('tells a dead run from a live one', () => {
+    const now = Date.parse('2026-12-09T12:00:00Z')
+    const at = (ms: number) => new Date(now - ms).toISOString()
+    expect(onlyDeadRunning(batch([job({ status: 'running', started_at: at(60_000) })]), now)).toBe(false)
+    expect(onlyDeadRunning(batch([job({ status: 'running', started_at: at(STALE_RUN_MS + 1) })]), now)).toBe(true)
+    expect(onlyDeadRunning(batch([job({ status: 'running', started_at: '' })]), now)).toBe(false)
+    expect(onlyDeadRunning(batch([job({ status: 'queued' })]), now)).toBe(false)
   })
 
   it('a lost reply is asked about, never assumed; it stops after a few and leaves it to the timer', async () => {

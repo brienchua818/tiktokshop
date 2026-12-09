@@ -572,6 +572,8 @@ export interface ExportJob {
   photos_skipped: number | null
   listings: number | null
   units: number | null
+  /** Listings first ordered after the press, put in this file when it was built. */
+  listings_added?: number
   started_at: string
   finished_at: string
 }

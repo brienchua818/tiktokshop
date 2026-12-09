@@ -371,6 +371,8 @@ var EXPORT_TRIGGER_FN = 'exportQueueTick';
 var EXPORT_BATCH_SHOWN_MS = 12 * 3600 * 1000;
 var EXPORT_ERROR_MAX_CHARS = 160;
 var EXPORT_MISSING_KEPT = 12;
+/** Tries at recording a built job's outcome when the lock is busy (each waits EXPORT_CLAIM_LOCK_MS). */
+var EXPORT_RECORD_TRIES = 3;
 
 function emptyExportQueue_() { return { v: 1, batches: [] }; }
 
@@ -514,6 +516,7 @@ function exportBatchView_(b) {
         photos_skipped: j.skipped == null ? null : j.skipped,
         listings: j.listings == null ? null : j.listings,
         units: j.units == null ? null : j.units,
+        listings_added: j.added || 0,
         started_at: j.started ? new Date(j.started).toISOString() : '',
         finished_at: j.finished ? new Date(j.finished).toISOString() : ''
       };
@@ -544,6 +547,25 @@ function ensureExportTrigger_() {
       'while the Orders screen is open; if it sleeps, open the screen again to carry on.');
     return false;
   }
+}
+
+/**
+ * The timer off, unless a batch arrived meanwhile.
+ *
+ * "Nothing pending" is read under the lock, but the timer is removed after it
+ * is released (ScriptApp calls take a few hundred ms, too long to hold the
+ * lock a push needs). In that gap another phone can queue a batch, find the
+ * timer still there, and not install it again; removing it then would leave
+ * that batch to the phone alone. So the queue is read again AFTER removing,
+ * and the timer put back if anything is pending. A batch queued after that
+ * read installs the timer itself, because it is already gone.
+ */
+function removeExportTriggerIfIdle_() {
+  var removed = removeExportTrigger_();
+  try {
+    if (queuePending_(readExportQueue_())) ensureExportTrigger_();
+  } catch (e) { /* the next queue or retry installs it */ }
+  return removed;
 }
 
 /** Every copy of the timer off. Never fails the caller. */
@@ -705,12 +727,15 @@ function runClaimedExportJob_(claim) {
   var started = Date.now();
   var result = null;
   var err = null;
+  var added = 0;
   try {
     // An empty list means "every listing" to exportOrders_; a factory job
     // must never turn into that.
     if (!job.ids || !job.ids.length) throw fail_('TS-FAC-12', 'The ' + job.factory + ' job has no listings.');
+    var ids = job.ids.concat(listingsNewToBatch_(b, job.factory));
+    added = ids.length - job.ids.length;
     var folder = DriveApp.getFolderById(b.folder_id);
-    result = exportOrders_(b.shop_id, job.ids, b.window.from_date, b.window.from_time,
+    result = exportOrders_(b.shop_id, ids, b.window.from_date, b.window.from_time,
       b.window.to_date, b.window.to_time, b.requester, {
         reconciliation: b.reconciliation,
         folder: folder,
@@ -723,7 +748,7 @@ function runClaimedExportJob_(claim) {
   }
   var secs = Math.round((Date.now() - started) / 1000);
 
-  var finished = updateExportQueue_(function (q) {
+  var finished = recordExportOutcome_(b, job, function (q) {
     var live = q.batches.filter(function (x) { return x.id === b.id; })[0];
     var j = live && live.jobs[claim.index];
     // Reclaimed as dead while this run was still going: its record is the
@@ -744,6 +769,7 @@ function runClaimedExportJob_(claim) {
       j.skipped = Number(result.photos_skipped || 0);
       j.listings = Number(result.listings || 0);
       j.units = Number(result.units || 0);
+      if (added) j.added = added;
     }
     return { batch: live, pending: queuePending_(q) };
   });
@@ -753,7 +779,11 @@ function runClaimedExportJob_(claim) {
       '[' + codeOf_(err) + '] ' + job.factory + ' failed after ' + secs + 's: ' +
       String(err && err.message ? err.message : err), 'error');
   }
-  if (finished && finished.pending === false) removeExportTrigger_();
+  if (!err && added) {
+    logEvent_(b.requester, 'export_factory', shop.brand, job.factory + ': ' + added +
+      ' listing(s) first ordered after the batch was queued were added to its file', 'ok');
+  }
+  if (finished && finished.pending === false) removeExportTriggerIfIdle_();
   return {
     state: 'ran',
     factory: job.factory,
@@ -764,13 +794,60 @@ function runClaimedExportJob_(claim) {
 }
 
 /**
+ * Listings of `factory` with orders in the batch's window NOW that no job of
+ * the batch was given when it was queued: a listing first ordered between
+ * the press and this file's build (a window still open on a stream night).
+ * Without this it would be in no factory's file, and nothing would say so.
+ * A listing already in another job of the batch stays there, so no listing
+ * is ever in two files of one batch. Any failure here is no addition: the
+ * queued list stands.
+ */
+function listingsNewToBatch_(b, factory) {
+  try {
+    var taken = {};
+    (b.jobs || []).forEach(function (j) { (j.ids || []).forEach(function (id) { taken[String(id)] = 1; }); });
+    var w = b.window;
+    var now = withFactories_(orderSummary_(b.shop_id, w.from_date, w.from_time, w.to_date, w.to_time));
+    var out = [];
+    (now.listings || []).forEach(function (l) {
+      var id = String(l.listing_id || '');
+      if (id && l.factory === factory && !taken[id]) { taken[id] = 1; out.push(id); }
+    });
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
+ * Record a build's outcome. The lock is the one every push needs, so on a
+ * stream night it can be busy for longer than one wait: try a few times
+ * rather than leave a built file's job "running", to be built again once it
+ * looks dead. Answers null when it could not be recorded (TS-FAC-22).
+ */
+function recordExportOutcome_(b, job, fn) {
+  var last = null;
+  for (var attempt = 0; attempt < EXPORT_RECORD_TRIES; attempt++) {
+    try {
+      return updateExportQueue_(fn);
+    } catch (e) {
+      last = e;
+      if (!/^BUSY:/.test(String(e && e.message ? e.message : e))) break;
+    }
+  }
+  warn_('TS-FAC-22', b.shop_id + ' ' + job.factory + ': built, but its outcome could not be recorded (' + last +
+    '). The file is in the batch folder; the job will be built again once it looks stopped.');
+  return null;
+}
+
+/**
  * The next job of `batchId` (or of any batch, for the timer). One at a time:
  * 'busy' while another job is running anywhere.
  */
 function runNextExportJob_(batchId) {
   var claim = claimExportJob_(batchId || '');
   if (claim.state === 'claimed') return runClaimedExportJob_(claim);
-  if (claim.state === 'empty' && claim.pending === false) removeExportTrigger_();
+  if (claim.state === 'empty' && claim.pending === false) removeExportTriggerIfIdle_();
   return { state: claim.state, batch: exportBatchView_(claim.batch) };
 }
 
@@ -833,7 +910,7 @@ function exportQueueTick(e) {
   if (!isTriggerRun_(e, EXPORT_TRIGGER_FN)) return { status: 'refused' };
   try {
     if (!queuePending_(readExportQueue_())) {
-      removeExportTrigger_();
+      removeExportTriggerIfIdle_();
       return { status: 'empty' };
     }
     var out = runNextExportJob_('');

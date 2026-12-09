@@ -125,23 +125,24 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-FAC-02` | Factories.gs:132 | The tab has no "Factory" column, or neither "Prefix" nor "Listing IDs". Its header row reads: / |
 | `TS-FAC-03` | Factories.gs:257 | tab: |
 | `TS-FAC-04` | Export.gs:1509 | Saved " " but could not trash the older copy beside it ( ). Both are in the folder; the newer one is the one to send. |
-| `TS-FAC-05` | Factories.gs:387 | could not be read ( |
-| `TS-FAC-06` | Factories.gs:415 | The export queue would be characters, over the a Script Property can safely hold. Let the batch already running finish, or export fewer factories at once. |
-| `TS-FAC-07` | Factories.gs:573 | Unknown shop: |
-| `TS-FAC-08` | Factories.gs:603 | No orders in that window for , . |
-| `TS-FAC-09` | Factories.gs:588 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
-| `TS-FAC-10` | Factories.gs:543 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
-| `TS-FAC-11` | Factories.gs:666 | Non-fatal reason attached to a result (see the line). |
-| `TS-FAC-12` | Factories.gs:711 | The job has no listings. |
-| `TS-FAC-13` | Factories.gs:788 | That export batch is no longer on record. Start a new export. |
-| `TS-FAC-14` | Factories.gs:557 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
-| `TS-FAC-15` | Factories.gs:845 | The export timer failed: [ ] |
-| `TS-FAC-16` | Factories.gs:612 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
-| `TS-FAC-17` | Factories.gs:576 | The window needs a from and to date (yyyy-MM-dd). |
-| `TS-FAC-18` | Factories.gs:583 | Choose at least one factory to export. |
-| `TS-FAC-19` | Factories.gs:634 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
-| `TS-FAC-20` | Factories.gs:670 | : export stopped without finishing times. |
-| `TS-FAC-21` | Factories.gs:858 | Could not place listings in factories ( |
+| `TS-FAC-05` | Factories.gs:389 | could not be read ( |
+| `TS-FAC-06` | Factories.gs:417 | The export queue would be characters, over the a Script Property can safely hold. Let the batch already running finish, or export fewer factories at once. |
+| `TS-FAC-07` | Factories.gs:595 | Unknown shop: |
+| `TS-FAC-08` | Factories.gs:625 | No orders in that window for , . |
+| `TS-FAC-09` | Factories.gs:610 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-10` | Factories.gs:546 | Could not install the export timer ( ). The phone still builds the files while the Orders screen is open; if it sleeps, open the screen again to carry on. |
+| `TS-FAC-11` | Factories.gs:688 | Non-fatal reason attached to a result (see the line). |
+| `TS-FAC-12` | Factories.gs:734 | The job has no listings. |
+| `TS-FAC-13` | Factories.gs:865 | That export batch is no longer on record. Start a new export. |
+| `TS-FAC-14` | Factories.gs:579 | Could not remove the export timer ( ). It does nothing while the queue is empty. |
+| `TS-FAC-15` | Factories.gs:922 | The export timer failed: [ ] |
+| `TS-FAC-16` | Factories.gs:634 | Could not reconcile this window against TikTok for the factory batch: . Each factory file is built from the Sheet as recorded and says so. |
+| `TS-FAC-17` | Factories.gs:598 | The window needs a from and to date (yyyy-MM-dd). |
+| `TS-FAC-18` | Factories.gs:605 | Choose at least one factory to export. |
+| `TS-FAC-19` | Factories.gs:656 | Already being built for this window: , . Its progress is on the Orders screen; wait for it to finish, then rebuild from there. |
+| `TS-FAC-20` | Factories.gs:692 | : export stopped without finishing times. |
+| `TS-FAC-21` | Factories.gs:935 | Could not place listings in factories ( |
+| `TS-FAC-22` | Factories.gs:838 | : built, but its outcome could not be recorded ( ). The file is in the batch folder; the job will be built again once it looks stopped. |
 | `TS-ORD-01` | Orders.gs:59 | Could not read orders: |
 | `TS-ORD-02` | Orders.gs:85 | That range has more than orders. Narrow the dates and sync again. |
 | `TS-ORD-03` | Orders.gs:101 | Not a date: |

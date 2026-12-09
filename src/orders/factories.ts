@@ -78,6 +78,23 @@ export const BUSY_POLL_MS = 8_000
 export const LOST_REPLY_WAIT_MS = 5_000
 /** Lost replies in a row before the phone stops and leaves the batch to the backend's timer. */
 export const MAX_LOST_REPLIES = 4
+/**
+ * A job "running" for longer than this was killed (Apps Script ends a run at
+ * six minutes): the backend's EXPORT_JOB_STALE_MS. Only a claim puts such a
+ * job back, so the phone claims rather than waiting on it for ever when the
+ * backend's timer is not there to do it.
+ */
+export const STALE_RUN_MS = 7 * 60 * 1000
+
+/** True when every running job of the batch started long enough ago to be dead. */
+export function onlyDeadRunning(b: ExportBatch, nowMs: number): boolean {
+  const running = b.jobs.filter((j) => j.status === 'running')
+  if (!running.length) return false
+  return running.every((j) => {
+    const t = Date.parse(j.started_at)
+    return Number.isFinite(t) && nowMs - t > STALE_RUN_MS
+  })
+}
 
 export interface DrainDeps {
   run: (batchId: string) => Promise<ExportStep>
@@ -88,6 +105,8 @@ export interface DrainDeps {
   wait: (ms: number) => Promise<void>
   /** Said when replies are lost, so the screen can show it. */
   onNote?: (note: string) => void
+  /** The clock, for telling a dead run from a live one (tests pass their own). */
+  now?: () => number
 }
 
 /**
@@ -146,6 +165,8 @@ export async function drainBatch(batchId: string, d: DrainDeps): Promise<'finish
         d.onBatch(s.batch)
         if (s.batch.finished) return 'finished'
         if (s.batch.running === 0) break
+        // Only a dead run is left: claiming is what puts it back in the queue.
+        if (onlyDeadRunning(s.batch, (d.now ?? Date.now)())) break
       } catch {
         /* keep watching */
       }

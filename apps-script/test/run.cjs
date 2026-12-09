@@ -303,7 +303,7 @@ const sandbox = stubs + src + `
     FACTORIES_CACHE_KEY, queueFactoryExports_, claimExportJob_, runNextExportJob_, retryExportJobs_,
     exportBatchStatus_, exportQueueTick, readExportQueue_, writeExportQueue_, factoryFilename_, batchFolderName_,
     EXPORT_QUEUE_KEY, EXPORT_QUEUE_MAX_CHARS, EXPORT_JOB_STALE_MS, EXPORT_TRIGGER_FN, replaceOlderFiles_, exportOrders_,
-    missingCount_, compactReconciliation_,
+    missingCount_, compactReconciliation_, runClaimedExportJob_,
     __resetFactoryMemo: function () { FACTORY_TABLE_MEMO_ = null },
     // Swap one top-level function for a stand-in and hand back the original,
     // so a test can count calls to it (a TikTok scan) or stand in for a
@@ -11720,6 +11720,74 @@ console.log('\nword pad')
       eq(gs.exportQueueTick({ triggerUid: 'export-0' }), { status: 'ran' })
       eq(q.exports[0].actor, 'Brien (b@x)')
       eq(q.triggers, [])
+    } finally { queueDone() }
+  })
+
+  check('queue: a listing first ordered after the press goes in its factory\'s file, never in two', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani'], 'A')
+      // Orders keep coming in an open window: a new (G) listing, and the
+      // (A) listing now also titled (G) must stay in Malani's file only.
+      gs.__setFn('orderSummary_', () => {
+        const s = SUMMARY()
+        s.listings.push({ listing_id: '1735000000000000777', product_name: '(G) First ordered after the press', units: 4 })
+        s.listings[2].product_name = '(G) renamed'
+        return s
+      })
+      gs.__resetFactoryMemo()
+      gs.runNextExportJob_(b.batch_id)
+      gs.runNextExportJob_(b.batch_id)
+      eq(q.exports[0].ids, ['1734904181862402030', '1734973177672599534', '1735000000000000777'])
+      eq(q.exports[1].ids, ['1734894427156678638'], 'already in Malani\'s job: not moved, not doubled')
+      const v = gs.exportBatchStatus_(b.batch_id).batch
+      eq([v.jobs[0].listings_added, v.jobs[1].listings_added], [1, 0])
+      eq(logRows.some((r) => r[2] === 'export_factory' && /1 listing\(s\) first ordered after/.test(r[4])), true)
+      // A summary that cannot be read adds nothing and fails nothing.
+      gs.retryExportJobs_(b.batch_id, ['Arawali'], 'A')
+      gs.__setFn('orderSummary_', () => { throw new Error('sheet down') })
+      eq(gs.runNextExportJob_(b.batch_id).ok, true)
+      eq(q.exports[2].ids, ['1734904181862402030', '1734973177672599534'])
+    } finally { queueDone() }
+  })
+
+  check('queue: a built job is recorded even when a push holds the lock for one wait', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Malani'], 'A')
+      const claim = gs.claimExportJob_(b.batch_id)
+      // The first try at recording meets a busy lock; the second gets it.
+      let refusals = 1
+      const realUpdate = gs.__setFn('updateExportQueue_', function (fn) {
+        if (refusals > 0) { refusals--; const e = new Error('BUSY: Another change is being saved right now.'); e.code = 'LISTING_BUSY'; throw e }
+        return realUpdate(fn)
+      })
+      try {
+        const out = gs.runClaimedExportJob_(claim)
+        eq([out.ok, out.batch.jobs[0].status], [true, 'done'])
+      } finally { gs.__setFn('updateExportQueue_', realUpdate) }
+      eq(stored().batches[0].jobs[0].status, 'done', 'not left "running" to be built again')
+    } finally { queueDone() }
+  })
+
+  check('queue: the timer is not taken away from a batch queued while it was being removed', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Malani'], 'A')
+      // The last job finishes; between its "nothing pending" and the timer's
+      // removal, another phone queues a batch and finds the timer in place.
+      const realRemove = gs.__setFn('removeExportTrigger_', function () {
+        gs.__setFn('removeExportTrigger_', realRemove)
+        gs.queueFactoryExports_('HZ', WIN, ['Arawali'], 'B')
+        eq(q.triggers, ['exportQueueTick'], 'the second batch saw the timer and did not add one')
+        return realRemove()
+      })
+      try {
+        eq(gs.runNextExportJob_(b.batch_id).ok, true)
+      } finally { gs.__setFn('removeExportTrigger_', realRemove) }
+      eq(q.triggers, ['exportQueueTick'], 'put back: a batch is pending')
+      while (gs.runNextExportJob_('').state === 'ran') { /* drain */ }
+      eq(q.triggers, [], 'off once nothing is pending')
     } finally { queueDone() }
   })
 

@@ -353,6 +353,7 @@ function JobRow({ job, retrying, onRebuild }: { job: ExportJob; retrying: boolea
           'Saved',
           job.listings != null ? `${job.listings} listing${job.listings === 1 ? '' : 's'}` : '',
           job.units != null ? `${job.units} unit${job.units === 1 ? '' : 's'}` : '',
+          job.listings_added ? `${job.listings_added} new since the press` : '',
           secondsText(job.elapsed_s),
         ]
           .filter(Boolean)

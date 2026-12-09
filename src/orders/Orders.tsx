@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { bucketText, tallyOf, unsoldText } from './tally'
+import { bucketText, cancelledWhere, tallyOf, unsoldText } from './tally'
 import {
   api,
   ApiError,
@@ -611,7 +611,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                 const extra = [
                   `${l.order_count} order${l.order_count === 1 ? '' : 's'}`,
                   grossHint(l),
-                  l.unsold_units > 0 ? unsoldText(l.unsold_units, l) : '',
+                  l.unsold_units > 0 ? 'unsold' : '',
                   bucketText(tallyOf(l)) || '',
                   l.latest_order_sgt ? `last ${l.latest_order_sgt}` : '',
                 ].filter(Boolean)
@@ -646,7 +646,8 @@ export default function Orders({ shop }: { shop: Shop }) {
                           {extra.map((x, i) => (
                             <span key={i}>
                               {i > 0 ? ' · ' : ''}
-                              <span className="whitespace-nowrap">{x}</span>
+                              {/* Cancelled names its SKUs and may wrap; the rest stay whole. */}
+                              {x === 'unsold' ? <UnsoldNote l={l} /> : <span className="whitespace-nowrap">{x}</span>}
                             </span>
                           ))}
                           {l.listing_id && (
@@ -1013,9 +1014,9 @@ export default function Orders({ shop }: { shop: Shop }) {
                     {/* Shown rather than hidden: a factory asking why the number
                         is lower than what was called out on air deserves this. */}
                     {l.unsold_units > 0 && (
-                      <span className="text-warn/80">
+                      <span>
                         {' '}
-                        · {unsoldText(l.unsold_units, l)}
+                        · <UnsoldNote l={l} />
                       </span>
                     )}
                     {/* Refunded, returning, on hold, unrecognised. A unit in
@@ -1335,6 +1336,35 @@ export function costNote(l: ListingTotals): { text: string; cls: string }[] {
   const missing = (c.units || l.units) - c.costed_units
   if (missing > 0) out.push({ text: `${missing} without cost`, cls: 'text-warn' })
   return out
+}
+
+/**
+ * "8 cancelled (E38 ×2, E64 ×2, E69 ×2, E94, E96) · 1 awaiting payment"
+ * (Brien, 10 Dec: cancelled easy to spot, and where). The cancelled part is a
+ * warning pill; on a phone the SKUs stop at three and "+N more", from md they
+ * run to twelve. An older backend sends no SKUs: then "8 cancelled" as before.
+ */
+export function UnsoldNote({ l }: { l: ListingTotals }) {
+  const unpaid = Math.min(Math.max(0, Number(l.unpaid_units) || 0), l.unsold_units)
+  const cancelled = l.unsold_units - unpaid
+  const short = cancelledWhere(l.cancelled_skus, 3)
+  const long = cancelledWhere(l.cancelled_skus, 12)
+  return (
+    <span data-unsold>
+      {cancelled > 0 && (
+        <span
+          data-cancelled
+          className="inline rounded-md border border-warn-line bg-warn-tint px-1.5 py-px text-warn font-medium [box-decoration-break:clone] [-webkit-box-decoration-break:clone]"
+        >
+          {cancelled} cancelled
+          {short && <span className="md:hidden font-normal"> ({short})</span>}
+          {long && <span className="hidden md:inline font-normal"> ({long})</span>}
+        </span>
+      )}
+      {cancelled > 0 && unpaid > 0 && ' · '}
+      {unpaid > 0 && <span className="text-warn/80 whitespace-nowrap">{unsoldText(unpaid, l)}</span>}
+    </span>
+  )
 }
 
 function CostNote({ l }: { l: ListingTotals }) {

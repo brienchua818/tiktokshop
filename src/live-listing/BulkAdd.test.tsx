@@ -81,6 +81,8 @@ const created = new Map<string, Blob>()
 describe('Bulk Add', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
+    // This phone has chosen SGD before: the once-only currency question is CostField.guard.test.tsx's.
+    localStorage.setItem('tikshop:cost-currency', 'SGD')
     enqueue.mockReset()
     enqueue.mockImplementation(async () => {})
     onSaved.mockClear()

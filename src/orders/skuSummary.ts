@@ -119,6 +119,15 @@ export function skuRow(v: VariationTotals): SkuRow {
   }
 }
 
+/**
+ * The rows with anything cancelled or returned first (Brien, 10 Dec: easy to
+ * spot), then the rest; each group keeps the order it came in.
+ */
+export function lostFirst(rows: readonly SkuRow[]): SkuRow[] {
+  const lost = (r: SkuRow) => r.cancelled > 0 || r.returned > 0
+  return [...rows.filter(lost), ...rows.filter((r) => !lost(r))]
+}
+
 /** The listing's totals line: sums, the average price, and profit over the costed SKUs. */
 export function skuTotals(rows: SkuRow[]): SkuTotals {
   const sum = (f: (r: SkuRow) => number) => rows.reduce((n, r) => n + f(r), 0)

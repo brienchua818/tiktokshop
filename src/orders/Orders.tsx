@@ -19,6 +19,7 @@ import { money } from '../live-sales/liveSales'
 import { salesBreakdown, type Breakdown } from './breakdown'
 import { SalesTile, StatTile } from './StatTiles'
 import FactoryExport from './FactoryExport'
+import FactoryChip from '../factory/FactoryChip'
 import { COST_CURRENCIES, COST_SYMBOL, costCurrencyOf } from '../lib/tiktok-rules'
 
 /**
@@ -646,6 +647,12 @@ export default function Orders({ shop }: { shop: Shop }) {
                         <span className="min-w-11 mr-1.5 shrink-0" />
                       )}
                     </div>
+                    {/* Its factory (factory trips, 9 Dec): locked, by hand, not locked yet or Unassigned. */}
+                    {typeof l.factory === 'string' && (
+                      <div className="px-3.5 pb-1 flex min-w-0" data-listing-factory-row>
+                        <FactoryChip listingId={l.listing_id} info={l} title={name} onChanged={() => void load(readWin)} />
+                      </div>
+                    )}
                     {openListing === l.listing_id && (
                       <div className="border-t border-line2 px-3.5 py-3">
                         {!detail ? (
@@ -989,6 +996,11 @@ export default function Orders({ shop }: { shop: Shop }) {
                   </p>
                   <p className="text-xs font-mono text-ref/70 mt-0.5">{l.listing_id}</p>
                 </button>
+                {typeof l.factory === 'string' && (
+                  <div className="pl-1 pr-4 pb-1 flex min-w-0" data-listing-factory-row>
+                    <FactoryChip listingId={l.listing_id} info={l} title={l.product_name || l.listing_id} onChanged={() => void load(readWin)} />
+                  </div>
+                )}
 
                 {openListing === l.listing_id && (
                   <div className="border-t border-line2 pl-1 pr-4 py-3">

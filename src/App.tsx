@@ -14,6 +14,8 @@ import Orders from './orders/Orders'
 import LivePill from './live-sales/LivePill'
 import More from './more/More'
 import Users from './more/Users'
+import FactoryTrips from './more/FactoryTrips'
+import { AdminContext } from './lib/admin'
 import About from './more/About'
 import Profit from './profit/Profit'
 import Prices from './prices/Prices'
@@ -542,6 +544,7 @@ export default function App() {
           // A screen that fails to draw shows a Reload card in its place; the
           // header, the tabs and the queue's sender carry on (29 Nov audit).
           <ErrorBoundary resetKey={pathname}>
+          <AdminContext.Provider value={!!(user as SignedInUser & { admin?: boolean }).admin}>
           <Routes>
             <Route path="/" element={<Navigate to="/live-listing" replace />} />
             <Route
@@ -564,8 +567,10 @@ export default function App() {
             />
             <Route path="/more/users" element={<Users me={user} />} />
             <Route path="/more/about" element={<About />} />
+            <Route path="/more/factories" element={<FactoryTrips me={user} />} />
             <Route path="*" element={<Navigate to="/live-listing" replace />} />
           </Routes>
+          </AdminContext.Provider>
           </ErrorBoundary>
         )}
       </main>

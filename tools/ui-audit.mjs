@@ -32,6 +32,7 @@
  *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
  *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
+ *   AUDIT_ONLY=trips node tools/ui-audit.mjs   only Factories & trips, the letter editor, Set active and the listing factory chips (TRIPS_SHOTS=<dir> for screenshots)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -99,6 +100,35 @@ const variant = (over = {}) => ({
   // draws its cost editor and the audit reaches it.
   cost: '4.20', cost_currency: 'SGD', ...over,
 })
+
+/**
+ * Factory trips (docs/factory-trips.md): eight factories, India active with
+ * its sixteen letters, China as a Draft, one conflict. Made-up listing ids.
+ */
+const TRIP_FACTORIES = ['Malani', 'Samarth', 'Natural Fibres', 'Arawali', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob']
+  .map((name, i) => ({ factory_id: `F00${i + 1}`, name, pickup: i % 3 === 0 ? `${name} pickup` : '', address: '', contact: '', phone: '', active: i !== 6, notes: '', locked_count: 3 + i }))
+const tripLetter = (letter, i) => ({ letter, factory_id: `F00${i + 1}`, factory: TRIP_FACTORIES[i].name, active: TRIP_FACTORIES[i].active })
+const TRIPS = {
+  source: 'truth', migrated: true, why: '', sheet_url: 'https://docs.google.com/spreadsheets/d/FACTORIES/edit', migration_trip: 'India Dec 2026',
+  view: { fingerprint_ok: true, last_written: '2026-12-09T10:00:00.000Z' }, warnings: [],
+  active_trip_id: 'T001',
+  factories: TRIP_FACTORIES,
+  trips: [
+    { trip_id: 'T001', name: 'India Dec 2026', status: 'Active', activated_at: '2026-12-01T02:00:00.000Z', activated_by: 'Brien Chua', closed_at: '', notes: '', version: 'v1', locked_count: 214, pinned_count: 3,
+      letters: [['A', 0], ['AA', 0], ['B', 1], ['C', 2], ['D', 2], ['Q', 2], ['E', 3], ['G', 3], ['M', 3], ['N', 4], ['O', 4], ['OA', 4], ['F', 5], ['J', 6], ['P', 6], ['K', 7]].map(([l, i]) => tripLetter(l, i)) },
+    { trip_id: 'T002', name: 'China Dec 2026', status: 'Draft', activated_at: '', activated_by: '', closed_at: '', notes: '', version: 'v2', locked_count: 0, pinned_count: 0,
+      letters: [tripLetter('A', 1), tripLetter('B', 2), tripLetter('C', 5)] },
+  ],
+  conflicts: [
+    { listing_id: '1734903629786286062', title: '(B) HOUZE x Table Matters - I12 Clearance Sale', factory_id: 'F006', factory: 'Natural Fibres + Marble Supplier', trip: 'India Dec 2026', letter: 'F', says_factory_id: 'F002', says_factory: 'Samarth', says_letter: 'B', source: 'title' },
+  ],
+}
+const LISTING_FACTORY = {
+  listing_id: '1734903629786286062', state: 'locked', factory_id: 'F006', factory: 'Natural Fibres + Marble Supplier', trip_id: 'T001', trip: 'India Dec 2026',
+  letter: 'F', source: 'migration', locked_at: '2026-12-09T10:00:00.000Z', by: 'Brien Chua', via: 'lock', unassigned_reason: '',
+  conflict: { letter: 'B', says_factory_id: 'F002', says_factory: 'Samarth', source: 'title' },
+  history: [{ factory_id: 'F006', factory: 'Natural Fibres + Marble Supplier', trip: 'India Dec 2026', letter: 'F', source: 'migration', locked_at: '2026-12-09T10:00:00.000Z', by: 'Brien Chua', note: '' }],
+}
 
 /** The backend, as far as the app can tell. Keyed by `?action=`. */
 /**
@@ -221,6 +251,16 @@ const REPLIES = {
     ],
     checked_at: new Date().toISOString(),
   },
+  // Factory trips (9 Dec).
+  factoryTrips: TRIPS,
+  listingFactories: { source: 'truth', active_trip_id: 'T001', listings: [LISTING_FACTORY] },
+  saveTrip: { trip_id: 'T002', name: 'China Dec 2026', status: 'Draft', version: 'v3' },
+  saveFactory: TRIP_FACTORIES[0],
+  activateTrip: { dry_run: true, trip_id: 'T002', trip: 'China Dec 2026', old_trip_id: 'T001', old_trip: 'India Dec 2026', letters: TRIPS.trips[1].letters, locked: 214, pinned_to_old: 3, unlocked_with_letter: 12 },
+  changeListingFactory: { ...LISTING_FACTORY, state: 'manual', via: 'manual', conflict: null },
+  rebuildFactoriesView: { rows: 18, imported: [], fingerprint: 'x' },
+  lockListings: { results: [], locked: 0, pinned: 0 },
+  migrateFactoryTrips: { dry_run: true, ok: true, factories_created: [], factories_reused: [], trip_id: 'T001', trip_created: false, letters_added: [], letters_conflicting: [], activated: false, active_other: '', locks_added: 0, pins_added: 0, already_locked: 0, no_letter: 0, candidates: 0, verify_mismatches: [] },
   tiktokProducts: { products: [{ id: '1734903629786286062', title: 'HOUZE x Table Matters - I12 Clearance Sale', status: 'ACTIVATE', sku_count: 3 }], next_page_token: '' },
   // The word pad (Studio, 5 Dec): the shared words and a small model, so the
   // pad's strip has predictions to show.
@@ -525,6 +565,7 @@ const SCREENS = [
   { id: 'more', path: '/more', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-users', path: '/more/users', setup: async (page) => page.waitForTimeout(300) },
   { id: 'more-about', path: '/more/about', setup: async (page) => page.waitForTimeout(300) },
+  { id: 'more-factories', path: '/more/factories', setup: async (page) => page.waitForTimeout(400) },
 ]
 
 /** Enumerate every visible control and report what is wrong with it. */
@@ -2347,6 +2388,177 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'factory')) {
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
           console.log(`ok   ${label}: 10 chips fit and read, two pressed send two factories, "${want}" on screen`)
+        }
+        await context.close()
+      }
+    }
+  }
+}
+
+/**
+ * Factory trips (docs/factory-trips.md 7.2). More → Factories & trips with two
+ * trips and eight factories, the letter editor holding India's sixteen
+ * letters, the Set active sheet, a conflict, and the four chip states plus a
+ * conflict badge on the Orders screen with the listing's factory sheet open —
+ * on the narrowest phone, two common ones and the iPad, Classic and Studio,
+ * dark and day: no sideways scroll, every target at least 44 px, no text
+ * painted outside its box, letters never cut. TRIPS_SHOTS=<dir> saves the
+ * owner screenshots (iPhone 393 dark Classic, iPad 834 day Studio) at
+ * deviceScaleFactor 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
+  const TRIPS_SHOTS = process.env.TRIPS_SHOTS || ''
+  if (TRIPS_SHOTS) fs.mkdirSync(TRIPS_SHOTS, { recursive: true })
+  const devices = [
+    { name: 'iPhone 320', width: 320, height: 640 },
+    { name: 'iPhone 393', width: 393, height: 852 },
+    { name: 'iPhone 430', width: 430, height: 932 },
+    { name: 'iPad 834', width: 834, height: 1194 },
+  ]
+  const L = (id, name, over) => ({ listing_id: id, product_name: name, order_count: 3, units: 4, unsold_units: 0, revenue: 120, latest_order_sgt: '2026-12-08 22:10', ...over })
+  const summary = {
+    ...REPLIES.orderSummary,
+    factories: { names: TRIP_FACTORIES.map((f) => f.name), source: 'truth', active_trip: 'India Dec 2026', active_trip_id: 'T001' },
+    listings: [
+      L('1734903629786286062', '(B) HOUZE x Table Matters - I12 Clearance Sale', { factory: 'Natural Fibres + Marble Supplier', factory_id: 'F006', lock: 'locked', factory_via: 'lock', trip: 'India Dec 2026', conflict: { letter: 'B', says_factory_id: 'F002', says_factory: 'Samarth', source: 'title' } }),
+      L('1734900000000000011', '(G) INDIA Live Stream | HOUZE Dec 2026', { factory: 'Arawali', factory_id: 'F004', lock: 'locked', factory_via: 'lock', trip: 'India Dec 2026', conflict: null }),
+      L('1734900000000000012', '(K) HOUZE Hand Made Ceramic Door Knob, 4 cm', { factory: 'Door Knob', factory_id: 'F008', lock: 'manual', factory_via: 'manual', trip: 'India Dec 2026', conflict: null }),
+      L('1734900000000000013', '(J) Mr Bigg | Jodhpur', { factory: 'Jodhpur Furniture Supplier', factory_id: 'F007', lock: 'unlocked', factory_via: 'provisional', trip: 'India Dec 2026', conflict: null }),
+      L('1734900000000000014', '(Z) Bowl with an unknown letter', { factory: 'Unassigned', factory_id: '', lock: 'unlocked', factory_via: '', conflict: null, unassigned_reason: 'letter_not_in_trip:Z@India Dec 2026' }),
+    ],
+  }
+  /** Geometry of everything visible under `root`: sideways scroll, small targets, spilled text. */
+  const GEO = (root) => {
+    const scope = root ? document.querySelector(root) : document.body
+    if (!scope) return { missing: true }
+    const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' }
+    const small = []
+    for (const el of scope.querySelectorAll('button, a, select, input, summary')) {
+      if (!visible(el)) continue
+      const r = el.getBoundingClientRect()
+      if (r.height < 43.5 || r.width < 43.5) small.push(`${(el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 40)} ${Math.round(r.width)}x${Math.round(r.height)}`)
+    }
+    const spill = []
+    for (const el of scope.querySelectorAll('*')) {
+      if (!visible(el) || !el.childNodes.length) continue
+      const hasText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())
+      if (!hasText) continue
+      const cs = getComputedStyle(el)
+      if (cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.textOverflow === 'ellipsis' || cs.overflowX === 'auto') continue
+      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) spill.push(`"${el.textContent.trim().slice(0, 40)}" ${el.scrollWidth}>${el.clientWidth}`)
+    }
+    const vw = window.innerWidth
+    const wide = document.scrollingElement.scrollWidth
+    const off = [...scope.querySelectorAll('*')].filter((el) => visible(el) && el.getBoundingClientRect().right > vw + 0.5).map((el) => (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 30))
+    // A letter is never cut: each letter box shows all of its text.
+    const letters = [...scope.querySelectorAll('[data-letter-row] input[aria-label^="Letter"]')].filter((i) => i.scrollWidth > i.clientWidth + 1).map((i) => i.value)
+    return { small, spill, wide, vw, off: off.slice(0, 5), letters }
+  }
+  const report = (issues, where, g) => {
+    if (!g || g.missing) { issues.push(`${where}: not on screen`); return }
+    if (g.wide > g.vw + 1) issues.push(`${where}: the page scrolls sideways (${g.wide}px in ${g.vw}px)`)
+    g.off.forEach((x) => issues.push(`${where}: runs off the right edge: ${x}`))
+    g.small.forEach((x) => issues.push(`${where}: small target ${x}`))
+    g.spill.forEach((x) => issues.push(`${where}: text spills ${x}`))
+    g.letters.forEach((x) => issues.push(`${where}: letter ${x} is cut`))
+  }
+
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'day']) {
+      for (const device of devices) {
+        const label = `trips ${look}/${theme}/${device.name}`
+        const issues = []
+        const sent = []
+        const shot = TRIPS_SHOTS && ((look === 'classic' && theme === 'dark' && device.width === 393) || (look === 'studio' && theme === 'day' && device.width === 834))
+        const tag = shot ? `${device.width}-${theme}-${look}` : ''
+        const context = await browser.newContext({
+          viewport: { width: device.width, height: device.height }, deviceScaleFactor: shot ? 2 : 1, hasTouch: true, isMobile: true,
+          colorScheme: theme === 'dark' ? 'dark' : 'light',
+        })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          let body = REPLIES[action]
+          if (action === 'orderSummary') body = summary
+          if (action === 'exportBatchStatus') body = { batch: null }
+          if (['saveTrip', 'activateTrip', 'changeListingFactory', 'saveFactory'].includes(action)) {
+            try { sent.push([action, JSON.parse(route.request().postData() || '{}')]) } catch { sent.push([action, {}]) }
+          }
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const errors = []
+        page.on('pageerror', (e) => errors.push(String(e).slice(0, 160)))
+        try {
+          await page.goto(`http://localhost:${PORT}/more/factories`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(400)
+          const trips = await page.evaluate(() => [...document.querySelectorAll('[data-trip]')].map((t) => t.getAttribute('data-trip')))
+          if (JSON.stringify(trips) !== JSON.stringify(['Active', 'Draft'])) issues.push(`trips listed ${JSON.stringify(trips)}, not Active then Draft`)
+          const factories = await page.locator('[aria-label="Factory list"] li').count()
+          if (factories !== 8) issues.push(`${factories} factories listed, not 8`)
+          await page.locator('button', { hasText: /^Conflicts \(1\)/ }).first().click()
+          await page.waitForTimeout(150)
+          report(issues, 'trips screen', await page.evaluate(GEO, '[data-factory-trips]'))
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trips-list-${tag}.png`, fullPage: true })
+
+          await page.locator('button', { hasText: /^Edit letters$/ }).first().click()
+          await page.waitForTimeout(250)
+          const rows = await page.locator('[data-trip-editor] [data-letter-row]').count()
+          if (rows !== 16) issues.push(`the editor shows ${rows} letter rows, not 16`)
+          report(issues, 'letter editor', await page.evaluate(GEO, '[role="dialog"]'))
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trip-letters-${tag}.png` })
+          await page.locator('[data-trip-editor] button', { hasText: /^Save$/ }).first().click()
+          await page.waitForTimeout(300)
+          const saved = sent.find((x) => x[0] === 'saveTrip')
+          if (!saved || saved[1].letters?.length !== 16 || saved[1].expect_version !== 'v1') issues.push(`Save sent ${JSON.stringify(saved && { n: saved[1].letters?.length, v: saved[1].expect_version })}, not 16 letters at v1`)
+
+          await page.locator('[data-trip="Draft"] button', { hasText: /^Set active$/ }).first().click()
+          await page.waitForTimeout(300)
+          report(issues, 'set active', await page.evaluate(GEO, '[role="dialog"]'))
+          const sw = await page.locator('[data-set-active] [role="switch"]').getAttribute('aria-checked').catch(() => null)
+          if (sw !== 'true') issues.push('"Lock them to India Dec 2026 first" is not on by default')
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/set-active-${tag}.png` })
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(150)
+
+          await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(500)
+          const chips = await page.evaluate(() => [...document.querySelectorAll('[data-listing-factory-row] [data-chip]')].map((c) => c.getAttribute('data-chip')))
+          if (JSON.stringify(chips) !== JSON.stringify(['locked', 'locked', 'manual', 'provisional', 'unassigned'])) issues.push(`chips ${JSON.stringify(chips)}`)
+          const badge = await page.locator('[data-listing-factory-row] [data-conflict]').count()
+          if (badge !== 1) issues.push(`${badge} conflict badges, not 1`)
+          report(issues, 'orders chips', await page.evaluate(GEO, 'main'))
+          await page.locator('[data-listing-factory-row] button[data-factory-chip]').first().click()
+          await page.waitForTimeout(300)
+          report(issues, 'listing factory sheet', await page.evaluate(GEO, '[role="dialog"]'))
+          await page.locator('[data-listing-factory] button', { hasText: /^Change to Samarth$/ }).first().click()
+          await page.waitForTimeout(150)
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/listing-chip-conflict-${tag}.png` })
+          await page.locator('[data-change-confirm] button', { hasText: /^Change to Samarth$/ }).first().click()
+          await page.waitForTimeout(300)
+          const change = sent.find((x) => x[0] === 'changeListingFactory')
+          if (!change || change[1].expect_factory_id !== 'F006' || change[1].factory_id !== 'F002') issues.push(`Change factory sent ${JSON.stringify(change && change[1])}`)
+          if (shot) {
+            await page.keyboard.press('Escape')
+            await page.waitForTimeout(150)
+            await page.locator('[data-listing-factory-row]').first().scrollIntoViewIfNeeded()
+            await page.screenshot({ path: `${TRIPS_SHOTS}/orders-chips-${tag}.png` })
+          }
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        errors.forEach((e) => issues.push(`page error: ${e}`))
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: trips, 16-letter editor, Set active, four chips and a conflict fit, 44px, nothing spills`)
         }
         await context.close()
       }

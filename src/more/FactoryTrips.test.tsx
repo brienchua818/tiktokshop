@@ -1,0 +1,182 @@
+// @vitest-environment happy-dom
+/**
+ * More → Factories & trips (docs/factory-trips.md 7.2): the active trip, the
+ * trips list, the Factory list, conflicts, the trip letter editor, the Set
+ * active sheet and the migration. Admins change things; listers only read.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { AdminContext } from '../lib/admin'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const h = vi.hoisted(() => {
+  const letters = (pairs: [string, string, string][]) => pairs.map(([letter, factory_id, factory]) => ({ letter, factory_id, factory, active: true }))
+  const data = () => ({
+    source: 'truth', migrated: true, sheet_url: 'https://sheet', migration_trip: 'India Dec 2026',
+    view: { fingerprint_ok: true, last_written: '2026-12-09T10:00:00.000Z' },
+    active_trip_id: 'T001',
+    factories: [
+      { factory_id: 'F001', name: 'Malani', pickup: 'Malani Jodhpur', address: '', contact: '', phone: '', active: true, notes: '', locked_count: 12 },
+      { factory_id: 'F002', name: 'Samarth', pickup: '', address: '', contact: '', phone: '', active: true, notes: '', locked_count: 4 },
+      { factory_id: 'F004', name: 'Retired Co', pickup: '', address: '', contact: '', phone: '', active: false, notes: '', locked_count: 0 },
+    ],
+    trips: [
+      { trip_id: 'T001', name: 'India Dec 2026', status: 'Active', activated_at: '2026-12-01T02:00:00.000Z', activated_by: 'Brien', closed_at: '', notes: '', version: 'v-india', locked_count: 16, pinned_count: 1, letters: letters([['A', 'F001', 'Malani'], ['B', 'F002', 'Samarth']]) },
+      { trip_id: 'T002', name: 'China Dec 2026', status: 'Draft', activated_at: '', activated_by: '', closed_at: '', notes: '', version: 'v-china', locked_count: 0, pinned_count: 0, letters: letters([['A', 'F002', 'Samarth']]) },
+    ],
+    conflicts: [
+      { listing_id: '7000000000000000001', title: '(B) INDIA Live Stream', factory_id: 'F001', factory: 'Malani', trip: 'India Dec 2026', letter: 'A', says_factory_id: 'F002', says_factory: 'Samarth', says_letter: 'B', source: 'title' },
+    ],
+  })
+  return {
+    data,
+    api: {
+      factoryTrips: vi.fn(async () => data() as unknown),
+      saveTrip: vi.fn(async (t: { name: string }) => ({ trip_id: 'T002', name: t.name, status: 'Draft', version: 'v2' })),
+      saveFactory: vi.fn(async (f: Record<string, unknown>) => ({ factory_id: 'F005', name: f.name, pickup: '', address: '', contact: '', phone: '', active: true, notes: '' })),
+      activateTrip: vi.fn(async (q: { dry_run: boolean }) => ({
+        dry_run: q.dry_run, trip_id: 'T002', trip: 'China Dec 2026', old_trip_id: 'T001', old_trip: 'India Dec 2026',
+        letters: [{ letter: 'A', factory_id: 'F002', factory: 'Samarth' }], locked: 16, pinned_to_old: 1, unlocked_with_letter: 3,
+        locked_first: q.dry_run ? undefined : 3,
+      })),
+      migrateFactoryTrips: vi.fn(async (dry: boolean) => ({
+        dry_run: dry, ok: true, factories_created: ['Malani', 'Samarth'], factories_reused: [], trip_id: 'T001', trip_created: true,
+        letters_added: ['A Malani', 'B Samarth'], letters_conflicting: [], activated: true, active_other: '', locks_added: 40,
+        pins_added: 2, already_locked: 0, no_letter: 5, candidates: 47, verify_mismatches: [],
+      })),
+      rebuildFactoriesView: vi.fn(async () => ({ rows: 18, imported: [], fingerprint: 'x' })),
+      listingFactories: vi.fn(async () => ({ source: 'truth', listings: [] })),
+    },
+  }
+})
+
+vi.mock('../lib/api', async (orig) => {
+  const real = await orig<typeof import('../lib/api')>()
+  return { ...real, api: { ...real.api, ...h.api } }
+})
+
+import FactoryTrips from './FactoryTrips'
+
+async function render(admin = true) {
+  const el = document.createElement('div')
+  document.body.appendChild(el)
+  await act(async () => {
+    createRoot(el).render(
+      <MemoryRouter>
+        <AdminContext.Provider value={admin}>
+          <FactoryTrips me={{ email: 'b@x', name: 'Brien', picture: null, admin }} />
+        </AdminContext.Provider>
+      </MemoryRouter>,
+    )
+  })
+  await flush()
+  return el
+}
+const flush = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
+const button = (root: ParentNode, re: RegExp) =>
+  [...root.querySelectorAll('button')].find((b) => re.test((b.getAttribute('aria-label') || b.textContent || '').trim())) as HTMLButtonElement
+const click = async (b: HTMLElement) => { await act(async () => { b.click() }); await flush() }
+function type(input: HTMLInputElement | HTMLSelectElement, value: string) {
+  const proto = input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(input, value)
+  input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+}
+
+beforeEach(() => {
+  document.body.innerHTML = ''
+  Object.values(h.api).forEach((f) => f.mockClear())
+  h.api.factoryTrips.mockImplementation(async () => h.data() as unknown)
+})
+
+describe('Factories & trips', () => {
+  it('shows the active trip first, its letters, the trips Active then Draft, the Factory list and the conflicts', async () => {
+    const el = await render()
+    const card = el.querySelector('[aria-label="Active trip"]')!
+    expect(card.textContent).toContain('India Dec 2026')
+    expect(card.textContent).toContain('2 letters · 16 listings locked · 1 waiting for a letter')
+    expect(card.textContent).toMatch(/Active since .*2026.* by Brien/)
+    expect([...el.querySelectorAll('[data-trip]')].map((t) => t.getAttribute('data-trip'))).toEqual(['Active', 'Draft'])
+    expect(el.querySelector('[data-trip="Draft"]')!.textContent).toContain('A Samarth')
+    expect(el.querySelector('[aria-label="Factory list"]')!.textContent).toMatch(/Retired Co.*Inactive/)
+    expect(button(el, /^Conflicts \(1\)/)).toBeTruthy()
+    await click(button(el, /^Conflicts \(1\)/))
+    expect(el.querySelector('[data-conflict-row]')!.textContent).toContain('title says (B) = Samarth')
+  })
+
+  it('listers read it all and get no buttons that change anything', async () => {
+    const el = await render(false)
+    for (const re of [/^New trip$/, /^Edit letters$/, /^Switch trip$/, /^Set active$/, /^Add factory$/, /^Rebuild sheet view$/]) {
+      expect(button(el, re), String(re)).toBeUndefined()
+    }
+    expect(el.textContent).toContain('India Dec 2026')
+  })
+
+  it('the trip editor refuses a letter twice, then saves the map with the version it loaded', async () => {
+    const el = await render()
+    await click(button(el, /^Edit letters$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    expect(editor.querySelectorAll('[data-letter-row]').length).toBe(2)
+    await click(button(editor, /^Add letter$/))
+    const rows = editor.querySelectorAll('[data-letter-row]')
+    await act(async () => { type(rows[2]!.querySelector('input')!, '(a)') })
+    await act(async () => { type(rows[2]!.querySelector('select')!, 'F002') })
+    await click(button(editor, /^Save$/))
+    expect(editor.textContent).toContain('A is there twice')
+    expect(h.api.saveTrip).not.toHaveBeenCalled()
+    await act(async () => { type(rows[2]!.querySelector('input')!, 'aa') })
+    await click(button(editor, /^Save$/))
+    expect(h.api.saveTrip).toHaveBeenCalledWith({
+      trip_id: 'T001', name: 'India Dec 2026', expect_version: 'v-india',
+      letters: [{ letter: 'A', factory_id: 'F001' }, { letter: 'B', factory_id: 'F002' }, { letter: 'AA', factory_id: 'F002' }],
+    })
+  })
+
+  it('a new trip: copy letters from another, add a factory without leaving, save and set active', async () => {
+    const el = await render()
+    await click(button(el, /^New trip$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    await act(async () => { type(editor.querySelector('#trip-name') as HTMLInputElement, 'China Dec 2026 B') })
+    await act(async () => { type(editor.querySelector('select[aria-label="Copy letters from another trip"]') as HTMLSelectElement, 'T001') })
+    expect(editor.querySelectorAll('[data-letter-row]').length).toBe(2)
+    const second = editor.querySelectorAll('[data-letter-row]')[1]!
+    await act(async () => { type(second.querySelector('select')!, '__new') })
+    await act(async () => { type(second.querySelector('input[aria-label="New factory name"]') as HTMLInputElement, 'Jade Kiln') })
+    await click(button(second, /^Add$/))
+    expect(h.api.saveFactory).toHaveBeenCalledWith({ name: 'Jade Kiln' })
+    await click(button(editor, /^Save and set active$/))
+    expect(h.api.saveTrip.mock.calls[0]![0]).toMatchObject({ name: 'China Dec 2026 B', letters: [{ letter: 'A', factory_id: 'F001' }, { letter: 'B', factory_id: 'F005' }] })
+    // Straight on to the Set active sheet, with the backend's figures.
+    expect(document.querySelector('[data-set-active]')).toBeTruthy()
+    expect(h.api.activateTrip).toHaveBeenCalledWith(expect.objectContaining({ dry_run: true }))
+  })
+
+  it('Set active: the figures in words, "lock them to India first" on, then one switch', async () => {
+    const el = await render()
+    await click(button(el, /^Set active$/))
+    const sheet = document.querySelector('[data-set-active]')!
+    expect(h.api.activateTrip).toHaveBeenCalledWith({ trip_id: 'T002', expect_active_trip_id: 'T001', lock_previous: true, dry_run: true })
+    expect(sheet.textContent).toContain('16 listings already locked keep their factory')
+    expect(sheet.textContent).toContain('1 listing waiting for a letter keeps using India Dec 2026\u2019s letters')
+    expect(sheet.textContent).toContain('3 listings have a letter but no lock yet')
+    const sw = sheet.querySelector('[role="switch"]')!
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+    expect(sw.textContent).toContain('Lock them to India Dec 2026 first')
+    await click(button(sheet, /^Set China Dec 2026 active$/))
+    expect(h.api.activateTrip).toHaveBeenLastCalledWith({ trip_id: 'T002', expect_active_trip_id: 'T001', lock_previous: true, dry_run: false })
+    expect(el.textContent).toContain('China Dec 2026 is active. 3 listing(s) were locked to India Dec 2026 first.')
+  })
+
+  it('before migration: a dry run first, then "Write it"', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), migrated: false, source: 'legacy', trips: [], factories: [], conflicts: [], active_trip_id: '' }) as unknown)
+    const el = await render()
+    await click(button(el, /^Migrate India Dec 2026$/))
+    expect(h.api.migrateFactoryTrips).toHaveBeenLastCalledWith(true)
+    expect(el.querySelector('[data-migration-plan]')!.textContent).toContain('40 listings locked, 2 waiting for a letter, 5 without a letter')
+    await click(button(el, /^Write it$/))
+    expect(h.api.migrateFactoryTrips).toHaveBeenLastCalledWith(false)
+    expect(el.textContent).toContain('Migrated: 40 listings locked to their factories.')
+  })
+})

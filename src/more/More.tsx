@@ -93,6 +93,9 @@ export default function More({
             badge={pendingUsers ?? 0}
           />
         )}
+        {/* Factory trips (9 Dec): each trip's letters and the factory locked
+            onto each listing. Everyone sees it; only admins change it. */}
+        <Row to="/more/factories" icon="tag" label="Factories & trips" detail="Each trip's letters, and every listing's factory" />
         {links && (
           <>
             <Row href={links.sheet} icon="sheet" label="Data sheet" detail="Listings, SKUs, orders and the log" />

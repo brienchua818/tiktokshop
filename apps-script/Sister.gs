@@ -80,12 +80,29 @@ var SISTER_ALLOWED = {
   '1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER': 'AWB Generator'
 };
 
+/**
+ * Whether `scriptId` is one of SISTER_ALLOWED's OWN keys. A plain lookup
+ * would also let inherited names through ('constructor', 'toString',
+ * '__proto__'), and the allow-list must hold even when everything else is wrong.
+ */
+function sisterAllowed_(scriptId) {
+  return typeof scriptId === 'string' && Object.prototype.hasOwnProperty.call(SISTER_ALLOWED, scriptId);
+}
+
 /** A failed build is tried again after this long, not on every tick. */
 var SISTER_RETRY_MS = 60 * 60 * 1000;
-/** One run's claim, so two overlapping ticks never deploy the same project. */
-var SISTER_CLAIM_MS = 5 * 60 * 1000;
-/** No write is started this late into a run; the next tick picks it up. */
-var SISTER_WRITE_BY_MS = 4 * 60 * 1000;
+/**
+ * One run's claim, so two overlapping ticks never deploy the same project.
+ * Longer than the six-minute execution limit, so the claim outlives a run
+ * Apps Script kills (whose finally never runs).
+ */
+var SISTER_CLAIM_MS = 7 * 60 * 1000;
+/**
+ * No write is started this late into a run; the next tick picks it up. Three
+ * minutes leaves the content PUT, the version and each deployment move about
+ * a minute each before the six-minute limit.
+ */
+var SISTER_WRITE_BY_MS = 3 * 60 * 1000;
 /** A bigger blob is refused: about 4x the Scheduler's 800 KB. */
 var SISTER_MAX_BLOB_CHARS = 4 * 1024 * 1024;
 
@@ -116,7 +133,7 @@ function runSisterDeploy_(startedAt) {
       }
       return sisterProject_(due[0], key, t0);
     } finally {
-      updateSisterState_(function (s) { s.busyUntil = 0; }, 10000);
+      saveSisterState_(function (s) { s.busyUntil = 0; });
     }
   } catch (e) {
     var line = '[' + codeOf_(e) + '] ' + (e && e.message ? e.message : e);
@@ -177,8 +194,42 @@ function newSisterKeyHex_() {
   return textSha256_(material);
 }
 
-/** The one copy outside Script Properties: a private file in the owner's Drive. Logs its id, never the key. */
+/**
+ * The id of a Drive file, not in the trash, already named SISTER_KEY_FILE_NAME
+ * and holding this key: made by an earlier run whose state write did not get
+ * through. '' when there is none (or Drive cannot say).
+ */
+function findSisterKeyFile_(hex) {
+  try {
+    var it = DriveApp.getFilesByName(SISTER_KEY_FILE_NAME);
+    while (it.hasNext()) {
+      var f = it.next();
+      if (f.isTrashed && f.isTrashed()) continue;
+      if (String(f.getBlob().getDataAsString('UTF-8')).indexOf('\n' + hex + '\n') >= 0) return f.getId();
+    }
+  } catch (e) {
+    console.warn('sister-deploy: could not look for an existing key file: ' + String((e && e.message) || e).slice(0, 200));
+  }
+  return '';
+}
+
+/**
+ * The one copy outside Script Properties: a private file in the owner's Drive.
+ * Logs its id, never the key. An earlier copy of this key (state not saved
+ * then) is reused, never made again.
+ */
 function writeSisterKeyFile_(hex) {
+  var found = findSisterKeyFile_(hex);
+  if (found) {
+    var kept = saveSisterState_(function (s) { s.keyFileId = found; s.keyFileAt = Date.now(); s.keyFileFailAt = 0; });
+    if (!kept) {
+      console.warn('sister-deploy: key file ' + found + ' found again; its id is still not saved');
+      return found;
+    }
+    logEvent_('sister-deploy', 'key', '', 'The sister-deploy key\'s Drive file "' + SISTER_KEY_FILE_NAME + '" already ' +
+      'exists, file id ' + found + '; recorded it (no second copy made). The key itself is not logged.', 'ok');
+    return found;
+  }
   var id = '';
   try {
     var file = DriveApp.createFile(SISTER_KEY_FILE_NAME,
@@ -188,14 +239,16 @@ function writeSisterKeyFile_(hex) {
     id = file.getId();
   } catch (e) {
     var code = 'TS-SIS-02';
-    updateSisterState_(function (s) { s.keyFileFailAt = Date.now(); }, 10000);
+    saveSisterState_(function (s) { s.keyFileFailAt = Date.now(); });
     logEvent_('sister-deploy', 'key', '', '[' + code + '] The sister-deploy key exists but its Drive file could not be ' +
       'made: ' + String((e && e.message) || e).slice(0, 200) + '. Tried again in an hour.', 'error');
     return '';
   }
-  updateSisterState_(function (s) { s.keyFileId = id; s.keyFileAt = Date.now(); s.keyFileFailAt = 0; }, 10000);
+  var saved = saveSisterState_(function (s) { s.keyFileId = id; s.keyFileAt = Date.now(); s.keyFileFailAt = 0; });
   logEvent_('sister-deploy', 'key', '', 'Made the sister-deploy key and saved it in your Drive as "' +
-    SISTER_KEY_FILE_NAME + '", file id ' + id + ' (private, not shared). The key itself is not logged.', 'ok');
+    SISTER_KEY_FILE_NAME + '", file id ' + id + ' (private, not shared). The key itself is not logged.' +
+    (saved ? '' : ' Its file id could not be recorded just now; the next run finds this same file rather than ' +
+      'making another.'), saved ? 'ok' : 'warn');
   return id;
 }
 
@@ -296,7 +349,7 @@ function fetchSisterManifest_() {
 
 function checkSisterEntry_(p) {
   var name = p && p.name ? String(p.name) : '?';
-  if (!p || !SISTER_ALLOWED[p.scriptId]) {
+  if (!p || !sisterAllowed_(p.scriptId)) {
     throw fail_('TS-SIS-07', 'Manifest project "' + name + '" names script ' + (p && p.scriptId) +
       ', which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed.');
   }
@@ -340,7 +393,7 @@ function sisterProject_(p, key, t0) {
     var files = sisterVerifiedFiles_(p, key);
     var out = p.mode === 'apply' ? sisterApply_(p, files, t0) : sisterPreview_(p, files);
     if (out.status === 'deferred') return out;
-    updateSisterState_(function (s) {
+    var saved = saveSisterState_(function (s) {
       s.projects = s.projects || {};
       var st = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
       st.done = p.build + '|' + p.mode;
@@ -351,17 +404,19 @@ function sisterProject_(p, key, t0) {
         st.version = out.version;
         st.createdAt = out.createdAt;
       }
-    }, 10000);
+    });
+    if (!saved) sisterLog_(p, 'state', 'done, but that could not be recorded: the next run checks the project ' +
+      'and finds this build already live rather than deploying it again', 'warn');
     return out;
   } catch (e) {
     var reason = '[' + codeOf_(e) + '] ' + (e && e.message ? e.message : e);
-    updateSisterState_(function (s) {
+    saveSisterState_(function (s) {
       s.projects = s.projects || {};
       var st = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
       st.failed = p.build + '|' + p.mode;
       st.failedAt = Date.now();
       st.lastError = reason.slice(0, 300);
-    }, 10000);
+    });
     sisterLog_(p, p.mode === 'apply' ? 'refused' : 'preview', 'FAILED, nothing more done (tried again in an hour): ' + reason, 'error');
     return { status: 'failed', code: codeOf_(e) };
   }
@@ -524,6 +579,12 @@ function sisterApply_(p, verified, t0) {
   if (sisterManifestOf_(plan.files) !== sisterManifestOf_(current)) {
     throw fail_('TS-SIS-21', 'appsscript.json would change; it is never deployed this way. Refusing.');
   }
+  var live = sisterAlreadyLive_(p, plan, webApps);
+  if (live) {
+    sisterLog_(p, 'current', 'already live: the files are this build and every web-app deployment runs v' + live +
+      ' ("sister-deploy ' + p.build + '"). No version made, nothing moved.', 'ok');
+    return { status: 'applied', version: live, moved: 0, createdAt: verified.createdAt };
+  }
   if (Date.now() - t0 > SISTER_WRITE_BY_MS) return { status: 'deferred' };
 
   var original = current.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
@@ -564,19 +625,40 @@ function sisterApply_(p, verified, t0) {
       throw fail_('TS-SIS-23', 'Could not create a version (a project holds at most 200; delete old ones under ' +
         'Project History if that is the reason): ' + apiReason_(ver));
     }
-    sisterLog_(p, 'version', 'version ' + version + ' made', 'ok');
+    sisterLog_(p, 'version', 'version ' + version + ' made; moving ' + webApps.length + ' web-app deployments to it', 'ok');
     webApps.forEach(function (d) {
       var r = sisterMove_(p, d, version);
       if (!r.ok) throw fail_('TS-SIS-24', 'Could not move web-app deployment ' + d.id + ' to version ' + version + ': ' + apiReason_(r));
       moved.push({ dep: d, from: d.version, to: version });
+      // One row per move as it happens: if Apps Script ends the run here, the Log says which moved.
+      sisterLog_(p, 'moved', d.id + ' v' + d.version + '->v' + version + ' (' + moved.length + ' of ' + webApps.length + ')', 'ok');
     });
   } catch (e) {
     throw undo(e);
   }
   sisterLog_(p, 'deploy', 'every web-app deployment moved: ' +
     moved.map(function (m) { return m.dep.id + ' v' + m.from + '->v' + m.to; }).join(', '), 'ok');
-  sisterReadBack_(p, verified.files, webApps, version);
+  try {
+    sisterReadBack_(p, verified.files, webApps, version);
+  } catch (e) {
+    // Every deployment has moved: a read-back trouble is reported, never a failed deploy.
+    sisterLog_(p, 'readback', 'not read back (the deploy itself went through): ' + String((e && e.message) || e).slice(0, 200), 'warn');
+  }
   return { status: 'applied', version: version, moved: moved.length, createdAt: verified.createdAt };
+}
+
+/**
+ * The version every web-app deployment already runs, when the files are
+ * already this build and that version was made by sister-deploy for this
+ * build; else 0. So a run whose 'done' could not be recorded is not applied
+ * again (one more version, every deployment moved again) on the next tick.
+ */
+function sisterAlreadyLive_(p, plan, webApps) {
+  if (plan.changed.length || !webApps.length) return 0;
+  var v = webApps[0].version;
+  if (!v || webApps.some(function (d) { return d.version !== v; })) return 0;
+  var r = sisterApi_(p.scriptId, 'get', '/versions/' + v);
+  return r.ok && r.body && r.body.description === 'sister-deploy ' + p.build ? v : 0;
 }
 
 /** PUT one deployment onto `version`, keeping its manifest file and description. */
@@ -614,9 +696,13 @@ function sisterReadBack_(p, files, webApps, version) {
     problems.push('content not read back: ' + e.message);
   }
   webApps.forEach(function (d) {
-    var r = sisterApi_(p.scriptId, 'get', '/deployments/' + encodeURIComponent(d.id));
-    var v = r.ok && r.body && r.body.deploymentConfig ? Number(r.body.deploymentConfig.versionNumber) : 0;
-    if (v !== version) problems.push(d.id + ' runs v' + (v || '?') + ', not v' + version);
+    try {
+      var r = sisterApi_(p.scriptId, 'get', '/deployments/' + encodeURIComponent(d.id));
+      var v = r.ok && r.body && r.body.deploymentConfig ? Number(r.body.deploymentConfig.versionNumber) : 0;
+      if (v !== version) problems.push(d.id + ' runs v' + (v || '?') + ', not v' + version);
+    } catch (e) {
+      problems.push(d.id + ' not read back: ' + String((e && e.message) || e).slice(0, 150));
+    }
   });
   sisterLog_(p, 'readback', problems.length ? 'MISMATCH: ' + problems.join('; ') :
     'confirmed: ' + files.length + ' files hash as published, ' + webApps.length + ' deployments on v' + version +
@@ -644,4 +730,24 @@ function updateSisterState_(fn, waitMs) {
     if (out !== false) PropertiesService.getScriptProperties().setProperty(SISTER_STATE_KEY, JSON.stringify(s));
     return out === undefined ? true : out;
   });
+}
+
+/**
+ * A state write that must land (the key file's id, done, failed): under the
+ * lock when it is free within 10 s, else read-modify-write without it. Only
+ * Sister.gs writes SISTER_DEPLOY, and only one run works at a time (busyUntil),
+ * so the unlocked fallback loses nothing in practice. True when written.
+ */
+function saveSisterState_(fn) {
+  var out = updateSisterState_(fn, 10000);
+  if (out !== undefined) return true;
+  try {
+    var s = readSisterState_();
+    if (fn(s) !== false) PropertiesService.getScriptProperties().setProperty(SISTER_STATE_KEY, JSON.stringify(s));
+    console.warn('sister-deploy: the script lock was busy; state saved without it');
+    return true;
+  } catch (e) {
+    console.warn('sister-deploy: state not saved: ' + String((e && e.message) || e).slice(0, 200));
+    return false;
+  }
 }

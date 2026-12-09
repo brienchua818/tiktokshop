@@ -175,12 +175,17 @@ in `SISTER_ALLOWED`, one project per tick:
 - `apply`: the same checks, then saves only the named files (every other file
   and `appsscript.json` sent back as they are), makes a version, moves every
   versioned web-app deployment to it (same `/exec` URLs), and reads files and
-  deployments back. If anything fails before every deployment moved, the
-  moved ones and the old files are put back, and the `undo` row says which
-  moved.
+  deployments back. Each deployment gets its own `moved` row the moment it
+  moves, so even a run Apps Script cuts off says which moved. If anything
+  fails before every deployment moved, the moved ones and the old files are
+  put back, and the `undo` row says which moved. A read-back trouble after
+  every move is a `readback` warning, never a failed deploy. If the files are
+  already this build and every web app already runs the version sister-deploy
+  made for it, the row is `current` and nothing is made or moved.
 
 Every step is a Log tab row with actor `sister-deploy` (`key`, `preview`,
-`content`, `version`, `deploy`, `readback`, `undo`, `refused`, `error`). A
+`content`, `version`, `moved`, `deploy`, `readback`, `current`, `undo`, `refused`,
+`state`, `error`). A
 failed build is tried again at most once an hour. State is one Script
 Property, `SISTER_DEPLOY`. A project whose script properties need changing
 still needs Brien: the API cannot set another project's properties, so such

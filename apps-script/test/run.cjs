@@ -11581,7 +11581,7 @@ console.log('\nword pad')
     const w = { calls: [], files: projectFiles(), deps: o.deps || [
       { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
       dep('STAFF', 40), dep('API', 40), { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 3 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }],
-      versions: 50, logRows: [], driveFiles: [], puts: [] }
+      versions: 50, versionDescs: {}, logRows: [], driveFiles: o.driveFiles || [], puts: [] }
     const reply = (status, body, raw) => ({
       getResponseCode: () => status,
       getContentText: () => (raw !== undefined ? raw : typeof body === 'string' ? body : JSON.stringify(body)),
@@ -11598,9 +11598,14 @@ console.log('\nword pad')
       if (url.indexOf(base) !== 0) throw new Error('unexpected fetch ' + method + ' ' + url)
       const key = method + ' ' + url.slice(base.length)
       if (o.fail && o.fail(key, w)) return reply(500, { error: { message: 'stub ' + key } })
+      if (o.throwOn && o.throwOn(key, w)) throw new Error('Timeout: ' + key)
       if (key === 'get /content') return reply(200, { scriptId: SCHED, files: w.files })
       if (key === 'put /content') { w.puts.push(payload.files); w.files = payload.files; return reply(200, payload) }
-      if (key === 'post /versions') { w.versions++; return reply(200, { versionNumber: w.versions, description: payload.description }) }
+      if (key === 'post /versions') { w.versions++; w.versionDescs[w.versions] = payload.description; return reply(200, { versionNumber: w.versions, description: payload.description }) }
+      if (key.indexOf('get /versions/') === 0) {
+        const n = Number(key.slice(14))
+        return w.versionDescs[n] !== undefined ? reply(200, { versionNumber: n, description: w.versionDescs[n] }) : reply(200, { versionNumber: n })
+      }
       if (key.indexOf('get /deployments?') === 0) return reply(200, { deployments: w.deps })
       if (key.indexOf('get /deployments/') === 0) {
         const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
@@ -11616,7 +11621,14 @@ console.log('\nword pad')
     gs.__setScriptApp({ getOAuthToken: () => 'oauth-token', getScriptId: () => OUR_SCRIPT })
     gs.__setDriveApp({ createFile: (name, content) => {
       if (o.driveThrows) throw new Error('Drive is down')
-      w.driveFiles.push({ name, content }); return { getId: () => 'DRIVEFILE' + w.driveFiles.length } } })
+      w.driveFiles.push({ name, content }); return { getId: () => 'DRIVEFILE' + w.driveFiles.length } },
+    getFilesByName: (name) => {
+      if (o.driveThrows) throw new Error('Drive is down')
+      const hits = w.driveFiles.map((f, i) => Object.assign({ id: f.id || 'DRIVEFILE' + (i + 1) }, f)).filter((f) => f.name === name)
+      let i = 0
+      return { hasNext: () => i < hits.length, next: () => { const f = hits[i++]; return {
+        getId: () => f.id, isTrashed: () => !!f.trashed, getBlob: () => ({ getDataAsString: () => f.content }) } } }
+    } })
     gs.__setSheetImpl(() => ({ appendRow: (r) => w.logRows.push(r) }))
     lockState.refused = false
     delete authState.props[gs.SISTER_STATE_KEY]
@@ -11728,9 +11740,11 @@ console.log('\nword pad')
       ['STAFF', { scriptId: SCHED, versionNumber: 51, manifestFileName: 'appsscript', description: 'desc STAFF' }],
       ['API', { scriptId: SCHED, versionNumber: 51, manifestFileName: 'appsscript', description: 'desc API' }]])
     eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 3, 'not a web app: untouched')
-    eq(w.rows().map((x) => [x[2], x[5]]), [['content', 'ok'], ['version', 'ok'], ['deploy', 'ok'], ['readback', 'ok']])
-    eq(/STAFF v40->v51, API v40->v51/.test(w.rows()[2][4]), true, w.rows()[2][4])
-    eq(/confirmed: 3 files hash as published, 2 deployments on v51/.test(w.rows()[3][4]), true, w.rows()[3][4])
+    eq(w.rows().map((x) => [x[2], x[5]]), [['content', 'ok'], ['version', 'ok'], ['moved', 'ok'], ['moved', 'ok'], ['deploy', 'ok'], ['readback', 'ok']])
+    eq(/STAFF v40->v51 \(1 of 2\)/.test(w.rows()[2][4]), true, w.rows()[2][4])
+    eq(/API v40->v51 \(2 of 2\)/.test(w.rows()[3][4]), true, w.rows()[3][4])
+    eq(/STAFF v40->v51, API v40->v51/.test(w.rows()[4][4]), true, w.rows()[4][4])
+    eq(/confirmed: 3 files hash as published, 2 deployments on v51/.test(w.rows()[5][4]), true, w.rows()[5][4])
     eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
     eq(w.state().busyUntil, 0)
     noKeyAnywhere(w, KEY_HEX)
@@ -11740,11 +11754,98 @@ console.log('\nword pad')
   })
 
   check('sister: a script id not on the allow-list is refused before any blob or API call', () => {
-    const w = sisterWorld({ entry: { scriptId: '1someOtherProjectId' } })
+    for (const id of ['1someOtherProjectId', 'constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf', 42, null]) {
+      const w = sisterWorld({ entry: { scriptId: id } })
+      const r = gs.runSisterDeploy_()
+      eq(r.code, 'TS-SIS-07', String(id))
+      eq(w.api().length, 0)
+      eq(w.calls.some((c) => c.url.indexOf('.enc') >= 0), false)
+    }
+  })
+
+  check('sister: the key file\'s id not saved (lock busy) is saved without the lock; never a second Drive file', () => {
+    const w = sisterWorld({ noKeyFile: true, manifest: null })
+    lockState.refused = true
+    gs.runSisterDeploy_()
+    lockState.refused = false
+    eq(w.driveFiles.length, 1)
+    eq(w.state().keyFileId, 'DRIVEFILE1', 'saved by the unlocked fallback')
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 1, 'no second copy of the key')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+  })
+
+  check('sister: a key file made earlier whose id was lost is found and reused, not made again', () => {
+    const w = sisterWorld({ noKeyFile: true, manifest: null, driveFiles: [
+      { id: 'TRASHED', name: 'TikShop sister-deploy key (do not share)', content: 'x\n\n' + KEY_HEX + '\n', trashed: true },
+      { id: 'STALE', name: 'TikShop sister-deploy key (do not share)', content: 'x\n\n' + 'c'.repeat(64) + '\n' },
+      { id: 'EARLIER', name: 'TikShop sister-deploy key (do not share)', content: 'x\n\n' + KEY_HEX + '\n' }] })
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 3, 'no file made')
+    eq(w.state().keyFileId, 'EARLIER')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+    eq(/file id EARLIER/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    noKeyAnywhere(w, KEY_HEX)
+  })
+
+  check('sister: a done that was not recorded is not applied again: already live, no version, nothing moved', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const s = w.state(); delete s.projects[SCHED]
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s)
+    const n = w.writes().length
     const r = gs.runSisterDeploy_()
-    eq(r.code, 'TS-SIS-07')
-    eq(w.api().length, 0)
-    eq(w.calls.some((c) => c.url.indexOf('.enc') >= 0), false)
+    eq([r.status, r.version, r.moved], ['applied', 51, 0])
+    eq(w.writes().length, n, 'no PUT, no version, no move')
+    eq(w.versions, 51)
+    eq(w.rows().slice(-1)[0][2], 'current')
+    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(gs.runSisterDeploy_().status, 'current')
+  })
+
+  check('sister: same files but a version not made by sister-deploy for this build is still applied', () => {
+    const w = sisterWorld()
+    w.files = w.files.map((f) => { const n = newFiles.filter((x) => x.name === f.name)[0]; return n ? Object.assign({}, f, { source: n.source }) : f }).concat([newFiles[2]])
+    w.versionDescs[40] = 'by hand'
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 51, 2])
+  })
+
+  check('sister: done and failed are recorded even while the lock is busy', () => {
+    const w = sisterWorld({ fail: (key) => { if (key === 'get /deployments/API') lockState.refused = true; return false } })
+    eq(gs.runSisterDeploy_().status, 'applied')
+    lockState.refused = false
+    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(w.state().busyUntil, 0, 'the claim released too')
+    const w2 = sisterWorld({ fail: (key) => { if (key === 'put /deployments/API') { lockState.refused = true; return true } return false } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    lockState.refused = false
+    eq(w2.state().projects[SCHED].failed, 'abc1234 2026-12-09|apply')
+    eq(gs.runSisterDeploy_().status, 'current', 'not retried for an hour')
+  })
+
+  check('sister: a read-back that times out after every move is a warning, not a failed deploy', () => {
+    const w = sisterWorld({ throwOn: (key) => key === 'get /deployments/STAFF' })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version], ['applied', 51])
+    eq(w.deps.filter((d) => d.deploymentId !== 'HEADDEP' && d.deploymentId !== 'EXEC').map((d) => d.deploymentConfig.versionNumber), [51, 51])
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(/STAFF not read back: .*Timeout/.test(rb[4]), true, rb[4])
+    eq(w.rows().some((x) => x[2] === 'refused' || x[2] === 'undo'), false)
+    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(w.state().projects[SCHED].version, 51)
+    eq(gs.runSisterDeploy_().status, 'current', 'not applied again')
+  })
+
+  check('sister: the claim outlives a six-minute run; no write starts after three minutes', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    eq(/var SISTER_CLAIM_MS = 7 \* 60 \* 1000;/.test(src), true)
+    eq(/var SISTER_WRITE_BY_MS = 3 \* 60 \* 1000;/.test(src), true)
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_(Date.now() - 3 * 60 * 1000 - 1000).status, 'deferred')
+    eq(w.writes().length, 0)
+    const busy = w.state().busyUntil
+    eq(busy, 0)
   })
 
   check('sister: a tampered blob whose hash the manifest was edited to match is refused by the MAC; no API call; retried hourly', () => {

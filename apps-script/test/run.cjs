@@ -308,9 +308,10 @@ const sandbox = stubs + src + `
     WORDPAD_PROP, WORDPAD_MAX_BYTES, wordPadBytes_, WORDPAD_SEEN_PREFIX, WORDPAD_MODEL_KEY, WORDPAD_MODEL_TTL_S, WORDPAD_LIMITS,
     handle_,
     // Sister deploy (Sister.gs).
-    runSisterDeploy_, sisterOpen_, bytesOfHex_, ensureSisterKey_, readSisterState_,
+    runSisterDeploy_, sisterOpen_, bytesOfHex_, ensureSisterKey_, readSisterState_, sisterKeyFp_,
     SISTER_MANIFEST_URL, SISTER_BLOB_BASE, SISTER_KEY_PROP, SISTER_STATE_KEY, SISTER_KEY_FILE_NAME, SISTER_ALLOWED,
-    SISTER_RETRY_MS,
+    SISTER_RETRY_MS, SISTER_WAIT_WARN_MS, SISTER_DRIFT_EVERY_MS, SISTER_WRITE_BY_MS, SISTER_MAX_FAILS,
+    SISTER_STOP_BY_MS, SISTER_MAX_TIMEOUTS, SISTER_QUIET_LOG_MS,
     // Factories and the one-file-per-factory export queue (9 Dec).
     factoryRowsFromValues_, factoryIndex_, titlePrefix_, resolveFactory_, factoryTable_, withFactories_,
     summaryWithFactories_, factoriesForClient_, defaultFactoryRows_, FACTORY_DEFAULTS, FACTORIES_HEADERS, UNASSIGNED_FACTORY,
@@ -10175,7 +10176,8 @@ console.log('\nself-deploy')
     // A sister-deploy key and its Drive file already made, so a current tick's
     // runSisterDeploy_ only reads its (absent) manifest.
     authState.props[gs.SISTER_KEY_PROP] = 'f'.repeat(64)
-    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE' })
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE', keyFileCheckedAt: Date.now(),
+      keyFp: require('crypto').createHmac('sha256', Buffer.from('f'.repeat(64), 'hex')).update('id').digest('hex').slice(0, 16) })
     Object.keys(CACHE.store).forEach((k) => { if (k.indexOf('warn:') === 0) delete CACHE.store[k] })
     w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
     w.writes = () => w.api().filter((c) => c.method !== 'get')
@@ -12021,6 +12023,8 @@ console.log('\nword pad')
   const AWB = '1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER'
   const KEY_HEX = 'a'.repeat(8) + '0123456789abcdef'.repeat(3) + 'f'.repeat(8)
   const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest()
+  const fpOf = (hex) => hmac(Buffer.from(hex, 'hex'), 'id').toString('hex').slice(0, 16)
+  const KEY_FP = fpOf(KEY_HEX)
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
   // The cipher again, written from the spec in plain node, to make blobs for
   // the scenarios. The vector above is what ties it to the Python.
@@ -12048,7 +12052,13 @@ console.log('\nword pad')
     eq(out, VEC.plaintext)
     eq(JSON.parse(out).files[0].source, 'function doGet() {\r\n  return "café ✓ 送货";\r\n}\r\n')
     eq(sha(Buffer.from(VEC.enc, 'ascii')), VEC.manifest.blobSha256)
-    eq(VEC.manifest.blobSha256, '4334986b4ae8463deea026cd30fa51a0435745439f37e008c0d2e821a6f42e27', 'pinned in test_publish_sister.py too')
+    eq(VEC.manifest.blobSha256, '36871c839d4596f85b9109b7609ccfd2125cdd6ae02ce2b5990932eb3f1cac37', 'pinned in test_publish_sister.py too')
+  })
+
+  check('sister: Sister.gs computes the same key fingerprint as publish_sister.py (in the vector\'s plaintext and manifest)', () => {
+    const fp = gs.sisterKeyFp_(gs.bytesOfHex_(VEC.keyHex))
+    eq([fp, fp], [JSON.parse(VEC.plaintext).keyFp, VEC.manifest.keyFp])
+    eq(fp, '8adc89f941958303', 'pinned: test_publish_sister.py prints the same')
   })
 
   check('sister: node\'s seal from the spec gives the Python vector\'s exact bytes', () => {
@@ -12101,20 +12111,23 @@ console.log('\nword pad')
     entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/' + id + '/exec' } }] })
   function blobFor(o) {
     const doc = { format: 'sister-deploy-v1', project: 'scheduler', scriptId: o.sealScript || SCHED, build: o.sealBuild || 'abc1234 2026-12-09',
-      mode: o.sealMode || o.mode || 'apply', createdAt: o.createdAt || '2026-12-09T08:00:00Z', files: o.files || newFiles }
+      branch: 'main', mode: o.sealMode || o.mode || 'apply', createdAt: o.createdAt || '2026-12-09T08:00:00Z',
+      keyFp: o.sealFp || fpOf(o.sealKey || KEY_HEX), deployments: o.sealCount || 2, deploymentIds: o.sealIds || ['STAFF', 'API'],
+      force: !!o.force, files: o.files || newFiles }
     return seal(o.sealKey || KEY_HEX, JSON.stringify(doc))
   }
   function sisterWorld(o = {}) {
     const files = o.files || newFiles
     const enc = o.enc !== undefined ? o.enc : blobFor(o)
     const entry = Object.assign({ name: 'scheduler', title: 'Scheduler', scriptId: SCHED, build: 'abc1234 2026-12-09', mode: o.mode || 'apply',
-      deployments: 2, blob: 'scheduler.enc', blobSha256: sha(Buffer.from(enc, 'ascii')),
+      deployments: 2, deploymentIds: ['STAFF', 'API'], keyFp: o.sealKey ? fpOf(o.sealKey) : KEY_FP, branch: 'main',
+      blob: 'scheduler.enc', blobSha256: sha(Buffer.from(enc, 'ascii')),
       files: files.map((f) => ({ name: f.name, type: f.type, sha256: sha(Buffer.from(f.source, 'utf8')) })) }, o.entry || {})
     const manifest = o.manifest !== undefined ? o.manifest : { format: 'sister-deploy-v1', projects: [entry] }
     const w = { calls: [], files: projectFiles(), deps: o.deps || [
       { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
       dep('STAFF', 40), dep('API', 40), { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 3 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }],
-      versions: 50, versionDescs: {}, logRows: [], driveFiles: o.driveFiles || [], puts: [] }
+      versions: 50, versionDescs: {}, versionFiles: { 40: projectFiles() }, logRows: [], driveFiles: o.driveFiles || [], puts: [] }
     const reply = (status, body, raw) => ({
       getResponseCode: () => status,
       getContentText: () => (raw !== undefined ? raw : typeof body === 'string' ? body : JSON.stringify(body)),
@@ -12124,8 +12137,14 @@ console.log('\nword pad')
       const method = String(opt.method || 'get').toLowerCase()
       const payload = opt.payload ? JSON.parse(opt.payload) : undefined
       w.calls.push({ url, method, payload, raw: opt.payload })
-      if (url === gs.SISTER_MANIFEST_URL) return manifest === null ? reply(404, '404: Not Found') : reply(200, null, JSON.stringify(manifest))
-      if (url === gs.SISTER_BLOB_BASE + 'scheduler.enc') return reply(200, null, enc)
+      if (url === gs.SISTER_MANIFEST_URL) {
+        if (w.manifestHook) { const h = w.manifestHook(w); if (h) return reply(h[0], null, h[1]) }
+        return w.manifest === null ? reply(404, '404: Not Found') : reply(200, null, JSON.stringify(w.manifest))
+      }
+      if (url === gs.SISTER_BLOB_BASE + 'scheduler.enc') {
+        if (w.blobHook) { const h = w.blobHook(w); if (h) return reply(h[0], null, h[1]) }
+        return reply(200, null, w.enc)
+      }
       if (url === gs.DEPLOY_REPO_API_URL) return reply(200, { id: gs.DEPLOY_REPO_ID })
       const base = 'https://script.googleapis.com/v1/projects/' + SCHED
       if (url.indexOf(base) !== 0) throw new Error('unexpected fetch ' + method + ' ' + url)
@@ -12133,8 +12152,15 @@ console.log('\nword pad')
       if (o.fail && o.fail(key, w)) return reply(500, { error: { message: 'stub ' + key } })
       if (o.throwOn && o.throwOn(key, w)) throw new Error('Timeout: ' + key)
       if (key === 'get /content') return reply(200, { scriptId: SCHED, files: w.files })
+      if (key.indexOf('get /content?versionNumber=') === 0) {
+        const v = Number(key.split('=')[1])
+        return w.versionFiles[v] ? reply(200, { scriptId: SCHED, files: w.versionFiles[v] }) : reply(404, { error: { message: 'no version ' + v } })
+      }
       if (key === 'put /content') { w.puts.push(payload.files); w.files = payload.files; return reply(200, payload) }
-      if (key === 'post /versions') { w.versions++; w.versionDescs[w.versions] = payload.description; return reply(200, { versionNumber: w.versions, description: payload.description }) }
+      if (key === 'post /versions') {
+        w.versions++; w.versionDescs[w.versions] = payload.description; w.versionFiles[w.versions] = JSON.parse(JSON.stringify(w.files))
+        return reply(200, { versionNumber: w.versions, description: payload.description })
+      }
       if (key.indexOf('get /versions/') === 0) {
         const n = Number(key.slice(14))
         return w.versionDescs[n] !== undefined ? reply(200, { versionNumber: n, description: w.versionDescs[n] }) : reply(200, { versionNumber: n })
@@ -12147,6 +12173,8 @@ console.log('\nword pad')
       if (key.indexOf('put /deployments/') === 0) {
         const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
         d.deploymentConfig = Object.assign({}, payload.deploymentConfig)
+        if (w.moveHook) w.moveHook(d, w)
+        if (o.lostAnswer && o.lostAnswer(key, w)) return reply(503, { error: { message: 'backend error (the move landed)' } })
         return reply(200, d)
       }
       throw new Error('unexpected ' + key)
@@ -12155,6 +12183,11 @@ console.log('\nword pad')
     gs.__setDriveApp({ createFile: (name, content) => {
       if (o.driveThrows) throw new Error('Drive is down')
       w.driveFiles.push({ name, content }); return { getId: () => 'DRIVEFILE' + w.driveFiles.length } },
+    getFileById: (id) => {
+      const f = w.driveFiles.map((x, i) => Object.assign(x, { id: x.id || 'DRIVEFILE' + (i + 1) })).filter((x) => x.id === id)[0]
+      if (!f) throw new Error('File not found: ' + id)
+      return { setName: (n) => { f.name = n } }
+    },
     getFilesByName: (name) => {
       if (o.driveThrows) throw new Error('Drive is down')
       const hits = w.driveFiles.map((f, i) => Object.assign({ id: f.id || 'DRIVEFILE' + (i + 1) }, f)).filter((f) => f.name === name)
@@ -12167,14 +12200,20 @@ console.log('\nword pad')
     delete authState.props[gs.SISTER_STATE_KEY]
     if (o.noKey) delete authState.props[gs.SISTER_KEY_PROP]
     else authState.props[gs.SISTER_KEY_PROP] = KEY_HEX
-    if (!o.noKey && !o.noKeyFile) authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE' })
+    if (!o.noKey && !o.noKeyFile) authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE', keyFp: KEY_FP, keyFileCheckedAt: Date.now() })
     authState.props.AUTO_DEPLOY = JSON.stringify({ repoCheckedAt: Date.now() })
+    w.entry = entry
+    w.manifest = manifest
+    w.enc = enc
     w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
     w.writes = () => w.api().filter((c) => c.method !== 'get')
-    w.rows = () => w.logRows.filter((r) => r[1] === 'sister-deploy')
+    // The 'start' row each claimed run writes (and its tests) are checked through allRows(); rows() is the rest.
+    w.allRows = () => w.logRows.filter((r) => r[1] === 'sister-deploy')
+    w.rows = () => w.allRows().filter((r) => r[2] !== 'start')
     w.state = () => JSON.parse(authState.props[gs.SISTER_STATE_KEY] || '{}')
     return w
   }
+  const DONE = (w) => 'abc1234 2026-12-09|' + w.entry.mode + '|' + w.entry.blobSha256
   const noKeyAnywhere = (w, keyHex) => {
     const everywhere = JSON.stringify(w.logRows) + JSON.stringify(w.calls.map((c) => [c.url, c.raw])) + JSON.stringify(w.state())
     eq(everywhere.indexOf(keyHex), -1, 'the key is in no log row, request or state')
@@ -12191,7 +12230,9 @@ console.log('\nword pad')
     eq(w.driveFiles[0].name, 'TikShop sister-deploy key (do not share)')
     eq(w.driveFiles[0].content.indexOf('\n' + hex + '\n') >= 0, true, 'the Drive file holds the key on its own line')
     eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
-    eq(/file id DRIVEFILE1 /.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(/file id DRIVEFILE1, fingerprint [0-9a-f]{16} /.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(w.driveFiles[0].content.indexOf('Fingerprint: ' + fpOf(hex)) >= 0, true, 'the Drive file says its fingerprint')
+    eq(w.state().keyFp, fpOf(hex))
     eq(w.state().keyFileId, 'DRIVEFILE1')
     noKeyAnywhere(w, hex)
     eq(w.api().length, 0, 'nothing else done without a manifest')
@@ -12245,7 +12286,7 @@ console.log('\nword pad')
     const r = gs.runSisterDeploy_()
     eq(r.status, 'previewed')
     eq(w.writes().length, 0)
-    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50'])
+    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50', 'get /content?versionNumber=40'])
     const row = w.rows()[0]
     eq([row[2], row[5]], ['preview', 'ok'])
     for (const want of ['MAC ok', 'Code (SERVER_JS', 'PageApp (HTML', 'PageJtWatch (new)', 'STAFF v40', 'API v40', 'Nothing changed']) {
@@ -12277,8 +12318,8 @@ console.log('\nword pad')
     eq(/STAFF v40->v51 \(1 of 2\)/.test(w.rows()[2][4]), true, w.rows()[2][4])
     eq(/API v40->v51 \(2 of 2\)/.test(w.rows()[3][4]), true, w.rows()[3][4])
     eq(/STAFF v40->v51, API v40->v51/.test(w.rows()[4][4]), true, w.rows()[4][4])
-    eq(/confirmed: 3 files hash as published, 2 deployments on v51/.test(w.rows()[5][4]), true, w.rows()[5][4])
-    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(/confirmed: 3 files hash as published, 2 web-app deployments on v51 with their \/exec URLs unchanged/.test(w.rows()[5][4]), true, w.rows()[5][4])
+    eq(w.state().projects[SCHED].done, DONE(w))
     eq(w.state().busyUntil, 0)
     noKeyAnywhere(w, KEY_HEX)
     const n = w.calls.length
@@ -12332,7 +12373,7 @@ console.log('\nword pad')
     eq(w.writes().length, n, 'no PUT, no version, no move')
     eq(w.versions, 51)
     eq(w.rows().slice(-1)[0][2], 'current')
-    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(w.state().projects[SCHED].done, DONE(w))
     eq(gs.runSisterDeploy_().status, 'current')
   })
 
@@ -12348,12 +12389,12 @@ console.log('\nword pad')
     const w = sisterWorld({ fail: (key) => { if (key === 'get /deployments/API') lockState.refused = true; return false } })
     eq(gs.runSisterDeploy_().status, 'applied')
     lockState.refused = false
-    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(w.state().projects[SCHED].done, DONE(w))
     eq(w.state().busyUntil, 0, 'the claim released too')
     const w2 = sisterWorld({ fail: (key) => { if (key === 'put /deployments/API') { lockState.refused = true; return true } return false } })
     eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
     lockState.refused = false
-    eq(w2.state().projects[SCHED].failed, 'abc1234 2026-12-09|apply')
+    eq(w2.state().projects[SCHED].failed, DONE(w2))
     eq(gs.runSisterDeploy_().status, 'current', 'not retried for an hour')
   })
 
@@ -12365,7 +12406,7 @@ console.log('\nword pad')
     const rb = w.rows().filter((x) => x[2] === 'readback')[0]
     eq(/STAFF not read back: .*Timeout/.test(rb[4]), true, rb[4])
     eq(w.rows().some((x) => x[2] === 'refused' || x[2] === 'undo'), false)
-    eq(w.state().projects[SCHED].done, 'abc1234 2026-12-09|apply')
+    eq(w.state().projects[SCHED].done, DONE(w))
     eq(w.state().projects[SCHED].version, 51)
     eq(gs.runSisterDeploy_().status, 'current', 'not applied again')
   })
@@ -12397,7 +12438,8 @@ console.log('\nword pad')
 
   check('sister: a blob sealed for the other project, another build or mode, or with another key is refused', () => {
     for (const [o, code] of [[{ sealScript: AWB }, 'TS-SIS-12'], [{ sealBuild: 'old 2026-11-01' }, 'TS-SIS-12'],
-      [{ sealMode: 'preview' }, 'TS-SIS-12'], [{ sealKey: 'b'.repeat(64) }, 'TS-SIS-04']]) {
+      [{ sealMode: 'preview' }, 'TS-SIS-12'], [{ sealKey: 'b'.repeat(64) }, 'TS-SIS-27'],
+      [{ sealKey: 'b'.repeat(64), entry: { keyFp: KEY_FP } }, 'TS-SIS-04']]) {
       const w = sisterWorld(o)
       eq(gs.runSisterDeploy_().code, code, JSON.stringify(o))
       eq(w.api().length, 0)
@@ -12430,8 +12472,10 @@ console.log('\nword pad')
     eq(w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber, 40, 'STAFF back on v40')
     eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'old files back')
     const undo = w.rows().filter((x) => x[2] === 'undo')[0]
-    eq(/moved before the failure: STAFF v40->v51 \| STAFF back on v40; the old files put back/.test(undo[4]), true, undo[4])
-    eq(w.state().projects[SCHED].failed, 'abc1234 2026-12-09|apply')
+    eq(/moved before the failure: STAFF v40->v51 \| found: STAFF found on v51, put back on v40; API on v40 \(as it was\); Code, PageJtCreate, PageJtWatch put back as this run found them \| version 51 kept for the retry/.test(undo[4]), true, undo[4])
+    eq(w.state().projects[SCHED].inflight, null, 'everything back: not in flight')
+    eq(w.state().projects[SCHED].pending, { key: DONE(w), version: 51 })
+    eq(w.state().projects[SCHED].failed, DONE(w))
   })
 
   check('sister: a version that cannot be made puts the old files back; nothing moved', () => {
@@ -12459,7 +12503,7 @@ console.log('\nword pad')
     sisterWorld()
     gs.__setUrlFetch({ fetch: () => { throw new Error('network') } })
     gs.__setSheetImpl(() => { throw new Error('Sheets down') })
-    eq(gs.runSisterDeploy_().status, 'none', 'no answer from GitHub reads as nothing to do')
+    eq(gs.runSisterDeploy_().status, 'retry', 'no answer from GitHub is asked again next tick')
   })
 
   check('sister: autoDeployTick runs it only on a current tick, beside the one-off job, guarded', () => {
@@ -12471,6 +12515,1024 @@ console.log('\nword pad')
 
   check('sister: the allow-list is exactly the Scheduler and the AWB Generator', () => {
     eq(Object.keys(gs.SISTER_ALLOWED).sort(), [SCHED, AWB].sort())
+  })
+
+  // ── second review (9 Dec): every finding has its test ─────────────────
+  const setState = (fn) => { const s = JSON.parse(authState.props[gs.SISTER_STATE_KEY] || '{}'); fn(s); authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s) }
+  const sched = (w) => w.state().projects[SCHED]
+  const versionOf = (w, id) => w.deps.filter((d) => d.deploymentId === id)[0].deploymentConfig.versionNumber
+  const editFile = (files, name, source) => files.map((f) => (f.name === name ? Object.assign({}, f, { source }) : f))
+  const appliedThen = (o2) => {
+    // An applied build (v51 live, its hashes recorded), then a SECOND blob of another build to apply.
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const w2 = sisterWorld(Object.assign({ sealBuild: 'def5678 2026-12-10', entry: { build: 'def5678 2026-12-10' }, createdAt: '2026-12-10T08:00:00Z',
+      files: [{ name: 'Code', type: 'SERVER_JS', source: 'function v2() {}\r\n' }] }, o2 || {}))
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    w2.files = w.files; w2.versionFiles = w.versionFiles; w2.versions = w.versions; w2.versionDescs = w.versionDescs
+    w2.deps.forEach((d) => { if (d.deploymentConfig.versionNumber === 40) d.deploymentConfig.versionNumber = 51 })
+    return w2
+  }
+
+  check('sister #1: an undeployed edit in the editor to a file the blob does not carry is refused (TS-SIS-26), naming it; nothing written', () => {
+    const w = sisterWorld()
+    w.files = editFile(w.files, 'TikTokSync', 'function sync() { BROKEN( }')
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-26')
+    eq(w.writes().length, 0)
+    const row = w.rows().filter((x) => x[2] === 'refused')[0]
+    eq(/TS-SIS-26.*version 40: TikTokSync/.test(row[4]), true, row[4])
+  })
+
+  check('sister #1: an appsscript.json edited in the editor but not deployed is refused too, and preview says so (warn)', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    w.files = editFile(w.files, 'appsscript', '{"timeZone":"Asia/Singapore","webapp":{"access":"ANYONE"}}')
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    const row = w.rows()[0]
+    eq(row[5], 'warn')
+    eq(/An apply would REFUSE: TS-SIS-26: .*version 40: appsscript/.test(row[4]), true, row[4])
+    eq(w.writes().length, 0)
+    const w2 = sisterWorld()
+    w2.files = editFile(w2.files, 'appsscript', '{"timeZone":"Asia/Singapore","webapp":{"access":"ANYONE"}}')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(w2.writes().length, 0)
+  })
+
+  check('sister #1: the files going live are built from the deployed version, and a deleted or added file in HEAD counts', () => {
+    const w = sisterWorld()
+    w.files = w.files.concat([{ name: 'Scratch', type: 'SERVER_JS', source: '// half done' }])
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    const w2 = sisterWorld()
+    w2.files = w2.files.filter((f) => f.name !== 'PageApp')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(/PageApp/.test(w2.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+  })
+
+  check('sister #1: preview of a clean project says an apply would go ahead and that appsscript has a webapp section', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    gs.runSisterDeploy_()
+    const row = w.rows()[0]
+    eq(row[5], 'ok')
+    eq(/webapp section: yes\. An apply would go ahead\./.test(row[4]), true, row[4])
+    const w2 = sisterWorld({ mode: 'preview' })
+    w2.files = editFile(w2.files, 'appsscript', '{"timeZone":"Asia/Singapore"}'); w2.versionFiles[40] = editFile(w2.versionFiles[40], 'appsscript', '{"timeZone":"Asia/Singapore"}')
+    gs.runSisterDeploy_()
+    eq([w2.rows()[0][5], /webapp section: no/.test(w2.rows()[0][4])], ['warn', true])
+  })
+
+  check('sister #2: the CDN serving an older blob than DEPLOY.json is retried next tick: no failed record, no row; applied once it matches', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, blobFor({ sealBuild: 'older 2026-12-08' })]
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w.api().length, 0)
+    eq(w.rows().length, 0, 'no row in the first 30 minutes')
+    eq(sched(w).failed, undefined)
+    eq(gs.runSisterDeploy_().status, 'retry', 'tried again at once, not after an hour')
+    w.blobHook = null
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #2: still unmatched after 30 minutes: ONE waiting row (warn), then quiet; never a failure', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, 'x' + w.enc]
+    gs.runSisterDeploy_()
+    setState((s) => { s.projects[SCHED].retrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/TS-SIS-11.*CDN.*lasted 3\d minutes/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(sched(w).failed, undefined)
+  })
+
+  check('sister #2: GitHub 404 right after a merge, 0, 429, 5xx and a rate-limit 403 are retries; a plain 403 is a refusal', () => {
+    for (const st of [404, 429, 500, 503]) {
+      const w = sisterWorld()
+      w.blobHook = () => [st, 'nope']
+      eq(gs.runSisterDeploy_().status, 'retry', String(st))
+      eq(sched(w).failed, undefined)
+    }
+    const w = sisterWorld()
+    w.blobHook = () => [403, '{"message":"API rate limit exceeded"}']
+    eq(gs.runSisterDeploy_().status, 'retry')
+    const w2 = sisterWorld()
+    w2.blobHook = () => [403, 'Forbidden']
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-09')
+    eq(sched(w2).failed, DONE(w2), 'a real refusal: the hour back-off')
+  })
+
+  check('sister #2: the manifest not answering is a retry, with one waiting row after 30 minutes', () => {
+    const w = sisterWorld()
+    w.manifestHook = () => [502, 'bad gateway']
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w.rows().length, 0)
+    setState((s) => { s.manifestRetrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/TS-SIS-29/.test(w.rows()[0][4]), true)
+    w.manifestHook = null
+    eq(gs.runSisterDeploy_().status, 'applied')
+    eq(w.state().manifestRetrySince, 0)
+  })
+
+  check('sister #2: Google answering 503 to a read before any write is a retry; a 4xx is a refusal', () => {
+    const w = sisterWorld({ fail: (key) => key === 'get /content' })
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(sched(w).failed, undefined)
+    const w2 = sisterWorld({ throwOn: (key) => key.indexOf('get /deployments?') === 0 })
+    eq(gs.runSisterDeploy_().status, 'retry', 'no answer at all')
+    const w3 = sisterWorld()
+    gs.__setUrlFetch({ fetch: ((orig) => (url, opt) => (url.indexOf('/content?versionNumber=') > 0 ? { getResponseCode: () => 403, getContentText: () => '{"error":{"message":"denied"}}' } : orig(url, opt)))(gs.__getUrlFetch().fetch) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-15')
+    eq(w3.writes().length, 0)
+  })
+
+  check('sister #3: the key property deleted by hand (TS-SIS-01 recovery): new key, NEW Drive file with its fingerprint, old file renamed STALE, warn row', () => {
+    const w = sisterWorld({ manifest: null, driveFiles: [{ id: 'KEYFILE', name: gs.SISTER_KEY_FILE_NAME, content: 'x\nFingerprint: ' + KEY_FP + '\n\n' + KEY_HEX + '\n' }] })
+    delete authState.props[gs.SISTER_KEY_PROP]
+    gs.runSisterDeploy_()
+    const hex = authState.props[gs.SISTER_KEY_PROP]
+    eq(/^[0-9a-f]{64}$/.test(hex) && hex !== KEY_HEX, true)
+    eq(w.driveFiles.length, 2)
+    eq(w.driveFiles[1].content.indexOf('\n' + hex + '\n') >= 0 && w.driveFiles[1].content.indexOf('Fingerprint: ' + fpOf(hex)) >= 0, true)
+    eq(w.driveFiles[0].name, gs.SISTER_KEY_FILE_NAME + ' STALE ' + KEY_FP)
+    eq(w.state().keyFp, fpOf(hex))
+    eq(w.state().keyFileId, 'DRIVEFILE2')
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['key', 'warn'])
+    eq(row[4].indexOf(KEY_FP + ' -> ' + fpOf(hex)) >= 0 && /published again/.test(row[4]), true, row[4])
+    noKeyAnywhere(w, hex); noKeyAnywhere(w, KEY_HEX)
+    // and a blob still sealed with the OLD key is refused by name
+    const w2 = sisterWorld()
+    authState.props[gs.SISTER_KEY_PROP] = hex
+    setState((s) => { s.keyFp = fpOf(hex); s.keyFileId = 'NEWFILE' })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-27')
+    const ref = w2.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(ref.indexOf('fingerprint is ' + KEY_FP) >= 0 && ref.indexOf('key is fingerprint ' + fpOf(hex)) >= 0 && ref.indexOf('id NEWFILE') >= 0, true, ref)
+    eq(w2.calls.some((c) => c.url.indexOf('.enc') >= 0), false, 'not even fetched')
+  })
+
+  check('sister #3: the key Drive file trashed or gone is noticed by the daily check and written again (same key); a Drive outage is not', () => {
+    const w = sisterWorld({ manifest: null, driveFiles: [{ id: 'KEYFILE', name: gs.SISTER_KEY_FILE_NAME, content: '\n' + KEY_HEX + '\n', trashed: true }] })
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 1, 'checked once a day, not every tick')
+    setState((s) => { s.keyFileCheckedAt -= 25 * 3600 * 1000 })
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 2)
+    eq(w.driveFiles[1].content.indexOf('\n' + KEY_HEX + '\n') >= 0, true)
+    eq(authState.props[gs.SISTER_KEY_PROP], KEY_HEX)
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'warn']])
+    eq(/missing or in the trash.*fingerprint/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 2)
+    const w2 = sisterWorld({ manifest: null })
+    setState((s) => { s.keyFileCheckedAt -= 25 * 3600 * 1000 })
+    gs.__setDriveApp({ getFilesByName: () => { throw new Error('Drive is down') }, createFile: () => { throw new Error('no') } })
+    gs.runSisterDeploy_()
+    eq(w2.rows().length, 0, 'Drive down: nothing written, nothing logged')
+    eq(Date.now() - w2.state().keyFileCheckedAt > 22 * 3600 * 1000, true, 'asked again in an hour')
+  })
+
+  check('sister #3: a state from before fingerprints adopts the key\'s fingerprint with one key row', () => {
+    const w = sisterWorld({ manifest: null, driveFiles: [{ id: 'KEYFILE', name: gs.SISTER_KEY_FILE_NAME, content: '\n' + KEY_HEX + '\n' }] })
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE' })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.state().keyFp, KEY_FP)
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+    eq(w.rows()[0][4].indexOf(KEY_FP) >= 0, true)
+    eq(w.driveFiles.length, 1)
+  })
+
+  check('sister #4: each applied file\'s hash is recorded; a file Brien edited in the editor since is refused (TS-SIS-28), unless --force', () => {
+    const w = appliedThen()
+    eq(Object.keys(sched(w).fileHashes).sort(), ['Code', 'PageJtCreate', 'PageJtWatch'])
+    w.files = editFile(w.files, 'Code', 'function handFix() {} // Brien\r\n')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-28')
+    eq(w.writes().length, 0)
+    eq(/Code in the editor/.test(w.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+    const w2 = appliedThen({ force: true })
+    w2.files = editFile(w2.files, 'Code', 'function handFix() {} // Brien\r\n')
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version], ['applied', 52])
+    eq(w2.rows().filter((x) => x[2] === 'force').map((x) => x[5]), ['warn'])
+  })
+
+  check('sister #4: a file hand-edited AND deployed by hand is refused naming the version; line endings Google changed are not an edit', () => {
+    const w = appliedThen()
+    w.versionFiles[52] = editFile(w.versionFiles[51], 'Code', 'function hand() {}'); w.versions = 52
+    w.files = w.versionFiles[52]
+    w.deps.forEach((d) => { if (d.deploymentConfig.versionNumber === 51) d.deploymentConfig.versionNumber = 52 })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-28')
+    eq(/Code in deployed version 52/.test(w.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+    const w2 = appliedThen()
+    const lf = (fs) => fs.map((f) => Object.assign({}, f, { source: f.source.replace(/\r\n/g, '\n') }))
+    w2.files = lf(w2.files); w2.versionFiles[51] = lf(w2.versionFiles[51])
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #4: the hourly drift check logs a hand edit and a hand-moved deployment ONCE, and again when it is back', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const n = w.rows().length
+    eq(gs.runSisterDeploy_().status, 'current', 'checked at the apply: not again within the hour')
+    eq(w.api().filter((c) => c.method === 'get').length > 0, true)
+    w.files = editFile(w.files, 'Code', 'function hand() {}')
+    w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber = 40
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    const r = gs.runSisterDeploy_()
+    eq(r.drift.drift.length > 0, true)
+    const rows = w.rows().slice(n)
+    eq(rows.map((x) => [x[2], x[5]]), [['drift', 'warn']])
+    eq(/TS-SIS-35.*deployment STAFF moved by hand: v51 -> v40; Code edited in the editor/.test(rows[0][4]), true, rows[0][4])
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().length, n + 1, 'the same drift is not logged twice')
+    w.files = w.versionFiles[51]; w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber = 51
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().slice(-1).map((x) => [x[2], x[5]]), [['drift', 'ok']])
+    eq(w.writes().length, 4, 'the drift check never writes to the project (1 PUT, 1 version, 2 moves from the apply)')
+  })
+
+  check('sister #5/#6: the same build string published again with other files is a new blob, applied (done keyed on the blob)', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const files2 = [{ name: 'Code', type: 'SERVER_JS', source: 'function v2() {}\r\n' }]
+    const w2 = sisterWorld({ files: files2, createdAt: '2026-12-09T09:00:00Z' })
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    w2.files = w.files; w2.versionFiles = w.versionFiles; w2.versions = w.versions; w2.versionDescs = w.versionDescs
+    w2.deps.forEach((d) => { if (d.deploymentConfig.versionNumber === 40) d.deploymentConfig.versionNumber = 51 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version], ['applied', 52])
+    eq(w2.files.filter((f) => f.name === 'Code')[0].source, 'function v2() {}\r\n')
+  })
+
+  // The state and project as a run Apps Script cut off right after `at` landed.
+  function cutOffAt(at) {
+    let snap = null
+    const w = sisterWorld({ fail: (key, w) => {
+      if (key === at && !snap) { snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(w.files)), deps: JSON.parse(JSON.stringify(w.deps)) }; return true }
+      return false
+    } })
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    setState((st) => { st.busyUntil = 0 }) // the cut-off run's claim, seven minutes later
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps)
+    return w
+  }
+
+  check('sister #7: in flight is recorded BEFORE the content PUT (original hashes, deployed versions)', () => {
+    const w = sisterWorld({ fail: (key, w) => { if (key === 'put /content') { const inf = JSON.parse(authState.props[gs.SISTER_STATE_KEY]).projects[SCHED].inflight; w.seen = inf } return false } })
+    gs.runSisterDeploy_()
+    eq([w.seen.key, w.seen.base, w.seen.deployed, Object.keys(w.seen.original).sort()], [DONE(w), 40, { STAFF: 40, API: 40 }, ['Code', 'PageJtCreate', 'PageJtWatch']])
+    eq(sched(w).inflight, null, 'cleared once done')
+  })
+
+  check('sister #7: a run cut off after the PUT is carried FORWARD by the next run when that blob is still due', () => {
+    const w = cutOffAt('post /versions')
+    eq(sched(w).inflight.key, DONE(w))
+    eq(w.files.filter((f) => f.name === 'Code')[0].source, newFiles[0].source, 'the editor holds the new files')
+    const r = gs.runSisterDeploy_()
+    eq([r.status, versionOf(w, 'STAFF'), versionOf(w, 'API')], ['applied', r.version, r.version])
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #7: a cut-off run whose blob is no longer due is put BACK from the deployed version, and logged', () => {
+    const w = cutOffAt('post /versions')
+    setState((s) => { s.projects[SCHED].failed = DONE(w); s.projects[SCHED].failedAt = Date.now(); s.projects[SCHED].failCount = 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]).concat([]), 'files back as in v40')
+    eq(sched(w).inflight, null)
+    const row = w.rows().slice(-1)[0]
+    eq([row[2], row[5]], ['converge', 'ok'])
+    eq(/Code, PageJtCreate, PageJtWatch put back as in v40/.test(row[4]), true, row[4])
+  })
+
+  check('sister #7: a cut-off run whose moves had all landed is recorded as done, nothing moved back', () => {
+    const w = cutOffAt('get /deployments/STAFF')
+    eq([!!sched(w).inflight, sched(w).done, sched(w).pending.version], [true, undefined, 51])
+    w.manifest = { format: 'sister-deploy-v1', projects: [] }
+    const r2 = gs.runSisterDeploy_()
+    eq([r2.status, r2.direction], ['converged', 'forward'], 'even with the manifest emptied')
+    eq([versionOf(w, 'STAFF'), versionOf(w, 'API')], [51, 51])
+    eq(sched(w).done, DONE(w))
+  })
+
+  check('sister #8: a failure past POST /versions keeps the version; the retry reuses it (no second version)', () => {
+    let failMove = true
+    const w = sisterWorld({ fail: (key) => failMove && key === 'put /deployments/API' })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq(w.versions, 51)
+    failMove = false
+    setState((s) => { s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, w.versions], ['applied', 51, 51])
+    eq(/version 51 \(made by an earlier try of this blob, checked and reused\)/.test(w.rows().filter((x) => x[2] === 'version').slice(-1)[0][4]), true)
+    eq(sched(w).pending, null)
+  })
+
+  check('sister #8: a kept version that no longer holds these files is not reused', () => {
+    const w = sisterWorld({ fail: (key) => key === 'put /deployments/API' })
+    gs.runSisterDeploy_()
+    w.versionFiles[51] = editFile(w.versionFiles[51], 'Code', 'something else')
+    w.manifestHook = null
+    setState((s) => { s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24', 'still failing the move')
+    eq(w.versions, 52, 'a fresh version, not the altered one')
+  })
+
+  check('sister #8: refusals back off 1 h, 2 h, 4 h, then are given up with a TS-SIS-30 row; nothing after that', () => {
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(/Tried again in an hour \(try 1 of 4\)/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    for (const [h, want] of [[1, 'try 2 of 4'], [2, 'try 3 of 4']]) {
+      setState((s) => { s.projects[SCHED].failedAt -= h * gs.SISTER_RETRY_MS - 60000 })
+      eq(gs.runSisterDeploy_().status, 'current', 'not yet')
+      setState((s) => { s.projects[SCHED].failedAt -= 60001 })
+      gs.runSisterDeploy_()
+      eq(w.rows().slice(-1)[0][4].indexOf(want) >= 0, true, w.rows().slice(-1)[0][4])
+    }
+    setState((s) => { s.projects[SCHED].failedAt -= 4 * gs.SISTER_RETRY_MS + 1 })
+    eq(gs.runSisterDeploy_().status, 'gaveup')
+    eq(/TS-SIS-30.*Given up on this blob after 4 tries/.test(w.rows().slice(-1)[0][4]), true)
+    setState((s) => { s.projects[SCHED].failedAt -= 100 * gs.SISTER_RETRY_MS })
+    const n = w.calls.length
+    eq(gs.runSisterDeploy_().status, 'current')
+    eq(w.calls.length, n + 1, 'given up: the manifest read only')
+  })
+
+  check('sister #9: a move whose answer was lost but which landed is found by the undo and put back', () => {
+    let n = 0
+    const w = sisterWorld({ lostAnswer: (key) => key === 'put /deployments/API' && n++ === 0 })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq([versionOf(w, 'STAFF'), versionOf(w, 'API')], [40, 40])
+    const undo = w.rows().filter((x) => x[2] === 'undo')[0][4]
+    eq(/STAFF found on v51, put back on v40; API found on v51, put back on v40/.test(undo), true, undo)
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #9: a deployment that cannot be put back leaves the run in flight; the next tick puts it back', () => {
+    let stuck = true
+    const w = sisterWorld({ fail: (key, w) => (key === 'put /deployments/API') || (stuck && key === 'put /deployments/STAFF' && versionOf(w, 'STAFF') === 51) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq(versionOf(w, 'STAFF'), 51)
+    eq(/NOT everything is back/.test(w.rows().filter((x) => x[2] === 'undo')[0][4]), true)
+    eq(!!sched(w).inflight, true)
+    stuck = false
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(versionOf(w, 'STAFF'), 40)
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #10: deferrals are counted, a deferred row at most hourly, and the 12th is a TS-SIS-31 failure with the time', () => {
+    const w = sisterWorld()
+    const late = () => Date.now() - gs.SISTER_WRITE_BY_MS - 1000
+    eq(gs.runSisterDeploy_(late()).status, 'deferred')
+    eq(gs.runSisterDeploy_(late()).status, 'deferred')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['deferred', 'warn']])
+    setState((s) => { s.projects[SCHED].deferSince -= 55 * 60000; s.projects[SCHED].deferCount = 11 })
+    const r = gs.runSisterDeploy_(late())
+    eq(r.code, 'TS-SIS-31')
+    eq(/Deferred 12 times over 55 minutes/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    eq(w.writes().length, 0)
+  })
+
+  check('sister #11: the manifest must name the deployments; ids edited in the manifest are refused, a third web app is left alone', () => {
+    for (const entry of [{ deployments: undefined }, { deploymentIds: undefined }, { deploymentIds: ['STAFF'] }, { keyFp: undefined }]) {
+      const w = sisterWorld({ entry })
+      eq(gs.runSisterDeploy_().code, 'TS-SIS-08', JSON.stringify(entry))
+      eq(w.api().length, 0)
+    }
+    const w = sisterWorld({ entry: { deploymentIds: ['STAFF', 'EXTRA'] } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-32')
+    const w2 = sisterWorld({ entry: { deployments: 3, deploymentIds: ['STAFF', 'API', 'EXTRA'] } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-32', 'the count is sealed too')
+    const w3 = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 40), dep('EXTRA', 12)] })
+    w3.versionFiles[12] = projectFiles()
+    eq(gs.runSisterDeploy_().status, 'applied', 'a web app not sealed in the blob is not ours: left as it is')
+    eq(w3.writes().filter((c) => /\/deployments\/EXTRA/.test(c.url)).length, 0)
+    eq(w3.deps.filter((d) => d.deploymentId === 'EXTRA')[0].deploymentConfig.versionNumber, 12)
+    eq(/other web apps left as they are/.test(w3.rows().filter((x) => x[2] === 'version')[0][4]), true)
+  })
+
+  // ── the Scheduler as it really is (TikShop Data Log, 22:39 SGT): NINE versioned web apps, two of them ours ──
+  const SEAL_A = 'AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY'
+  const SEAL_B = 'AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI'
+  const LIVE_OTHERS = [['AKfycbyFvJhi-tr_0', 4, ''], ['AKfycbwH8su8-GGu', 1, 'Sheldon Delivery V2'],
+    ['AKfycbw3LIgP-ZW-', 3, 'Sheldon Delivery V2 Backend'], ['AKfycbxRjS4W-Jo2e', 10, 'Scheduler App v2 (staff) — roles + no popup'],
+    ['AKfycbzlSkNg-UsNP', 2, 'Sheldon Delivery API'], ['AKfycbxhalAC-JEsh', 8, ''], ['AKfycbwotg_W-CsZ2', 123, 'shares v123 with ours']]
+  const OTHER_IDS = LIVE_OTHERS.map((x) => x[0])
+  // The API's order, ours in the middle and at the end as on the live list; plus HEAD and an API executable.
+  function liveWorld(o = {}) {
+    const deps = [dep(OTHER_IDS[0], 4, { description: '' }), dep(OTHER_IDS[1], 1, { description: LIVE_OTHERS[1][2] }),
+      dep(SEAL_A, 123), dep(OTHER_IDS[2], 3, { description: LIVE_OTHERS[2][2] }), dep(OTHER_IDS[3], 10, { description: LIVE_OTHERS[3][2] }),
+      dep(OTHER_IDS[4], 2, { description: LIVE_OTHERS[4][2] }), dep(OTHER_IDS[5], 8, { description: '' }),
+      dep(OTHER_IDS[6], 123, { description: LIVE_OTHERS[6][2] }), dep(SEAL_B, 123),
+      { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
+      { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 5 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }]
+    const ids = o.sealIds || [SEAL_A, SEAL_B]
+    const w = sisterWorld(Object.assign({ deps, sealIds: ids, sealCount: ids.length, entry: { deployments: ids.length, deploymentIds: ids } }, o))
+    // Every old version holds other code than HEAD and v123: the old apply read them all and refused (TS-SIS-26/-28).
+    for (const [, v] of LIVE_OTHERS) if (v !== 123) w.versionFiles[v] = editFile(editFile(projectFiles(), 'TikTokSync', 'function sync() { /* v' + v + ' */ }'), 'Code', 'function old' + v + '() {}')
+    w.versionFiles[123] = projectFiles()
+    w.versions = 130
+    w.otherVersions = () => OTHER_IDS.map((id) => w.deps.filter((d) => d.deploymentId === id)[0].deploymentConfig.versionNumber)
+    w.depPuts = () => w.writes().filter((c) => c.method === 'put' && c.url.indexOf('/deployments/') >= 0).map((c) => decodeURIComponent(c.url.replace(/^.*\/deployments\//, '')))
+    w.noOtherTouched = () => {
+      eq(w.depPuts().filter((id) => [SEAL_A, SEAL_B].indexOf(id) < 0), [], 'no PUT ever to a deployment not sealed in the blob')
+      eq(w.otherVersions(), LIVE_OTHERS.map((x) => x[1]), 'the seven other web apps on their own versions')
+      eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 5)
+    }
+    return w
+  }
+
+  check('sister live 9: preview reads only the sealed deployments\' version, lists the 7 others as left as they are, would go ahead', () => {
+    const w = liveWorld({ mode: 'preview' })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.deployments, r.others, r.refusals], ['previewed', 2, 7, []])
+    eq(w.writes().length, 0)
+    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50', 'get /content?versionNumber=123'],
+      'no old version is read')
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['preview', 'ok'])
+    eq(row[4].indexOf('it manages (sealed in the blob): ' + SEAL_A + ' v123 "desc ' + SEAL_A + '", ' + SEAL_B + ' v123 "desc ' + SEAL_B + '"') >= 0, true, row[4])
+    const left = /left as they are: ([^.]*(?:\.[^ ][^.]*)*)\. /.exec(row[4])
+    eq(!!left, true, row[4])
+    for (const [id, v] of LIVE_OTHERS) if (left[1].indexOf(id + ' v' + v) < 0) throw new Error('missing ' + id + ' v' + v + ' in ' + left[1])
+    eq(left[1].indexOf(SEAL_A), -1); eq(left[1].indexOf('HEADDEP'), -1); eq(left[1].indexOf('EXEC'), -1)
+    eq(/An apply would go ahead/.test(row[4]), true, row[4])
+    eq(/TS-SIS-2[068]/.test(row[4]), false, row[4])
+  })
+
+  check('sister live 9: apply moves ONLY the two sealed web apps (2 PUTs), never one of the 7 others, reads back only those', () => {
+    const w = liveWorld()
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 131, 2])
+    eq(w.depPuts(), [SEAL_A, SEAL_B])
+    w.noOtherTouched()
+    eq(w.api().filter((c) => /versionNumber=(4|1|3|10|2|8)$/.test(c.url)).length, 0, 'no other web app\'s version read')
+    eq(w.api().filter((c) => c.method === 'get' && c.url.indexOf('/deployments/') >= 0).map((c) => decodeURIComponent(c.url.replace(/^.*\/deployments\//, ''))),
+      [SEAL_A, SEAL_B], 'read back only the sealed two')
+    eq(/moving the 2 sealed web-app deployments to it \(7 other web apps left as they are\)/.test(w.rows().filter((x) => x[2] === 'version')[0][4]), true)
+    eq(/2 web-app deployments on v131/.test(w.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+    eq(Object.keys(w.state().projects[SCHED].deployments).sort(), [SEAL_A, SEAL_B].sort())
+    // the next build, with the old versions still holding other Code: not a hand edit of ours (TS-SIS-28), not drift (TS-SIS-26)
+    const w2files = [{ name: 'Code', type: 'SERVER_JS', source: 'function doGet() { return 2 }' }]
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const w2 = liveWorld({ files: w2files, createdAt: '2026-12-09T09:00:00Z' })
+    w2.deps.forEach((d) => { if (d.deploymentId === SEAL_A || d.deploymentId === SEAL_B) d.deploymentConfig.versionNumber = 131 })
+    w2.versionFiles[131] = w.versionFiles[131]; w2.files = w.files; w2.versions = 131
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    const r2 = gs.runSisterDeploy_()
+    eq([r2.status, r2.version], ['applied', 132], JSON.stringify(r2))
+    eq(w2.depPuts(), [SEAL_A, SEAL_B])
+    w2.noOtherTouched()
+  })
+
+  check('sister live 9: a failed second move undoes only the sealed ones; the others never see a PUT', () => {
+    const w = liveWorld({ fail: (key) => key === 'put /deployments/' + SEAL_B })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq([SEAL_A, SEAL_B].map((id) => versionOf(w, id)), [123, 123], 'ours back on v123')
+    eq(w.depPuts().filter((id) => id === SEAL_A).length, 2, 'moved, then put back')
+    w.noOtherTouched()
+    const undo = w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]
+    for (const id of OTHER_IDS) eq(undo.indexOf(id), -1, 'the undo never looks at ' + id)
+  })
+
+  check('sister live 9: cut off mid-apply, the next tick converges only the sealed deployments', () => {
+    const w = liveWorld()
+    // the record a run killed after its first move leaves: SEAL_A moved, SEAL_B not
+    w.deps.filter((d) => d.deploymentId === SEAL_A)[0].deploymentConfig.versionNumber = 131
+    setState((s) => { s.projects = { [SCHED]: { inflight: { key: 'other|apply|x', build: 'b', at: Date.now(), base: 123,
+      deployed: { [SEAL_A]: 123, [SEAL_B]: 123 }, names: [], original: {}, newHashes: {} } } } })
+    const n = w.depPuts().length
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.depPuts().slice(n), [SEAL_A])
+    eq(versionOf(w, SEAL_A), 123)
+    w.noOtherTouched()
+  })
+
+  check('sister live 9: the hourly drift check watches only the sealed deployments (others moved or added are not drift)', () => {
+    const w = liveWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const n = w.rows().length
+    w.deps.filter((d) => d.deploymentId === OTHER_IDS[3])[0].deploymentConfig.versionNumber = 9
+    w.deps.push(dep('AKfycbNEW', 7))
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    const r = gs.runSisterDeploy_()
+    eq(r.drift.drift, '', 'nothing of ours changed')
+    eq(w.rows().length, n)
+    w.deps.filter((d) => d.deploymentId === SEAL_B)[0].deploymentConfig.versionNumber = 123
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    eq(gs.runSisterDeploy_().drift.drift, 'deployment ' + SEAL_B + ' moved by hand: v131 -> v123')
+    eq(w.depPuts(), [SEAL_A, SEAL_B], 'the drift check writes nothing')
+  })
+
+  check('sister live 9: TS-SIS-20 only when a sealed id is missing or not a versioned web app, before any change', () => {
+    const cases = [
+      [(w) => { w.deps.splice(w.deps.findIndex((d) => d.deploymentId === SEAL_B), 1) }, SEAL_B + ' is not a deployment of the project'],
+      [(w) => { w.deps.splice(0, w.deps.length, ...w.deps.filter((d) => d.deploymentId !== SEAL_A && d.deploymentId !== SEAL_B)) }, SEAL_A + ' is not a deployment of the project; ' + SEAL_B],
+      [(w) => { delete w.deps.find((d) => d.deploymentId === SEAL_A).deploymentConfig.versionNumber }, SEAL_A + ' is the HEAD (test) deployment'],
+      [(w) => { w.deps.find((d) => d.deploymentId === SEAL_B).entryPoints = [{ entryPointType: 'EXECUTION_API' }] }, SEAL_B + ' is a deployment of type EXECUTION_API, not a web app'],
+    ]
+    for (const [mutate, want] of cases) {
+      const w = liveWorld()
+      mutate(w)
+      eq(gs.runSisterDeploy_().code, 'TS-SIS-20', want)
+      eq(w.writes().length, 0)
+      const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+      eq(row.indexOf(want) >= 0, true, row)
+      eq(row.indexOf(OTHER_IDS[1] + ' v1 "Sheldon Delivery V2"') >= 0, true, 'the project\'s web apps listed: ' + row)
+      const wp = liveWorld({ mode: 'preview' })
+      mutate(wp)
+      gs.runSisterDeploy_()
+      eq(/An apply would REFUSE: TS-SIS-20: The blob was sealed for 2 web-app deployments/.test(wp.rows()[0][4]), true, wp.rows()[0][4])
+      eq(wp.writes().length, 0)
+    }
+  })
+
+  check('sister #12: read-back requires every deployment to stay a WEB_APP on its /exec URL', () => {
+    const w = sisterWorld()
+    w.moveHook = (d) => { if (d.deploymentId === 'API') d.entryPoints = [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/OTHER/exec' } }] }
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq([rb[5], /TS-SIS-33.*API web-app URL changed/.test(rb[4])], ['error', true], rb[4])
+    const w2 = sisterWorld()
+    w2.moveHook = (d) => { if (d.deploymentId === 'STAFF') d.entryPoints = [{ entryPointType: 'EXECUTION_API' }] }
+    gs.runSisterDeploy_()
+    eq(/STAFF is no longer a WEB_APP/.test(w2.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+  })
+
+  check('sister #9: while a cut-off run is being put back, no other blob is applied to that project', () => {
+    let stuck = true
+    const w = sisterWorld({ fail: (key, w) => (key === 'put /deployments/API') || (stuck && key === 'put /deployments/STAFF' && versionOf(w, 'STAFF') === 51) })
+    gs.runSisterDeploy_()
+    eq(!!sched(w).inflight, true)
+    gs.runSisterDeploy_() // put back fails again (STAFF stuck): restoreAt stamped
+    const n = w.writes().length
+    w.manifest = { format: 'sister-deploy-v1', projects: [Object.assign({}, w.entry, { build: 'other', blobSha256: 'f'.repeat(64) })] }
+    eq(gs.runSisterDeploy_().status, 'current', 'waits for the put-back instead')
+    eq(w.writes().length, n)
+  })
+
+  // ── third review: a run cut off, carried forward, and failing then ends where sister-deploy started ──
+  const liveOf = (w) => ['STAFF', 'API'].map((id) => versionOf(w, id))
+  const codeIn = (files) => files.filter((f) => f.name === 'Code')[0].source
+  // A world whose faults can be changed between ticks (w.fault), cut off right before `at` on tick 1.
+  function cutOffThen(at, o2) {
+    let snap = null
+    const w = sisterWorld(Object.assign({ fail: (key, ww) => (ww.fault ? ww.fault(key, ww) : false) }, o2 || {}))
+    if (o2 && o2.v39) w.versionFiles[39] = o2.v39
+    w.fault = (key, ww) => {
+      if (key === at && !snap) { snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(ww.files)), deps: JSON.parse(JSON.stringify(ww.deps)), rows: ww.logRows.length }; return true }
+      return false
+    }
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    setState((st) => { st.busyUntil = 0 })
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps); w.logRows.length = snap.rows
+    w.fault = null
+    return w
+  }
+
+  check('sister #7b: killed after the first move, the carried-forward run fails the second: both web apps back on their pre-run versions, the editor too', () => {
+    const w = cutOffThen('put /deployments/API', { deps: [dep('STAFF', 40), dep('API', 39)], v39: projectFiles() })
+    eq(liveOf(w), [51, 39], 'the cut-off: STAFF moved, API not')
+    eq(sched(w).inflight.deployed, { STAFF: 40, API: 39 })
+    let seen = null
+    w.fault = (key) => { if (key === 'put /deployments/API' && !seen) { seen = sched(w).inflight; return true } return false }
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24')
+    eq(seen.deployed, { STAFF: 40, API: 39 }, 'the carried-forward run kept the record of what was live before sister-deploy')
+    eq(liveOf(w), [40, 39], 'every web app back where it was before sister-deploy touched it')
+    eq(codeIn(w.files), projectFiles()[1].source, 'the editor holds the pre-run code again (as in v40)')
+    eq(sched(w).inflight, null, 'all back: cleared')
+    const undo = w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]
+    eq(/STAFF found on v51, put back on v40; API on v39 \(as it was\); Code, PageJtCreate, PageJtWatch put back as in v40/.test(undo), true, undo)
+    eq(/moved before the failure: STAFF v40->v51 \(by the cut-off run\) \|/.test(undo), true, undo)
+    eq(w.rows().some((x) => x[2] === 'converge' && /carrying forward a run of this blob that was cut off.*STAFF v40, API v39/.test(x[4])), true)
+  })
+
+  check('sister #7b: killed after the content PUT, the carried-forward run fails POST /versions: the editor is put back (triggers run the live code)', () => {
+    const w = cutOffThen('post /versions')
+    eq(codeIn(w.files), newFiles[0].source, 'the cut-off: the editor holds the new files')
+    w.fault = (key) => key === 'post /versions'
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'HEAD equals the live v40 again')
+    eq(liveOf(w), [40, 40])
+    eq(sched(w).inflight, null)
+    eq(/Code, PageJtCreate, PageJtWatch put back as in v40/.test(w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]), true)
+    // the retry after the back-off applies, and is not mistaken for a hand edit (TS-SIS-28)
+    w.fault = null
+    setState((st) => { st.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, liveOf(w)], ['applied', [51, 51]])
+    eq(w.rows().some((x) => /TS-SIS-28/.test(x[4])), false)
+  })
+
+  check('sister #7b: a carried-forward run whose put-back of the editor fails keeps the record; the next tick restores it', () => {
+    const w = cutOffThen('post /versions')
+    let restoreFails = true
+    w.fault = (key) => key === 'post /versions' || (restoreFails && key === 'put /content')
+    gs.runSisterDeploy_()
+    eq(codeIn(w.files), newFiles[0].source, 'not put back yet')
+    eq(!!sched(w).inflight, true, 'still in flight while the editor holds this run\'s code')
+    eq(/NOT everything is back/.test(w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]), true)
+    restoreFails = false
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #7b: a first run whose own put-back of the editor fails is not cleared either', () => {
+    let restoreFails = true
+    let puts = 0
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' || (key === 'put /content' && ++puts === 2 && restoreFails) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(!!sched(w).inflight, true)
+    restoreFails = false
+    eq(gs.runSisterDeploy_().status, 'converged')
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+  })
+
+  check('sister #7b: the failure is in the Log before the undo starts, so a run cut off inside the undo still says why', () => {
+    let rowsAtUndo = null
+    const w = sisterWorld({ fail: (key, ww) => {
+      if (key === 'put /deployments/API') return true
+      if (key === 'put /deployments/STAFF' && versionOf(ww, 'STAFF') === 51 && !rowsAtUndo) rowsAtUndo = ww.rows().map((x) => [x[2], x[5], x[4]])
+      return false
+    } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    const failed = rowsAtUndo.filter((x) => x[0] === 'failed')
+    eq(failed.length, 1, 'already logged when the undo moves STAFF back')
+    eq([failed[0][1], /\[TS-SIS-24\] Could not move web-app deployment API.*undoing: putting back what was live before this blob \(STAFF v40, API v40\)/.test(failed[0][2])], ['error', true], failed[0][2])
+    eq(w.rows().map((x) => x[2]).slice(-3), ['failed', 'undo', 'refused'])
+  })
+
+  check('sister #1b: web apps on different versions are refused with what is really wrong (not "undeployed edits") and how to clear it', () => {
+    const v39 = editFile(projectFiles(), 'TikTokSync', 'function sync() { /* older */ }')
+    const w = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 39)] })
+    w.versionFiles[39] = v39
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(w.writes().length, 0)
+    const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(/run different versions: STAFF \(desc STAFF\) runs v40, API \(desc API\) runs v39\. v39 differs from v40 in TikTokSync/.test(row), true, row)
+    eq(/the editor matches v40, so nothing is undeployed/.test(row), true)
+    eq(/Manage deployments/.test(row), true)
+    eq(/holds changes that are not deployed/.test(row), false)
+    const wp = sisterWorld({ mode: 'preview', deps: [dep('STAFF', 40), dep('API', 39)] })
+    wp.versionFiles[39] = v39
+    gs.runSisterDeploy_()
+    eq(/An apply would REFUSE: TS-SIS-26: The web-app deployments run different versions/.test(wp.rows()[0][4]), true, wp.rows()[0][4])
+    // with API moved onto v40 by hand it goes ahead
+    sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #1b: an editor matching no deployed version still says it holds undeployed changes', () => {
+    const w = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 39)] })
+    w.versionFiles[39] = projectFiles()
+    w.files = editFile(w.files, 'TikTokSync', 'function sync() { BROKEN( }')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(/holds changes that are not deployed.*version 40: TikTokSync; version 39: TikTokSync/.test(row), true, row)
+    eq(/different versions/.test(row), false)
+  })
+
+  check('sister #3/#13: the recovery and branch docs say what the code does', () => {
+    const doc = fs.readFileSync(path.join(DIR, 'AUTO-DEPLOY.md'), 'utf8')
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    for (const want of ['--branch factory-awb', 'once PR #1', 'Fingerprint:', 'STALE', 'TS-SIS-27', 'TS-SIS-26', 'TS-SIS-28', 'waiting', 'drift']) {
+      if (doc.indexOf(want) < 0) throw new Error('AUTO-DEPLOY.md lacks ' + want)
+    }
+    const t01 = src.slice(src.indexOf("fail_('TS-SIS-01'"), src.indexOf("fail_('TS-SIS-01'") + 900)
+    for (const want of ['delete that property by hand', 'NEW Drive file', 'STALE', 'fingerprint', 'TS-SIS-27']) {
+      if (t01.indexOf(want) < 0) throw new Error('TS-SIS-01 text lacks ' + want)
+    }
+  })
+
+  // ── 10 Dec: the first real 1 MB preview went silent (killed by the six-minute limit in the keystream) ──
+  const L = (name) => gs.__lookup(name)
+  const realNow = Date.now
+  const bigFiles = (kb) => [{ name: 'Code', type: 'SERVER_JS', source: ('function big() { return "café ✓"; }\r\n').repeat(Math.ceil(kb * 1024 / 38)) },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>new create</p>' }]
+  // Jump the clock the moment a phase marker for `phase` is saved to the state (as the run would see time pass in it).
+  function jumpAtPhase(phase, ms) {
+    const plain = authState.props
+    let jumped = false
+    authState.props = new Proxy(plain, { set(t, k, v) {
+      t[k] = v
+      if (!jumped && k === gs.SISTER_STATE_KEY) {
+        const run = JSON.parse(v).run
+        if (run && run.phase === phase) { jumped = true; Date.now = () => realNow() + ms }
+      }
+      return true
+    } })
+    return () => { authState.props = plain; Date.now = realNow; return jumped }
+  }
+
+  check('sister speed: the pure-JS HMAC-SHA256 is node\'s, byte for byte, at every padding edge and for a long key', () => {
+    const mk = L('sisterHmacKey_'), mac = L('sisterHmac_')
+    for (const keyLen of [0, 1, 32, 64, 65, 200]) {
+      const k = crypto.randomBytes(keyLen)
+      const st = mk(new Uint8Array(k))
+      for (const n of [0, 1, 20, 31, 32, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000, 4097]) {
+        const m = crypto.randomBytes(n)
+        eq(Buffer.from(mac(st, new Uint8Array(m))).toString('hex'), hmac(k, m).toString('hex'), keyLen + '/' + n)
+      }
+    }
+    // signed bytes (Utilities' shape) for the key and a sub-range of a bigger buffer
+    const k = crypto.randomBytes(32), m = crypto.randomBytes(300)
+    const signed = Array.from(k).map((b) => (b > 127 ? b - 256 : b))
+    eq(Buffer.from(mac(mk(signed), new Uint8Array(m), 7, 250)).toString('hex'), hmac(k, m.subarray(7, 250)).toString('hex'))
+  })
+
+  check('sister speed: the keystream is HMAC(Kenc, nonce | uint32be(i)) for whole and partial blocks; the guard runs every 1024 blocks', () => {
+    const kenc = crypto.randomBytes(32), nonce = crypto.randomBytes(16)
+    for (const n of [0, 1, 31, 32, 33, 64, 1000, 32 * 1024 + 5]) {
+      const ct = crypto.randomBytes(n + 9)
+      const out = new Uint8Array(n)
+      let checks = 0
+      L('sisterKeystreamXor_')(L('sisterHmacKey_')(new Uint8Array(kenc)), new Uint8Array(nonce), new Uint8Array(ct), 4, 4 + n, out, () => checks++)
+      const want = Buffer.alloc(n)
+      for (let i = 0, b = 0; i < n; i += 32, b++) {
+        const c = Buffer.alloc(4); c.writeUInt32BE(b)
+        const ks = hmac(kenc, Buffer.concat([nonce, c]))
+        for (let j = 0; j < 32 && i + j < n; j++) want[i + j] = ct[4 + i + j] ^ ks[j]
+      }
+      eq(Buffer.from(out).toString('hex'), want.toString('hex'), String(n))
+      eq(checks, Math.max(0, Math.floor((Math.ceil(n / 32) - 1) / 1024)), 'checks at ' + n)
+    }
+  })
+
+  check('sister speed: base64 straight to bytes (whitespace skipped, strict), UTF-8 back to text exactly as Buffer does', () => {
+    const b64 = L('sisterBase64Bytes_'), utf8 = L('sisterUtf8_')
+    for (const n of [0, 1, 2, 3, 4, 5, 100, 1001]) {
+      const b = crypto.randomBytes(n)
+      eq(Buffer.from(b64(b.toString('base64').replace(/(.{7})/g, '$1\r\n '))).toString('hex'), b.toString('hex'), String(n))
+    }
+    for (const bad of ['QUJD!', 'QQ==QQ', 'Q', 'QUJD====', 'QUJé']) {
+      let err = null
+      try { gs.sisterOpen_(key(), bad) } catch (e) { err = e }
+      eq(err && err.code, 'TS-SIS-03', bad)
+    }
+    const text = 'a\r\nb café ✓ 送货 😀 \u0000 end' + 'x'.repeat(40000) + '😀'
+    eq(utf8(new Uint8Array(Buffer.from(text, 'utf8'))), text)
+    for (const raw of [[0xff], [0xc3], [0xe2, 0x9c], [0xed, 0xa0, 0x80], [0xc0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0x61, 0x80, 0x62],
+      [0xe0, 0x80, 0x80], [0xf0, 0x80, 0x80, 0x80], [0xe2, 0x41], [0xf0, 0x9f, 0x98], [0xf5, 0x80]]) {
+      eq(utf8(new Uint8Array(raw)), Buffer.from(raw).toString('utf8'), JSON.stringify(raw))
+    }
+  })
+
+  check('sister speed: no Utilities call per block, no getContent() byte array, no base64Decode array on the hot path', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    const open = src.slice(src.indexOf('function sisterOpen_'), src.indexOf('// ── the manifest'))
+    for (const bad of ['Utilities.', 'hmac_(', 'newBlob', 'base64Decode', '.concat(']) {
+      if (open.indexOf(bad) >= 0) throw new Error('sisterOpen_ uses ' + bad)
+    }
+    const files = src.slice(src.indexOf('function sisterVerifiedFiles_'), src.indexOf('function sisterApi_'))
+    if (files.indexOf('getContent()') >= 0) throw new Error('the blob is hashed through getContent()')
+    if (files.indexOf('textSha256_(body) !== p.blobSha256') < 0) throw new Error('the blob text is not hashed with computeDigest(text, UTF_8)')
+  })
+
+  check('sister speed: the preview counts file sizes in pure JS (no Blob.getBytes() byte array), byte-exact with Buffer', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    const fn = src.slice(src.indexOf('function bytesOfText_'), src.indexOf('function sisterFilesText_'))
+    for (const bad of ['Utilities.', 'newBlob', 'getBytes']) {
+      if (fn.indexOf(bad) >= 0) throw new Error('bytesOfText_ uses ' + bad)
+    }
+    const prev = src.slice(src.indexOf('function sisterPreview_'), src.indexOf('function sisterPreview_') + 3000)
+    if (/newBlob|getBytes/.test(prev)) throw new Error('sisterPreview_ builds a byte array')
+    for (const t of ['', 'abc', 'café', '✓ 送货', '😀x😀', '\ud800', 'a\udc00b', '\ud83d', '\u0000\u007f\u0080\u07ff\u0800\uffff',
+      'function f() { return "café ✓ 送货 😀"; }\r\n'.repeat(5000)]) {
+      eq(L('bytesOfText_')(t), Buffer.byteLength(t, 'utf8'), JSON.stringify(t.slice(0, 20)))
+    }
+    eq(L('bytesOfText_')(null), 4)
+    const big = 'x'.repeat(400000) + '送'.repeat(300000)
+    const t0 = process.hrtime.bigint()
+    eq(L('bytesOfText_')(big), 1300000)
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6
+    if (ms > 500) throw new Error('bytesOfText_ on 700k chars took ' + ms.toFixed(0) + ' ms')
+  })
+
+  check('sister speed: a 1 MB blob verifies and decrypts in node well inside the budget, and under 3 s with --jitless', () => {
+    const big = JSON.stringify({ s: 'function f() { return "café ✓ 送货"; }\r\n'.repeat(26000) })
+    const enc = seal(KEY_HEX, big)
+    const t = process.hrtime.bigint()
+    eq(gs.sisterOpen_(key(), enc), big)
+    const ms = Number(process.hrtime.bigint() - t) / 1e6
+    if (ms > 1500) throw new Error('1 MB took ' + ms.toFixed(0) + ' ms in node (JIT)')
+    const out = require('child_process').execFileSync(process.execPath, ['--jitless', path.join(__dirname, 'sister-bench.cjs'), String(1024 * 1024)],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const r = JSON.parse(out.trim().split('\n').pop())
+    eq([r.bytes, r.jitless], [1048576, true])
+    if (r.ms >= 3000) throw new Error('1 MB took ' + r.ms + ' ms --jitless: ' + out)
+    console.log('         ' + Buffer.byteLength(big) + ' bytes in ' + ms.toFixed(0) + ' ms (JIT); 1 MB --jitless ' + r.ms + ' ms ' + r.phases)
+  })
+
+  check('sister visibility: a claimed run logs a start row, saves every phase while it holds the claim, and times them in the row', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    const seen = []
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => { const r = w.state().run; seen.push([r && r.phase, w.state().busyUntil > Date.now()]); return real(url, opt) } })
+    eq(gs.runSisterDeploy_(Date.now() - 12000).status, 'previewed')
+    const start = w.allRows().filter((x) => x[2] === 'start')
+    eq(start.length, 1)
+    eq(/Scheduler \(1xXu1aHk…\) build abc1234 2026-12-09: preview of scheduler\.enc, claimed 1[12] s into the tick\./.test(start[0][4]), true, start[0][4])
+    eq(w.allRows()[0][2], 'start', 'first')
+    // the blob fetch ran in phase 'fetch', the reads in 'content' / 'deployments', all while the claim was held
+    eq(seen.filter((x) => x[0]).map((x) => x.join(':')), ['fetch:true', 'content:true', 'deployments:true', 'deployments:true'])
+    const run = w.state().run
+    eq([run.phase, run.outcome, run.mode, run.blob, run.name], ['done', 'previewed', 'preview', 'scheduler.enc', 'Scheduler'])
+    const names = run.phases.split(', ').map((x) => x.split(' ')[0])
+    for (const want of ['repo', 'fetch', 'sha', 'base64', 'mac', 'keystream', 'parse', 'filehash', 'content', 'deployments', 'assess']) {
+      if (names.indexOf(want) < 0) throw new Error('no phase ' + want + ' in ' + run.phases)
+    }
+    eq(run.ms >= 12000, true)
+    eq(/\[timings: repo \d+ ms, fetch \d+ ms, sha \d+ ms, base64 \d+ ms, mac \d+ ms, keystream \d+ ms, parse \d+ ms, filehash \d+ ms, content \d+ ms, deployments \d+ ms, assess \d+ ms; 1[23]\.\d s since the tick started\]$/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(w.state().busyUntil, 0)
+  })
+
+  check('sister visibility: applied and failed rows carry the timings too', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    eq(/confirmed: .*\[timings: .*keystream \d+ ms.*move \d+ ms.*readback \d+ ms; \d+\.\d s since the tick started\]$/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    const good = blobFor({}); const raw = Buffer.from(good.replace(/\s+/g, ''), 'base64'); raw[60] ^= 4
+    const w2 = sisterWorld({ enc: raw.toString('base64') })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04')
+    eq(/FAILED.*TS-SIS-04.*\[timings: .*mac \d+ ms; /.test(w2.rows()[0][4]), true, w2.rows()[0][4])
+    eq(w2.state().run.outcome, 'failed')
+  })
+
+  check('sister visibility: a run Apps Script killed mid-phase is reported by the next run: last phase, when, how far in', () => {
+    // The state as a killed run leaves it: snapshot taken INSIDE the run (phase 'content', claim held), never finished.
+    const w = sisterWorld({ mode: 'preview' })
+    let snap = null
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => { if (!snap && /\/content$/.test(url)) snap = authState.props[gs.SISTER_STATE_KEY]; return real(url, opt) } })
+    gs.runSisterDeploy_(Date.now() - 200000)
+    gs.__setUrlFetch({ fetch: real })
+    const killed = JSON.parse(snap)
+    eq([killed.run.phase, killed.busyUntil > Date.now()], ['content', true])
+    // its claim still holds: one busy row, then quiet
+    authState.props[gs.SISTER_STATE_KEY] = snap
+    w.logRows.length = 0
+    eq(gs.runSisterDeploy_().status, 'busy')
+    eq(gs.runSisterDeploy_().status, 'busy')
+    eq(w.allRows().map((x) => [x[2], x[5]]), [['busy', 'warn']])
+    eq(/another run holds the claim until .*Scheduler preview, started .*phase content at 20\d s/.test(w.allRows()[0][4]), true, w.allRows()[0][4])
+    // the claim lapses (seven minutes): the next run says where the killed one stopped, then does its work
+    setState((s) => { s.busyUntil = Date.now() - 1 })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    const err = w.allRows().filter((x) => x[2] === 'error')
+    eq(err.length, 1)
+    eq(/^\[TS-SIS-36\] previous run started \d{4}-\d\d-\d\dT[\d:.]+Z \(Scheduler preview scheduler\.enc\) never finished; last phase content after 20\d s \(likely killed by the 6-min limit\)\. Phases done: repo \d+ ms, .*keystream \d+ ms/.test(err[0][4]), true, err[0][4])
+    eq(err[0][5], 'error')
+    eq(w.allRows().map((x) => x[2]), ['busy', 'error', 'start', 'preview'])
+    eq(/never finished/.test(w.state().lastError), true)
+    // and not again: that run finished
+    setState((s) => { s.projects[SCHED].done = '' })
+    gs.runSisterDeploy_()
+    eq(w.allRows().filter((x) => x[2] === 'error').length, 1)
+  })
+
+  check('sister visibility: a new stuck claim gets its own busy row; a claim released normally is no killed run', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    setState((s) => { s.busyUntil = Date.now() + 60000; s.run = { name: 'Scheduler', mode: 'preview', phase: 'mac', ms: 5000, startedAt: Date.now() } })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    setState((s) => { s.busyUntil = Date.now() + 90000 })
+    gs.runSisterDeploy_()
+    eq(w.allRows().map((x) => x[2]), ['busy', 'busy'])
+    setState((s) => { s.busyUntil = 0; s.run.phase = 'done' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    eq(w.allRows().filter((x) => x[2] === 'error').length, 0)
+  })
+
+  check('sister time guard: out of time in the keystream: TS-SIS-36 row, claim released, NOT the hour back-off; next tick goes ahead', () => {
+    const files = bigFiles(80)
+    const w = sisterWorld({ mode: 'preview', files })
+    const undo = jumpAtPhase('keystream', gs.SISTER_STOP_BY_MS + 1000)
+    let r
+    try { r = gs.runSisterDeploy_() } finally { eq(undo(), true, 'the clock jumped in the keystream') }
+    eq([r.status, r.code, r.phase], ['timeout', 'TS-SIS-36', 'keystream'])
+    eq(w.api().length, 0, 'nothing read from the project')
+    const row = w.rows().filter((x) => x[2] === 'timeout')[0]
+    eq(/^Scheduler .*: \[TS-SIS-36\] out of time in phase keystream after 27\d s .*tried again next tick\. \(1 in a row; .*\[timings: .*mac \d+ ms, keystream \d+ ms; /.test(row[4]), true, row[4])
+    eq(row[5], 'error')
+    eq([sched(w).failed, sched(w).timeoutCount, w.state().busyUntil, w.state().run.phase, w.state().run.outcome], [undefined, 1, 0, 'done', 'timeout'])
+    eq(/TS-SIS-36/.test(sched(w).lastError), true)
+    eq(gs.runSisterDeploy_().status, 'previewed', 'the very next tick, not an hour later')
+    eq(sched(w).timeoutCount, 0)
+  })
+
+  check('sister time guard: between phases and before each write: a tick already 4.5 min in stops at once; a late write is undone', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    eq(/var SISTER_STOP_BY_MS = 4\.5 \* 60 \* 1000;/.test(src), true)
+    const w = sisterWorld()
+    const r = gs.runSisterDeploy_(Date.now() - gs.SISTER_STOP_BY_MS - 1000)
+    eq([r.status, r.code, r.phase], ['timeout', 'TS-SIS-36', 'repo'])
+    eq(w.calls.filter((c) => c.url === gs.SISTER_BLOB_BASE + 'scheduler.enc').length, 0)
+    // past the content PUT, the clock runs out before the version: nothing more is written, the PUT is undone
+    let jumped = false
+    const w2 = sisterWorld({ fail: (k) => {
+      if (k === 'put /content' && !jumped) { jumped = true; Date.now = () => realNow() + gs.SISTER_STOP_BY_MS + 1000 }
+      return false
+    } })
+    let r2
+    try { r2 = gs.runSisterDeploy_() } finally { Date.now = realNow }
+    eq([r2.status, r2.phase], ['timeout', 'version'])
+    eq(w2.writes().filter((c) => c.method === 'post').length, 0, 'no version made')
+    eq(w2.writes().filter((c) => /\/deployments\//.test(c.url)).length, 0, 'nothing moved')
+    eq(w2.puts.length, 2, 'the PUT, and the undo putting the files back')
+    eq(w2.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq([sched(w2).inflight, sched(w2).failed, w2.state().busyUntil], [null, undefined, 0])
+    eq(w2.rows().map((x) => x[2]), ['content', 'failed', 'undo', 'timeout'])
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister time guard: the same blob out of time SISTER_MAX_TIMEOUTS runs in a row becomes a refusal with the back-off', () => {
+    const w = sisterWorld()
+    const late = () => Date.now() - gs.SISTER_STOP_BY_MS - 1000
+    for (let i = 1; i < gs.SISTER_MAX_TIMEOUTS; i++) eq(gs.runSisterDeploy_(late()).status, 'timeout', String(i))
+    const r = gs.runSisterDeploy_(late())
+    eq([r.status, r.code], ['failed', 'TS-SIS-36'])
+    eq(sched(w).failed, DONE(w))
+    eq(gs.runSisterDeploy_().status, 'current', 'backing off')
+  })
+
+  check('sister visibility: retries are never silent for long: the CDN and manifest waits repeat hourly, the repository check logs hourly', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, 'x' + w.enc]
+    gs.runSisterDeploy_()
+    setState((s) => { s.projects[SCHED].retrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().length, 1)
+    setState((s) => { s.projects[SCHED].retryWarned -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => x[2]), ['waiting', 'waiting'])
+    eq(w.allRows().filter((x) => x[2] === 'start').length, 1, 'start once an hour while it retries, not every tick')
+    // the manifest
+    const w2 = sisterWorld()
+    w2.manifestHook = () => [502, 'bad gateway']
+    gs.runSisterDeploy_()
+    setState((s) => { s.manifestRetrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    setState((s) => { s.manifestRetryWarned -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w2.rows().map((x) => x[2]), ['waiting', 'waiting'])
+    // the repository check (it was silent): a row at once, then at most hourly
+    const w3 = sisterWorld({ mode: 'preview' })
+    authState.props.AUTO_DEPLOY = JSON.stringify({ repoCheckedAt: 0 })
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => (url === gs.DEPLOY_REPO_API_URL ? { getResponseCode: () => 503, getContentText: () => 'busy' } : real(url, opt)) })
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w3.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/repository check.*TS-DEP-19.*HTTP 503.*at most hourly/.test(w3.rows()[0][4]), true, w3.rows()[0][4])
+    setState((s) => { s.repoRetryLoggedAt -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w3.rows().length, 2)
+    gs.__setUrlFetch({ fetch: real })
+  })
+
+  check('sister visibility: DEPLOY.json answering 404 after a manifest was seen is a row at most hourly; never seen: quiet', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    eq(w.state().manifestSeenAt > 0, true)
+    w.manifest = null
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(w.rows().filter((x) => x[2] === 'none').map((x) => x[5]), ['warn'])
+    eq(/DEPLOY\.json answered 404 on main/.test(w.rows().slice(-1)[0][4]), true)
+    setState((s) => { s.noneLoggedAt -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().filter((x) => x[2] === 'none').length, 2)
+    const w2 = sisterWorld({ manifest: null })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w2.rows().length, 0)
+  })
+
+  check('sister visibility: autoDeployTick logs a runSisterDeploy_ that throws; deployStatus_ has a sister block without the key', () => {
+    const src = fs.readFileSync(path.join(DIR, 'AutoDeploy.gs'), 'utf8')
+    const body = src.slice(src.indexOf('function autoDeployTick'), src.indexOf('function runningBuild_'))
+    if (!/result\.sister = \{ status: 'error' \};\s*\/\/[^\n]*\n\s*try \{\s*logEvent_\('sister-deploy', 'error'/.test(body)) throw new Error(body)
+    const w = sisterWorld()
+    setState((s) => { s.projects = { [SCHED]: { failed: 'x|apply|y', failCount: 2, lastError: '[TS-SIS-04] bad', failedAt: Date.now() } } })
+    gs.runSisterDeploy_()
+    const st = gs.deployStatus_().sister
+    eq([st.run.project, st.run.mode, st.run.phase, st.run.outcome, st.busy_until], ['Scheduler', 'apply', 'done', 'applied', ''])
+    eq(/keystream \d+ ms/.test(st.run.phases), true)
+    eq([st.projects.Scheduler.done, st.projects.Scheduler.failed, st.projects.Scheduler.version], [DONE(w), '', 51])
+    eq(typeof st.projects.Scheduler.done_at, 'string')
+    eq(JSON.stringify(gs.deployStatus_()).indexOf(KEY_HEX), -1, 'never the key')
+    setState((s) => { s.busyUntil = Date.now() + 60000; s.run.phase = 'keystream' })
+    eq([!!gs.deployStatus_().sister.busy_until, gs.deployStatus_().sister.run.phase], [true, 'keystream'])
   })
 
   gs.__setSheetImpl(savedSheetSister)

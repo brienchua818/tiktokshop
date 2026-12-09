@@ -712,6 +712,48 @@ export interface VariationTotals extends Partial<Tally> {
   unsold_units: number
   revenue: number
   price: string
+  /** The key the backend grouped this row on; what skuOrders is asked for. Backend of 9 Dec. */
+  key?: string
+  /** Net-sold units by the price each sold at, [[price, units], ...]. Backend of 9 Dec. */
+  sold_prices?: [number, number][]
+  /** The unit cost as typed, unconverted, or null when none. Backend of 9 Dec. */
+  unit_cost?: number | null
+  unit_cost_currency?: string
+}
+
+/** A buyer as TikTok's Get Order Detail returns them; masked fields arrive masked. Admins only. */
+export interface OrderBuyer {
+  name: string
+  /**
+   * TikTok display nickname (buyer_nickname): '' when TikTok sent it blank
+   * (hidden), null when its reply had no such field at all (not sent).
+   */
+  username: string | null
+  phone: string
+}
+
+/** One order behind a variation (skuOrders). */
+export interface SkuOrder {
+  order_id: string
+  created_at_sgt: string
+  created_epoch: number
+  qty: number
+  value: number
+  /** TikTok's own status(es) on these lines. */
+  status: string
+  /** Units by where they ended up: sold, cancelled, awaiting payment, refunded, returning, on hold, unconfirmed. */
+  outcomes: Record<string, number>
+  buyer?: OrderBuyer
+  /** Why there is no buyer for an admin: not looked up, or TikTok refused. */
+  buyer_missing?: string
+}
+
+export interface SkuOrders {
+  listing_id: string
+  key: string
+  orders: SkuOrder[]
+  /** 'shown' for an admin; 'admins only' for anyone else (no buyer fields at all). */
+  buyers: 'shown' | 'admins only'
 }
 
 export interface ListingOrders {
@@ -1288,6 +1330,14 @@ export const api = {
   /** Same whole-tab read as the summary, so the same deadline. */
   listingOrders: (listingId: string, w: DateWindow) =>
     call<ListingOrders>('listingOrders', { body: { listing_id: listingId, ...w }, timeoutMs: 60_000 }),
+
+  /**
+   * The orders behind one variation, read when its row is opened (9 Dec).
+   * Buyer name, nickname and phone come back for admins only, fetched from
+   * TikTok on this call and kept nowhere: not in storage, not in a log.
+   */
+  skuOrders: (listingId: string, skuKey: string, w: DateWindow) =>
+    call<SkuOrders>('skuOrders', { body: { listing_id: listingId, sku_key: skuKey, ...w }, timeoutMs: 60_000 }),
 
   /**
    * Build the purchase order for a window and file it in Drive.

@@ -235,7 +235,10 @@ version it runs (even one that shares the sealed ones' version).
   the one an earlier failed try of the same blob made, after reading it back),
   moves every sealed web-app deployment to it (same `/exec` URLs), and reads files
   and deployments back: each must still be a `WEB_APP` on its old URL, on the
-  new version (`TS-SIS-33` otherwise). Each deployment gets its own `moved` row
+  new version (`TS-SIS-33` otherwise). Google's deployment reads lag a move, so a
+  deployment that reads back on its old version is read again after 2 s, 4 s and
+  8 s (each wait only while the time guard leaves 20 s spare); matching then is
+  `confirmed (after N re-reads)`, still off is the `TS-SIS-33` error. Each deployment gets its own `moved` row
   the moment it moves. If anything fails, the undo asks EVERY sealed deployment where
   it is (a move whose answer was lost may have landed), moves back each one
   found moved, puts the old files back, and the `undo` row says what it found.

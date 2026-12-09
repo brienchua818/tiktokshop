@@ -58,14 +58,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:876 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:883 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:900 | No such user: |
+| `TS-API-01` | Api.gs:891 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:898 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:915 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:879 | No email given, so there is nobody to change. |
+| `TS-API-05` | Api.gs:894 | No email given, so there is nobody to change. |
 | `TS-API-06` | Api.gs:194 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:787 | Client upload trouble: |
-| `TS-API-08` | Api.gs:767 | clientLog needs a list of entries. |
+| `TS-API-07` | Api.gs:802 | Client upload trouble: |
+| `TS-API-08` | Api.gs:782 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-CST-01` | Product.gs:3939 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
 | `TS-CST-02` | Product.gs:3945 | Cost not saved: Nothing was changed. |
@@ -153,29 +153,33 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-ORD-05` | Orders.gs:134 | The end of the range is before its start. |
 | `TS-ORD-06` | Orders.gs:150 | TikTok returned order(s) outside the requested window (for example ). The date filter is not being applied, so nothing was saved. Tell Brien. |
 | `TS-ORD-07` | Orders.gs:876 | seller_sku lookup: could not read listing : [ ] |
-| `TS-ORD-08` | Orders.gs:2310 | order line(s) have no identifier from any source ( ) |
-| `TS-ORD-20` | Orders.gs:1263 | Sales cache unavailable: |
-| `TS-ORD-21` | Orders.gs:1271 | Could not cache sales for : |
+| `TS-ORD-08` | Orders.gs:2494 | order line(s) have no identifier from any source ( ) |
+| `TS-ORD-20` | Orders.gs:1278 | Sales cache unavailable: |
+| `TS-ORD-21` | Orders.gs:1286 | Could not cache sales for : |
 | `TS-ORD-22` | Product.gs:1035 | Could not read sales for : |
-| `TS-ORD-23` | Orders.gs:2067 | Background sync could not read its activity marks: |
-| `TS-ORD-24` | Orders.gs:2228 | Background sync failed for : |
-| `TS-ORD-25` | Orders.gs:2121 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
+| `TS-ORD-23` | Orders.gs:2251 | Background sync could not read its activity marks: |
+| `TS-ORD-24` | Orders.gs:2412 | Background sync failed for : |
+| `TS-ORD-25` | Orders.gs:2305 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
 | `TS-ORD-26` | Orders.gs:1020 | Order line statuses this app does not recognise on : , . They are NOT counted as sold. Add them to LINE_STATUS_MEANING once their meaning is confirmed. |
 | `TS-ORD-27` | Orders.gs:982 | order line(s) on carry no creation time, so they are counted in every window rather than none. |
-| `TS-ORD-28` | Orders.gs:2403 | Could not read returns: |
-| `TS-ORD-29` | Orders.gs:2483 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
-| `TS-ORD-30` | Orders.gs:2223 |  |
-| `TS-ORD-31` | Orders.gs:1510 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
-| `TS-ORD-32` | Orders.gs:2570 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
+| `TS-ORD-28` | Orders.gs:2587 | Could not read returns: |
+| `TS-ORD-29` | Orders.gs:2667 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
+| `TS-ORD-30` | Orders.gs:2407 |  |
+| `TS-ORD-31` | Orders.gs:1694 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
+| `TS-ORD-32` | Orders.gs:2754 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
 | `TS-ORD-33` | Orders.gs:333 | Order line statuses this app does not recognise in this window: , . They are NOT counted as sold, so the orders screen and the export short by their units rather than overpaying. Add them to LINE_STATUS_MEANING once thei… |
-| `TS-ORD-34` | Orders.gs:1996 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
-| `TS-ORD-35` | Orders.gs:1957 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
-| `TS-ORD-36` | Orders.gs:1913 | : order(s) left out of the sync memo, which is capped at characters. They may be written once more. |
-| `TS-ORD-37` | Orders.gs:1927 | : the order scan\'s page token is characters, too long to save; the next run starts the scan again. |
-| `TS-ORD-38` | Orders.gs:2196 | : return(s) left out of the returns memo, which is capped at characters. They may be written once more. |
+| `TS-ORD-34` | Orders.gs:2180 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
+| `TS-ORD-35` | Orders.gs:2141 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
+| `TS-ORD-36` | Orders.gs:2097 | : order(s) left out of the sync memo, which is capped at characters. They may be written once more. |
+| `TS-ORD-37` | Orders.gs:2111 | : the order scan\'s page token is characters, too long to save; the next run starts the scan again. |
+| `TS-ORD-38` | Orders.gs:2380 | : return(s) left out of the returns memo, which is capped at characters. They may be written once more. |
 | `TS-ORD-39` | Orders.gs:579 | Live sales: unknown shop " ". |
 | `TS-ORD-40` | Orders.gs:602 | Live sales cache unavailable: |
 | `TS-ORD-41` | Orders.gs:624 | Could not cache live sales for : |
+| `TS-ORD-42` | Orders.gs:1405 | No listing given, so there are no orders to show. |
+| `TS-ORD-43` | Orders.gs:1406 | No variation given, so there are no orders to show. |
+| `TS-ORD-44` | Orders.gs:1493 | Buyer details could not be fetched for order(s): the request failed. |
+| `TS-ORD-45` | Orders.gs:1499 | TikTok refused buyer details for order(s) (TikTok ). |
 | `TS-PRC-01` | Product.gs:3748 | A price change needs a listing and a variation. |
 | `TS-PRC-02` | Product.gs:3751 |  |
 | `TS-PRC-03` | Product.gs:3763 | Unknown listing: |
@@ -244,42 +248,42 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-SHT-08` | Sheet.gs:667 | : could not read listing names from TikTok: |
 | `TS-SHT-12` | Sheet.gs:540 | Which listing? No listing id was sent. |
 | `TS-SHT-13` | Sheet.gs:547 | Listing is not on the app\'s list. |
-| `TS-SIS-01` | Sister.gs:516 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself. To recover: delete that property by hand (Project Settings > Script Properties). The next run makes a new key, w… |
-| `TS-SIS-02` | Sister.gs:627 | Non-fatal reason attached to a result (see the line). |
-| `TS-SIS-03` | Sister.gs:947 | The blob is not base64: |
-| `TS-SIS-04` | Sister.gs:961 | The blob\'s MAC does not verify: it was changed, damaged, or sealed with another key. Nothing was decrypted or deployed. |
-| `TS-SIS-05` | Sister.gs:990 | apps-script/sister/DEPLOY.json is not valid JSON: |
-| `TS-SIS-06` | Sister.gs:993 | apps-script/sister/DEPLOY.json is not a manifest. |
-| `TS-SIS-07` | Sister.gs:1002 | Manifest project " " names script , which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed. |
-| `TS-SIS-08` | Sister.gs:1020 | Manifest project " " lacks a build, mode (preview or apply), blob, blobSha256, keyFp, files, deployments or deploymentIds (one id per deployment), or names appsscript.json, which is never deployed. Publish it again with … |
-| `TS-SIS-09` | Sister.gs:1241 | Could not read apps-script/sister/ : . |
-| `TS-SIS-10` | Sister.gs:1245 | is characters, over the limit. |
-| `TS-SIS-11` | Sister.gs:1250 | does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not committed together). |
-| `TS-SIS-12` | Sister.gs:1259 | The blob was sealed for another project, build, mode or key than the manifest says (it says / ). Refusing. |
-| `TS-SIS-13` | Sister.gs:1276 | The decrypted files do not match the manifest: ; . |
-| `TS-SIS-14` | Sister.gs:1296 | The Apps Script API did not answer ( ): |
-| `TS-SIS-15` | Sister.gs:1315 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
-| `TS-SIS-16` | Sister.gs:1333 | Could not list the project\'s deployments: |
-| `TS-SIS-17` | Sister.gs:1418 | The project has a file named ; the blob\'s is . Refusing. |
-| `TS-SIS-18` | Sister.gs:1588 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
-| `TS-SIS-19` | Sister.gs:1594 | The project has no versioned web-app deployment to move. |
-| `TS-SIS-20` | Sister.gs:1593 | . Refusing before any change. |
-| `TS-SIS-21` | Sister.gs:1604 | appsscript.json would change; it is never deployed this way. Refusing. |
-| `TS-SIS-22` | Sister.gs:1681 | Could not save the files: |
-| `TS-SIS-23` | Sister.gs:1692 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
-| `TS-SIS-24` | Sister.gs:1709 | Could not move web-app deployment to version : |
-| `TS-SIS-25` | Sister.gs:951 | The blob does not start with , or is too short to be one. |
-| `TS-SIS-26` | Sister.gs:1596 | Nothing was changed. |
-| `TS-SIS-27` | Sister.gs:1229 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
-| `TS-SIS-28` | Sister.gs:1599 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
-| `TS-SIS-29` | Sister.gs:983 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
-| `TS-SIS-30` | Sister.gs:1133 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
-| `TS-SIS-31` | Sister.gs:1207 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
-| `TS-SIS-32` | Sister.gs:1265 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
-| `TS-SIS-33` | Sister.gs:1812 | + fail_( , + problems.join( )).message : + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ) + sisterTimings_(), problems.length ? : |
-| `TS-SIS-34` | Sister.gs:1645 |  |
-| `TS-SIS-35` | Sister.gs:1989 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
-| `TS-SIS-36` | Sister.gs:468 | out of time in phase after s (the run stops itself at minutes from the tick\'s start, before Apps Script\'s six-minute limit ends it without a word). Not a refusal of the blob: tried again next tick. |
+| `TS-SIS-01` | Sister.gs:537 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself. To recover: delete that property by hand (Project Settings > Script Properties). The next run makes a new key, w… |
+| `TS-SIS-02` | Sister.gs:648 | Non-fatal reason attached to a result (see the line). |
+| `TS-SIS-03` | Sister.gs:968 | The blob is not base64: |
+| `TS-SIS-04` | Sister.gs:982 | The blob\'s MAC does not verify: it was changed, damaged, or sealed with another key. Nothing was decrypted or deployed. |
+| `TS-SIS-05` | Sister.gs:1011 | apps-script/sister/DEPLOY.json is not valid JSON: |
+| `TS-SIS-06` | Sister.gs:1014 | apps-script/sister/DEPLOY.json is not a manifest. |
+| `TS-SIS-07` | Sister.gs:1023 | Manifest project " " names script , which is not on SISTER_ALLOWED. Only the Scheduler and the AWB Generator can be deployed. |
+| `TS-SIS-08` | Sister.gs:1041 | Manifest project " " lacks a build, mode (preview or apply), blob, blobSha256, keyFp, files, deployments or deploymentIds (one id per deployment), or names appsscript.json, which is never deployed. Publish it again with … |
+| `TS-SIS-09` | Sister.gs:1262 | Could not read apps-script/sister/ : . |
+| `TS-SIS-10` | Sister.gs:1266 | is characters, over the limit. |
+| `TS-SIS-11` | Sister.gs:1271 | does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not committed together). |
+| `TS-SIS-12` | Sister.gs:1280 | The blob was sealed for another project, build, mode or key than the manifest says (it says / ). Refusing. |
+| `TS-SIS-13` | Sister.gs:1297 | The decrypted files do not match the manifest: ; . |
+| `TS-SIS-14` | Sister.gs:1317 | The Apps Script API did not answer ( ): |
+| `TS-SIS-15` | Sister.gs:1336 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
+| `TS-SIS-16` | Sister.gs:1354 | Could not list the project\'s deployments: |
+| `TS-SIS-17` | Sister.gs:1439 | The project has a file named ; the blob\'s is . Refusing. |
+| `TS-SIS-18` | Sister.gs:1609 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
+| `TS-SIS-19` | Sister.gs:1615 | The project has no versioned web-app deployment to move. |
+| `TS-SIS-20` | Sister.gs:1614 | . Refusing before any change. |
+| `TS-SIS-21` | Sister.gs:1625 | appsscript.json would change; it is never deployed this way. Refusing. |
+| `TS-SIS-22` | Sister.gs:1702 | Could not save the files: |
+| `TS-SIS-23` | Sister.gs:1713 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-SIS-24` | Sister.gs:1730 | Could not move web-app deployment to version : |
+| `TS-SIS-25` | Sister.gs:972 | The blob does not start with , or is too short to be one. |
+| `TS-SIS-26` | Sister.gs:1617 | Nothing was changed. |
+| `TS-SIS-27` | Sister.gs:1250 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
+| `TS-SIS-28` | Sister.gs:1620 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
+| `TS-SIS-29` | Sister.gs:1004 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
+| `TS-SIS-30` | Sister.gs:1154 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
+| `TS-SIS-31` | Sister.gs:1228 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
+| `TS-SIS-32` | Sister.gs:1286 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
+| `TS-SIS-33` | Sister.gs:1856 | + fail_( , + problems.join( )).message : + (rereads ? + rereads + + (rereads === 1 ? : ) + : ) + + files.length + + webApps.length + + version + + (notes.length ? + notes.join( ) + : ) + sisterTimings_(), problems.length… |
+| `TS-SIS-34` | Sister.gs:1666 |  |
+| `TS-SIS-35` | Sister.gs:2033 | + fail_( , + p.build + + st0.version + + sig + + ).message, |
+| `TS-SIS-36` | Sister.gs:478 | out of time in phase after s (the run stops itself at minutes from the tick\'s start, before Apps Script\'s six-minute limit ends it without a word). Not a refusal of the blob: tried again next tick. |
 | `TS-STK-01` | Product.gs:3525 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:3236 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:3242 | That variation has no warehouse on TikTok, so its stock cannot be changed. |

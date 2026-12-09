@@ -186,12 +186,13 @@ describe('Orders in Classic: gross to net', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0))
     })
-    expect(el.textContent).toContain('40 units across 3 orders · $12,345.60')
-    expect([...el.querySelectorAll('td')].some((td) => td.textContent === '$12,345.60')).toBe(true)
+    // The per-SKU summary (9 Dec): grouped, the column heads saying S$.
+    expect(el.textContent).toContain('40 sold across 3 orders · S$12,345.60')
+    expect([...el.querySelectorAll('[data-sku-table] tbody td')].some((td) => td.textContent === '12,345.60')).toBe(true)
   })
 })
 
-describe('Studio’s drill-down is left as it was', () => {
+describe('Studio’s drill-down is the same per-SKU summary (9 Dec)', () => {
   beforeEach(() => {
     act(() => root?.unmount())
     root = null
@@ -202,13 +203,14 @@ describe('Studio’s drill-down is left as it was', () => {
   })
   afterEach(() => setSkin('classic'))
 
-  it('ungrouped, as before', async () => {
+  it('grouped, one component for both looks', async () => {
     const el = await render()
     const open = [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('(B) HOUZE'))!
     await act(async () => open.click())
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0))
     })
-    expect(el.textContent).toContain('40 units across 3 orders · $12345.60')
+    expect(el.textContent).toContain('40 sold across 3 orders · S$12,345.60')
+    expect(el.querySelector('[data-sku-summary]')).not.toBeNull()
   })
 })

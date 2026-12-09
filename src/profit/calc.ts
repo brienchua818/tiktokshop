@@ -98,13 +98,27 @@ export function toSgd(currency: CostInput['currency']): number {
   return currency === 'USD' ? RATES.fx : currency === 'CNY' ? 1 / RATES.cnyPerSgd : 1
 }
 
+/**
+ * An amount typed in `currency`, in S$. THE conversion: the Profit tab, the
+ * Prices tab and the Orders screen's per-SKU cost all go through here, so a
+ * rate changed in RATES changes every screen at once.
+ */
+export function costToSgd(amount: number, currency: CostInput['currency']): number {
+  return amount * toSgd(currency)
+}
+
+/** Supplier cost plus the sourcing agent, in S$: the `base` of unitCosts. */
+export function baseCost(amount: number, currency: CostInput['currency']): number {
+  return costToSgd(amount * (1 + RATES.agent), currency)
+}
+
 /** The cost of one unit, or null while the inputs cannot give one. */
 export function unitCosts(input: CostInput): Costs | null {
   const [l, w, h] = input.dims ?? [null, null, null]
   const fromCarton = !!(l && w && h && l > 0 && w > 0 && h > 0)
   const cbm = fromCarton ? (l! * w! * h!) / 1e6 : input.cbm
   if (input.cost == null || !(input.cost > 0) || cbm == null || !(cbm >= 0)) return null
-  const base = input.cost * (1 + RATES.agent) * toSgd(input.currency)
+  const base = baseCost(input.cost, input.currency)
   const freight = input.freightOverride != null ? input.freightOverride : cbm * RATES.freightPerCbm
   const delivery = input.freeDelivery
     ? 0

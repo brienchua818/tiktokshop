@@ -33,6 +33,7 @@
  *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
  *   AUDIT_ONLY=trips node tools/ui-audit.mjs   only Factories & trips, the letter editor, Set active and the listing factory chips (TRIPS_SHOTS=<dir> for screenshots)
+ *   AUDIT_ONLY=paste node tools/ui-audit.mjs   only the paste into text boxes check (PASTE_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -217,7 +218,36 @@ const REPLIES = {
   listingOrders: {
     listing_id: '1734903629786286062', from: '2026-09-04 00:00', to: '2026-09-07 23:59',
     order_count: 43, total_units: 50, total_revenue: 2114.75,
-    variations: [{ sku_id: '1', seller_sku: 'F20', variation: 'F20-Segretto cast iron RED', sku_image: '', units: 8, unsold_units: 1, revenue: 696, price: '87' }],
+    // The per-SKU summary (9 Dec): a USD cost, a CNY cost, none typed, and
+    // cancelled, refunded and awaiting-payment units, so every column and the
+    // "no cost" and "pending" states are drawn. Invented figures.
+    variations: [
+      { sku_id: '1', key: '1', seller_sku: 'F20', variation: 'F20-Segretto cast iron RED', sku_image: '', units: 8, unsold_units: 2, revenue: 696, price: '87',
+        ordered_units: 12, ordered_value: 1044, sold_units: 8, sold_value: 696, cancelled_units: 2, cancelled_value: 174, unpaid_units: 1, unpaid_value: 87,
+        refunded_units: 1, refunded_value: 87, at_risk_units: 1, at_risk_value: 87, held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+        sold_prices: [[87, 8]], unit_cost: 24.5, unit_cost_currency: 'USD' },
+      { sku_id: '2', key: '2', seller_sku: 'F21', variation: 'F21-Segretto cast iron Marble White with lid, extra large', sku_image: '', units: 30, unsold_units: 0, revenue: 1258.75, price: '42',
+        ordered_units: 30, ordered_value: 1258.75, sold_units: 30, sold_value: 1258.75, cancelled_units: 0, cancelled_value: 0, unpaid_units: 0, unpaid_value: 0,
+        refunded_units: 0, refunded_value: 0, at_risk_units: 0, at_risk_value: 0, held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+        sold_prices: [[39.88, 10], [42.88, 20]], unit_cost: 61.6, unit_cost_currency: 'CNY' },
+      { sku_id: '3', key: '3', seller_sku: 'F22', variation: 'F22-Trivet', sku_image: '', units: 12, unsold_units: 0, revenue: 160, price: '13.33',
+        ordered_units: 12, ordered_value: 160, sold_units: 12, sold_value: 160, cancelled_units: 0, cancelled_value: 0, unpaid_units: 0, unpaid_value: 0,
+        refunded_units: 0, refunded_value: 0, at_risk_units: 0, at_risk_value: 0, held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+        sold_prices: [[13.33, 12]], unit_cost: null, unit_cost_currency: '' },
+    ],
+  },
+  // The orders behind a SKU, as an admin sees them: invented buyers, one
+  // masked by TikTok and one with nothing returned.
+  skuOrders: {
+    listing_id: '1734903629786286062', key: '1', buyers: 'shown',
+    orders: [
+      { order_id: '580000000000000201', created_at_sgt: '2026-09-04 14:48', created_epoch: 3, qty: 2, value: 174, status: 'AWAITING_SHIPMENT', outcomes: { sold: 2 },
+        buyer: { name: 'Audit Buyer Alpha', username: 'audit_buyer_alpha', phone: '(+65)9000-0001' } },
+      { order_id: '580000000000000202', created_at_sgt: '2026-09-04 14:30', created_epoch: 2, qty: 1, value: 87, status: 'DELIVERED', outcomes: { refunded: 1 },
+        buyer: { name: 'A***a', username: 'audit_b', phone: '(+65)9***01' } },
+      { order_id: '580000000000000203', created_at_sgt: '2026-09-04 14:10', created_epoch: 1, qty: 1, value: 87, status: 'UNPAID', outcomes: { 'awaiting payment': 1 },
+        buyer: { name: '', username: '', phone: '' } },
+    ],
   },
   syncOrders: { orders: 50, items: 59, from: '2026-09-04', to: '2026-09-07' },
   // The live sales pill in the header (29 Nov): this phone's LIVE, another
@@ -975,6 +1005,128 @@ const TRAPPED = () => {
   }
 }
 
+/**
+ * Orders: the per-SKU summary under an opened listing (Brien, 9 Dec).
+ * From 768px a table of nine columns that fits without scrolling sideways
+ * (iPad 834 portrait included); below it a card per SKU with seven figures.
+ * No figure cut off, 44px targets on a touch screen. Opening a SKU asks the
+ * backend once (skuOrders) and shows its orders, each with Copy ID, Copy
+ * phone where TikTok gave a phone, and "hidden by TikTok" where it gave
+ * nothing; no two controls overlap. Run in the sweep and at 320 and 744.
+ */
+async function skuSummaryCheck(page, device, asked, issues, shot) {
+    const opener = page.locator('li:has([role="checkbox"]) button[aria-expanded]').first()
+    await opener.click()
+    await page.waitForSelector('[data-sku-summary]', { timeout: 5000 }).catch(() => {})
+    const sum = await page.evaluate((touch) => {
+      const found = []
+      const root = document.querySelector('[data-sku-summary]')
+      if (!root) return { issues: ['the listing opened with no per-SKU summary'] }
+      const wide = window.innerWidth >= 768
+      const table = root.querySelector('[data-sku-table]')
+      const cards = root.querySelector('[data-sku-cards]')
+      if (wide && !table) found.push(`no per-SKU table at ${window.innerWidth}px`)
+      if (!wide && !cards) found.push(`no per-SKU cards at ${window.innerWidth}px`)
+      if (table && cards) found.push('table and cards both drawn')
+      if (document.documentElement.scrollWidth > window.innerWidth + 1) found.push(`the page scrolls sideways (${document.documentElement.scrollWidth} > ${window.innerWidth})`)
+      const cut = (n) => n.scrollWidth > n.clientWidth + 1
+      if (table) {
+        const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
+        const want = ['SKU', 'Cost S$', 'Total', 'Cxl | Ret', 'Net', 'Price', 'Revenue S$', 'Profit S$*', 'Orders']
+        if (heads.join('|') !== want.join('|')) found.push(`table heads ${JSON.stringify(heads)}`)
+        for (const th of table.querySelectorAll('thead th[scope="col"]')) if (!th.getAttribute('title')) found.push(`column "${th.textContent}" has no explanation`)
+        const box = table.parentElement.getBoundingClientRect()
+        const t = table.getBoundingClientRect()
+        if (t.right > box.right + 1 || t.right > window.innerWidth) found.push(`the table is wider than its card (${Math.round(t.right)} > ${Math.round(box.right)})`)
+        for (const td of table.querySelectorAll('tbody tr[data-sku-row] td, tfoot td')) {
+          if (cut(td) || [...td.querySelectorAll('span')].some((x) => getComputedStyle(x).textOverflow !== 'ellipsis' && cut(x))) found.push(`table figure cut off: "${td.textContent}"`)
+        }
+        if (table.querySelectorAll('tbody tr[data-sku-row]').length < 3) found.push('fewer table rows than variations')
+        if (!table.querySelector('tfoot [data-sku-totals]')) found.push('no totals line')
+      }
+      if (cards) {
+        for (const c of cards.querySelectorAll('[data-sku-row]')) {
+          const cells = c.querySelectorAll('dl > div')
+          if (cells.length !== 7) found.push(`a SKU card has ${cells.length} figures, not 7`)
+          for (const dd of c.querySelectorAll('dd')) if (cut(dd)) found.push(`card figure cut off: "${dd.textContent}" (${dd.scrollWidth} > ${dd.clientWidth})`)
+          const r = c.getBoundingClientRect()
+          if (r.right > window.innerWidth) found.push('a SKU card runs off screen')
+        }
+        if (!cards.querySelector('[data-sku-totals]')) found.push('no totals card')
+      }
+      for (const b of root.querySelectorAll('button[aria-label^="Orders for "]')) {
+        const r = b.getBoundingClientRect()
+        if (touch && r.height < 43.5) found.push(`"${b.getAttribute('aria-label')}" is ${Math.round(r.height)}px tall, under 44`)
+      }
+      if (!root.querySelector('[data-sku-legend]')) found.push('no legend for the columns')
+      // Said on screen, not in a tooltip a touch screen never shows (review, 9 Dec).
+      const note = root.querySelector('[data-freight-note]')
+      if (!note || note.closest('details') || !/before freight and delivery/.test(note.textContent) || note.getBoundingClientRect().height < 1) found.push('profit does not say on screen that it is before freight and delivery')
+      const tot = root.querySelector('[data-sku-totals]')
+      if (!tot || !/total cost/i.test(tot.textContent)) found.push('the Total line\'s cost is not labelled "total cost" on screen')
+      return { issues: found }
+    }, device.touch)
+    sum.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
+
+    const askedBefore = asked.length
+    await page.locator('[data-sku-summary] button[aria-label^="Orders for "]').first().click()
+    await page.waitForSelector('[data-sku-orders]', { timeout: 5000 }).catch(() => {})
+    const skuAsks = asked.slice(askedBefore).filter((a) => a === 'skuOrders').length
+    if (skuAsks !== 1) issues.push(`Orders per-SKU: opening a SKU asked skuOrders ${skuAsks} times, not once`)
+    const ord = await page.evaluate((touch) => {
+      const found = []
+      const panel = document.querySelector('[data-sku-orders]')
+      if (!panel) return { issues: ['a SKU opened with no orders'] }
+      const lines = [...panel.querySelectorAll('[data-order]')]
+      if (lines.length !== 3) found.push(`${lines.length} order lines, not 3`)
+      const ids = panel.querySelectorAll('button[aria-label^="Copy order ID "]')
+      const phones = panel.querySelectorAll('button[aria-label^="Copy phone "]')
+      if (ids.length !== 3) found.push(`${ids.length} Copy ID buttons for 3 orders`)
+      // Three buyers: a whole phone, a masked one ("(+65)9***01": nothing to copy) and none.
+      if (phones.length !== 1) found.push(`${phones.length} Copy phone buttons for 1 unmasked phone`)
+      for (const b of phones) if (b.getAttribute('aria-label').includes('*')) found.push(`Copy offered for a masked phone: ${b.getAttribute('aria-label')}`)
+      if (!/hidden by TikTok/.test(panel.textContent)) found.push('a blank buyer field does not say "hidden by TikTok"')
+      const buttons = [...panel.querySelectorAll('button')]
+      const rects = buttons.map((b) => b.getBoundingClientRect())
+      rects.forEach((r, i) => {
+        if (touch && (r.width < 43.5 || r.height < 43.5)) found.push(`"${buttons[i].textContent}" is ${Math.round(r.width)}x${Math.round(r.height)}, under 44px`)
+        if (r.right > window.innerWidth + 0.5 || r.left < 0) found.push(`"${buttons[i].textContent}" is off screen`)
+        for (let j = i + 1; j < rects.length; j++) {
+          const o = rects[j]
+          if (r.left < o.right - 0.5 && o.left < r.right - 0.5 && r.top < o.bottom - 0.5 && o.top < r.bottom - 0.5) found.push(`"${buttons[i].textContent}" overlaps "${buttons[j].textContent}"`)
+        }
+      })
+      for (const line of lines) {
+        const r = line.getBoundingClientRect()
+        if (r.right > window.innerWidth + 0.5) found.push(`order ${line.getAttribute('data-order')} runs off screen`)
+        const id = line.querySelector('.font-mono')
+        const ir = id?.getBoundingClientRect()
+        for (const b of line.querySelectorAll('button')) {
+          const br = b.getBoundingClientRect()
+          if (ir && ir.right > br.left + 0.5 && br.right > ir.left + 0.5 && ir.bottom > br.top + 0.5 && br.bottom > ir.top + 0.5) found.push(`order ID ${id.textContent} is drawn under "${b.textContent}"`)
+        }
+        if (id && (id.scrollWidth > id.clientWidth + 1 || id.textContent !== line.getAttribute('data-order'))) found.push(`order ID ${line.getAttribute('data-order')} is cut short`)
+        // The outcome (sold, cancelled, refunded, awaiting payment) whole: an
+        // ellipsis is allowed elsewhere, not on the word that says what happened.
+        const meta = line.querySelector('[data-order-meta]')
+        const out = line.querySelector('[data-outcome]')
+        if (!meta || !out) found.push(`order ${line.getAttribute('data-order')} shows no outcome`)
+        else {
+          const mr = meta.getBoundingClientRect()
+          const or = out.getBoundingClientRect()
+          if (meta.scrollWidth > meta.clientWidth + 1 || getComputedStyle(meta).textOverflow === 'ellipsis' || or.right > mr.right + 0.5 || or.width < 1) found.push(`order ${line.getAttribute('data-order')}: outcome "${out.textContent}" is cut off`)
+        }
+      }
+      return { issues: found }
+    }, device.touch)
+    ord.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
+    if (shot) await page.screenshot({ path: shot, fullPage: true }).catch(() => {})
+    // Closed again, so the sweep below starts from the page as it loaded.
+    await page.locator('[data-sku-summary] button[aria-label^="Orders for "]').first().click()
+    await opener.click()
+    await page.waitForTimeout(200)
+}
+
 let failures = 0
 let clicked = 0
 let checked = 0
@@ -1021,6 +1173,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         hasTouch: device.touch,
         isMobile: device.touch,
       })
+      // Copy buttons write to the clipboard; Chromium refuses that unasked.
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` }).catch(() => {})
 
       // Every backend action the page asked for, in order. Used to tell a
       // control that DID something from one that merely looked like it might.
@@ -1051,6 +1205,31 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         },
         [session, theme, skin],
       )
+      /**
+       * Copies, counted. A Copy button's effect is on the clipboard, not on
+       * the page or the backend, so without this the "did nothing" check below
+       * can only see its "Copied" label — and when one row's label turns back
+       * to Copy in the same moment another's turns to Copied, the page is the
+       * same length and a working button is reported dead (Orders, 9 Dec).
+       * Only a copy that went through counts, by either route the app uses.
+       */
+      await context.addInitScript(() => {
+        window.__auditCopies = []
+        const clip = navigator.clipboard
+        const write = clip?.writeText?.bind(clip)
+        if (write) clip.writeText = async (t) => {
+          await write(t)
+          window.__auditCopies.push(String(t))
+        }
+        const exec = document.execCommand.bind(document)
+        document.execCommand = (cmd, ...rest) => {
+          const ok = exec(cmd, ...rest)
+          if (ok && String(cmd).toLowerCase() === 'copy') {
+            window.__auditCopies.push(document.activeElement?.value ?? String(window.getSelection() ?? ''))
+          }
+          return ok
+        }
+      })
 
       // The in-app camera's shutter takes a full photo where the browser can
       // (6 Dec, "the photos all come out hazy"), not a copy of the preview.
@@ -1131,6 +1310,66 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
 
       // The build's version, readable on this screen without scrolling.
       ;(await page.evaluate(VERSION_INSPECT, versionWanted(device.width))).issues.forEach((i) => issues.push(i))
+      /**
+       * Orders: Copy beside every listing ID (Brien, 9 Dec), in both looks.
+       * One per listing with an ID; a 44px target on a touch screen; its chip
+       * drawn whole, inside its card and the screen, after the ID and on the
+       * ID's own line rather than wrapped away from it. A tap copies that
+       * listing's ID and nothing else: the row's export tick stays as it was
+       * and no drill-down is fetched.
+       */
+      if (screen.id === 'orders') {
+        const copy = await page.evaluate((touch) => {
+          const found = []
+          const listed = document.querySelectorAll('[role="checkbox"][aria-label^="Export "]').length
+          const buttons = [...document.querySelectorAll('button[aria-label^="Copy listing ID "]')]
+          const out = { listed, count: buttons.length, issues: found, first: null }
+          for (const b of buttons) {
+            const id = b.getAttribute('aria-label').replace('Copy listing ID ', '')
+            const r = b.getBoundingClientRect()
+            const chip = (b.firstElementChild ?? b).getBoundingClientRect()
+            const card = b.closest('li')?.getBoundingClientRect()
+            // The ID's own text node: the nearest element before Copy that reads exactly the ID.
+            const idEl = [...(b.closest('li')?.querySelectorAll('p, span') ?? [])].find((n) => n.textContent === id && !n.contains(b))
+            const t = idEl?.getBoundingClientRect()
+            if (touch && (r.width < 43.5 || r.height < 43.5)) found.push(`Copy for ${id} is ${Math.round(r.width)}x${Math.round(r.height)}, under 44px`)
+            if (chip.left < 0 || chip.right > window.innerWidth + 0.5) found.push(`Copy for ${id} is drawn off screen (${Math.round(chip.left)}-${Math.round(chip.right)}px)`)
+            if (card && (chip.left < card.left || chip.right > card.right || chip.top < card.top || chip.bottom > card.bottom)) found.push(`Copy for ${id} is drawn outside its card`)
+            if (!t) found.push(`Copy for ${id}: the ID itself is not shown beside it`)
+            else {
+              if (chip.left < t.right - 0.5) found.push(`Copy for ${id} is drawn over or before the ID (${Math.round(chip.left)} < ${Math.round(t.right)})`)
+              const mid = (chip.top + chip.bottom) / 2
+              if (mid < t.top || mid > t.bottom) found.push(`Copy for ${id} is not on the ID's line`)
+              if (t.width > 0 && idEl.scrollWidth > idEl.clientWidth + 1 && getComputedStyle(idEl).textOverflow !== 'ellipsis') found.push(`the ID ${id} is cut off`)
+            }
+            if (!out.first) out.first = id
+          }
+          return out
+        }, device.touch)
+        if (copy.count === 0) issues.push('Orders: no Copy beside any listing ID')
+        else if (copy.count !== copy.listed) issues.push(`Orders: ${copy.count} Copy buttons for ${copy.listed} listings with an ID`)
+        copy.issues.forEach((i) => issues.push(`Orders: ${i}`))
+        if (copy.first) {
+          const tick = page.locator('[role="checkbox"][aria-label^="Export "]').first()
+          const tickBefore = await tick.getAttribute('aria-checked')
+          const askedBefore = asked.length
+          const copiesBefore = await page.evaluate(() => window.__auditCopies.length)
+          // The first row's Copy belongs to the first row's tick.
+          await page.locator(`button[aria-label="Copy listing ID ${copy.first}"]`).click()
+          await page.waitForTimeout(150)
+          const got = await page.evaluate((n) => window.__auditCopies.slice(n), copiesBefore)
+          if (got.length !== 1 || got[0] !== copy.first) issues.push(`Orders: Copy put ${JSON.stringify(got)} on the clipboard, not "${copy.first}"`)
+          const said = await page.locator(`button[aria-label="Copied listing ID ${copy.first}"]`).count()
+          if (!said) issues.push('Orders: Copy did not say Copied')
+          if ((await tick.getAttribute('aria-checked')) !== tickBefore) issues.push('Orders: Copy ticked or unticked the row for export')
+          if (asked.length !== askedBefore) issues.push(`Orders: Copy also asked the backend for ${asked.slice(askedBefore).join(', ')} (opened the row)`)
+          // Back to how it loaded, so the sweep below starts from the same page.
+          await page.waitForTimeout(1600)
+        }
+      }
+
+      if (screen.id === 'orders') await skuSummaryCheck(page, device, asked, issues, SHOTS ? `${OUT}/orders-sku-${look}${theme}-${device.name.replace(/\s+/g, '-')}.png` : '')
+
       if (screen.id === 'more-about') {
         const about = await page.locator('[data-testid="about-version"]').textContent().catch(() => null)
         if (about?.trim() !== VERSION.label) issues.push(`About shows the version as "${about}", expected "${VERSION.label}"`)
@@ -1420,6 +1659,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
                 // Theme lives on the root element, outside the body entirely.
                 root.getAttribute('data-theme') ?? '',
                 root.className,
+                // A copy to the clipboard (recorded above) is something done.
+                window.__auditCopies?.length ?? 0,
               ].join('|')
             })
           const askedBefore = asked.length
@@ -2251,6 +2492,64 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
       }
       await context.close()
+    }
+  }
+}
+
+/**
+ * The per-SKU summary at the widths the main sweep does not visit: a 320px
+ * phone and an iPad mini (744, just under the table's 768). Both looks, both
+ * themes. SKU_SHOTS=<dir> also saves iPhone 393 and iPad 834 at scale 2 with
+ * a listing and a SKU open, for looking at.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'orders' || ONLY === 'sku')) {
+  const SKU_SHOTS = process.env.SKU_SHOTS || ''
+  const devices = [
+    { name: 'Phone 320', width: 320, height: 568, touch: true },
+    { name: 'iPad mini', width: 744, height: 1133, touch: true },
+    ...(SKU_SHOTS ? [{ name: 'iPhone 15', width: 393, height: 852, touch: true }, { name: 'iPad Pro 11', width: 834, height: 1194, touch: true }] : []),
+  ]
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'day']) {
+      for (const device of devices) {
+        const label = `sku ${look}/${theme}/${device.name}`
+        const issues = []
+        const asked = []
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: SKU_SHOTS ? 2 : 1, hasTouch: true, isMobile: true })
+        await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` }).catch(() => {})
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          asked.push(action)
+          const body = REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        try {
+          await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(500)
+          const shot = SKU_SHOTS && (device.width === 393 || device.width === 834)
+            ? `${SKU_SHOTS}/orders-sku-${look}-${theme}-${device.width}.png` : ''
+          // The shot is taken with the SKU open: the check closes it after.
+          await skuSummaryCheck(page, device, asked, issues, shot)
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: per-SKU ${device.width >= 768 ? 'table' : 'cards'} whole, one skuOrders per SKU opened, Copy ID and phone`)
+        }
+        await context.close()
+      }
     }
   }
 }
@@ -3355,6 +3654,147 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'enhance')) {
         console.log(`ok   ${label}${notes.length ? `  (${notes.join('; ')})` : ''}`)
       }
       await context.close()
+    }
+  }
+}
+
+/**
+ * Paste into text boxes on a phone (Brien, 9 Dec: "on mobile, I am not able
+ * to long press and paste into this field", the Add a listing search).
+ *
+ * Every visible text box on the screens people type on, on an iPhone and a
+ * Pixel in both looks: the box handles its own touches (touch-action auto,
+ * not the page-wide `manipulation`), neither it nor any ancestor turns off
+ * selection or the long-press callout, and its type is 16px or more so iOS
+ * does not zoom on focus. In the Add a listing sheet both boxes have a Paste
+ * button, a 44px target, that puts the clipboard in the box (a product link
+ * gives its listing ID). PASTE_SHOTS=<dir> writes screenshots of the sheet.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'paste')) {
+  const SHOTS_DIR = process.env.PASTE_SHOTS || ''
+  if (SHOTS_DIR) fs.mkdirSync(SHOTS_DIR, { recursive: true })
+  const PRODUCTS = {
+    products: [
+      { listing_id: '1734903629786286062', product_name: 'HOUZE x Table Matters - I12 Clearance Sale', status: 'ACTIVATE', sku_count: 3, image: '' },
+      { listing_id: '1734901671510509550', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', status: 'ACTIVATE', sku_count: 1, image: '' },
+    ],
+    next_page_token: '',
+  }
+  const boxesOf = (page) =>
+    page.evaluate(() => {
+      const out = []
+      const sel = "input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=hidden]), textarea, [contenteditable='true'], [contenteditable='']"
+      for (const el of document.querySelectorAll(sel)) {
+        const r = el.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) continue
+        const name = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.id || el.tagName).slice(0, 40)
+        const bad = []
+        const own = getComputedStyle(el)
+        if (own.touchAction !== 'auto') bad.push(`touch-action ${own.touchAction}`)
+        if (parseFloat(own.fontSize) < 16) bad.push(`${own.fontSize} type (iOS zooms on focus)`)
+        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+          const s = getComputedStyle(n)
+          const who = n === el ? 'itself' : `ancestor <${n.tagName.toLowerCase()}${n.className && typeof n.className === 'string' ? '.' + n.className.split(/\s+/)[0] : ''}>`
+          if (n === el && (s.userSelect === 'none' || s.webkitUserSelect === 'none')) bad.push(`user-select none on ${who}`)
+          if (s.webkitTouchCallout === 'none') bad.push(`-webkit-touch-callout none on ${who}`)
+        }
+        if (bad.length) out.push(`"${name}": ${bad.join(', ')}`)
+      }
+      return out
+    })
+  for (const look of ['classic', 'studio']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'Pixel 8', width: 412, height: 915 }]) {
+      for (const theme of device.name === 'iPhone 15' ? ['dark', 'day'] : ['dark']) {
+        const label = `paste ${look}/${theme}/${device.name}`
+        const issues = []
+        let boxes = 0
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+        await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          const body = action === 'tiktokProducts' ? PRODUCTS : REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const sweep = async (where) => {
+          await page.waitForTimeout(400)
+          boxes += await page.evaluate(() => document.querySelectorAll('input, textarea').length)
+          for (const b of await boxesOf(page)) issues.push(`${where}: ${b}`)
+        }
+        const shot = async (name) => {
+          if (SHOTS_DIR) await page.screenshot({ path: `${SHOTS_DIR}/${name}-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png` })
+        }
+        const setClipboard = (text) => page.evaluate((t) => navigator.clipboard.writeText(t), text)
+        const target = async (name) => {
+          const b = page.getByRole('button', { name, exact: true })
+          if (!(await b.count())) {
+            issues.push(`no "${name}" button`)
+            return null
+          }
+          const r = await b.boundingBox()
+          if (!r || r.width < 44 || r.height < 44) issues.push(`"${name}" is ${r ? `${Math.round(r.width)}x${Math.round(r.height)}` : 'not drawn'}, under 44x44`)
+          return b
+        }
+        try {
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          await page.getByRole('button', { name: 'Add Listing', exact: true }).first().click()
+          await page.waitForTimeout(500)
+          await sweep('Add a listing, search')
+          await shot('add-search')
+          const search = page.getByPlaceholder('Search your products')
+          const ps = await target('Paste into search')
+          if (ps) {
+            await setClipboard('  Ramen Bowl ')
+            await ps.click()
+            await page.waitForTimeout(200)
+            if ((await search.inputValue()) !== 'Ramen Bowl') issues.push(`Paste into search gave "${await search.inputValue()}", not "Ramen Bowl"`)
+            if (!(await page.getByText('Table Matters - Assorted 7-inch Ramen Bowl').count())) issues.push('the pasted search did not find the product')
+            await shot('add-search-pasted')
+          }
+          await page.getByRole('button', { name: 'Or paste a listing ID' }).click()
+          await page.waitForTimeout(300)
+          await sweep('Add a listing, by ID')
+          const pid = await target('Paste a listing ID')
+          if (pid) {
+            await setClipboard('https://shop.tiktok.com/view/product/1734906684322056174?region=SG')
+            await pid.click()
+            await page.waitForTimeout(200)
+            const v = await page.locator('#listing-id').inputValue()
+            if (v !== '1734906684322056174') issues.push(`Paste a listing ID gave "${v}" from a product link`)
+            await shot('add-id-pasted')
+          }
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          const row = page.locator('text=I12 Clearance Sale').first()
+          if (await row.count()) await row.click()
+          await sweep('listing form')
+          const a1 = page.getByRole('button', { name: /^Stock and price for A1\b/ }).first()
+          if (await a1.count()) {
+            await a1.click()
+            await sweep('stock sheet')
+          }
+          for (const path of ['/orders', '/profit']) {
+            await page.goto(`http://localhost:${PORT}${path}`, { waitUntil: 'networkidle' })
+            await sweep(path)
+          }
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: ${boxes} text boxes keep the long press and 16px type; both Paste buttons paste`)
+        }
+        await context.close()
+      }
     }
   }
 }

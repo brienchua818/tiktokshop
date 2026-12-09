@@ -1,5 +1,94 @@
 {
   "format": "sister-deploy-v1",
-  "note": "Written by delivery-scheduler/tools/publish_sister.py. Deployed by apps-script/Sister.gs. Each .enc is encrypted; this file holds no code. No project listed: the backend only makes its key.",
-  "projects": []
+  "note": "Written by delivery-scheduler/tools/publish_sister.py. Deployed by apps-script/Sister.gs. Each .enc is encrypted; this file holds no code.",
+  "projects": [
+    {
+      "blob": "scheduler.enc",
+      "blobSha256": "8b1c4f5da1b7ae76853bc2b12d126d21e47d70f10583a90b8286603657b7835b",
+      "branch": "awb-tonight",
+      "build": "29f89db 2026-12-09",
+      "createdAt": "2026-12-09T18:45:34Z",
+      "deploymentIds": [
+        "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
+        "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
+      ],
+      "deployments": 2,
+      "files": [
+        {
+          "bytes": 358870,
+          "name": "Code",
+          "path": "scheduler-gas/Code.gs",
+          "sha256": "6f6568cb852cf96e1d37acb3cb8254e02cbbf16b6e9dbf49733de33e1cccf81d",
+          "type": "SERVER_JS"
+        },
+        {
+          "bytes": 229057,
+          "name": "PageJtCreate",
+          "path": "scheduler-gas/PageJtCreate.html",
+          "sha256": "f3e8e88ed02bcea943574487f0262df66722da345ce3cd06fd51ef41a4c5ace6",
+          "type": "HTML"
+        },
+        {
+          "bytes": 203577,
+          "name": "PageJtWatch",
+          "path": "scheduler-gas/PageJtWatch.html",
+          "sha256": "d6a73b6363ab8a0947327288523595b0590de1c8b90ec393374340a1e5230f82",
+          "type": "HTML"
+        },
+        {
+          "bytes": 76245,
+          "name": "PageJtReprint",
+          "path": "scheduler-gas/PageJtReprint.html",
+          "sha256": "44cb1de0ae88688aa746c7e327ac84e6834cc3eba0308293e4c757b3486c3ae5",
+          "type": "HTML"
+        }
+      ],
+      "force": false,
+      "keyFp": "c6d470d1d0a4d505",
+      "mode": "apply",
+      "name": "scheduler",
+      "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
+      "title": "Scheduler"
+    },
+    {
+      "blob": "awb.enc",
+      "blobSha256": "ab75ffb280201f0bef8621161707026cf16bc951f805222354d5ac76e4eee6af",
+      "branch": "awb-tonight",
+      "build": "29f89db 2026-12-09",
+      "createdAt": "2026-12-09T18:45:34Z",
+      "deploymentIds": [
+        "AKfycbyFfezAdMG9C0CqeAq6K1oUGtMBDHYAuexcDdYudVZb5kCLY0gybf0pFq5rVkf6LB3-Ig"
+      ],
+      "deployments": 1,
+      "files": [
+        {
+          "bytes": 38475,
+          "name": "Code",
+          "path": "awb-generator/Code.gs",
+          "sha256": "f6f4da2c6984f18278dd7d24e75455cbbea3c07bcf0b17e25a2ad70dc6b20021",
+          "type": "SERVER_JS"
+        },
+        {
+          "bytes": 95969,
+          "name": "AppJs",
+          "path": "awb-generator/AppJs.html",
+          "sha256": "a547681663abc99aa9a5459906818a34cbfd4f033e6150c156eed4ffb8148dd6",
+          "type": "HTML"
+        },
+        {
+          "bytes": 63837,
+          "name": "Index",
+          "path": "awb-generator/Index.html",
+          "sha256": "83c4f6ea5c79831775d1928a087e91e315b909117b23450ba8414397e6edab53",
+          "type": "HTML"
+        }
+      ],
+      "force": false,
+      "keyFp": "c6d470d1d0a4d505",
+      "mode": "apply",
+      "name": "awb",
+      "scriptId": "1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER",
+      "title": "AWB Generator"
+    }
+  ]
 }

@@ -258,6 +258,28 @@ html {
   touch-action: manipulation;
 }
 
+/* Text boxes keep the phone's own long press (Brien, 9 Dec: "on mobile, I
+   am not able to long press and paste into this field", the Add a listing
+   search). The rule above gave every text box `manipulation` too, so the
+   box itself told the browser to handle its touches the non-default way,
+   and a long press on it is exactly the gesture that must stay the
+   browser's: loupe, caret, then the Paste menu. A text box is never zoomed
+   by a double tap (iOS selects a word there instead) and its 16px type
+   stops the focus zoom, so it gives nothing back to the iPad zoom fix.
+   Selection and the callout are said outright as well, so no ancestor's
+   `user-select: none` or `-webkit-touch-callout: none` (the word pad's
+   keys have both) can ever reach one by inheritance. Guarded by the UI
+   audit's "paste" check. */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+textarea,
+[contenteditable='true'],
+[contenteditable=''] {
+  touch-action: auto;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
 :root {
   --sa-top: env(safe-area-inset-top, 0px);
   --sa-right: env(safe-area-inset-right, 0px);

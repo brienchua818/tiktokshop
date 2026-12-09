@@ -48,12 +48,12 @@ export function ListToolbar({
 }
 
 /** What replaces the toolbar while arranging: how it works, and Done. */
-export function ArrangeHeader({ onDone, saving }: { onDone: () => void; saving: boolean }) {
+export function ArrangeHeader({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex items-center gap-2 min-w-0 rounded-xl border border-accent/40 bg-raised px-3 py-1">
       <p className="flex-1 min-w-0 text-xs text-fg2 leading-snug">
         Drag <Icon name="grip" size={14} className="inline-block align-[-2px] text-faint" /> or use the arrows.{' '}
-        <span className="text-muted">{saving ? 'Saving…' : 'Saved for the whole team.'}</span>
+        <span className="text-muted" data-testid="arrange-local">Only on this phone — everyone can arrange their own.</span>
       </p>
       <button
         type="button"
@@ -100,7 +100,7 @@ export function SortSheet({
             <Icon name="close" size={20} />
           </button>
         </div>
-        <p className="px-3 pb-2 text-xs text-faint">Only on this phone. The team’s order changes only with Arrange.</p>
+        <p className="px-3 pb-2 text-xs text-faint" data-testid="sort-local">Only on this phone — everyone can sort their own.</p>
         <ul>
           {SORTS.map((s) => (
             <li key={s.id}>

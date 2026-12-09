@@ -156,10 +156,10 @@ const REPLIES = {
     // Taken off the list (29 Nov), so the Removed section and Put back are audited too.
     { listing_id: '1734900000000000001', shop_id: 'HZ', brand: 'HOUZE', product_name: 'HOUZE @ HomeTeamNS Khatib Live Stream', supplier: null, created_at: '2026-09-01T02:00:00Z', hidden_at: '2026-11-29T02:00:00Z', hidden_by: 'Judy' },
     // Factory letters (9 Dec), so the sort, the selection and Arrange have a
-    // list worth sorting: (A) < (B2) < (B10) by letter, a shared position on
-    // two of them, and a long name that must wrap rather than spill.
-    { listing_id: '1734900000000000010', shop_id: 'HZ', brand: 'HOUZE', product_name: '(B10) Brass door knobs and cabinet pulls, antique finish, assorted', supplier: 'Arawali', created_at: '2026-08-20T02:00:00Z', position: 2 },
-    { listing_id: '1734900000000000011', shop_id: 'HZ', brand: 'HOUZE', product_name: '(B2) Marble tableware', supplier: null, created_at: '2026-08-21T02:00:00Z', position: 1 },
+    // list worth sorting: (A) < (B2) < (B10) by letter, and a long name that
+    // must wrap rather than spill. The order is each phone's own (localStorage).
+    { listing_id: '1734900000000000010', shop_id: 'HZ', brand: 'HOUZE', product_name: '(B10) Brass door knobs and cabinet pulls, antique finish, assorted', supplier: 'Arawali', created_at: '2026-08-20T02:00:00Z' },
+    { listing_id: '1734900000000000011', shop_id: 'HZ', brand: 'HOUZE', product_name: '(B2) Marble tableware', supplier: null, created_at: '2026-08-21T02:00:00Z' },
     { listing_id: '1734900000000000012', shop_id: 'HZ', brand: 'HOUZE', product_name: '(A) Rattan baskets', supplier: 'Natural Fibres', created_at: '2026-08-22T02:00:00Z' },
   ],
   // TikTok's current names and stock (9 Dec, "Low stock"): the names as saved.
@@ -181,9 +181,6 @@ const REPLIES = {
     changed: String(body.listing_ids || '').split(',').filter(Boolean).length,
     failed: 0,
   }),
-  // A save of the shared order (9 Dec): the backend's answer is the whole order;
-  // none here, so the phone keeps the order it moved to.
-  reorderListings: { shop_id: 'HZ', order: [], moved: 1 },
   skus: [{ seller_sku: 'A1', title: 'Ceramic Serving Bowl White Glaze' }],
   allowance: { used: 88, cap: 1000, remaining: 912, tracked: true },
   listingState: {
@@ -376,8 +373,10 @@ function replyFor(action, request) {
  * DO its job, not only to render: three ticked reads "3 selected" in the bar;
  * the question names the count and says the listings stay on TikTok; every
  * row in Arrange has a 44px handle and its Move buttons, and a drag of the
- * first handle by a pointer moves that listing and saves exactly one move;
- * the sort sheet offers the six sorts with "My order" chosen.
+ * first handle by a pointer moves that listing, sends nothing to the backend
+ * and keeps the order in this phone's storage (each phone arranges its own);
+ * the sort sheet offers the six sorts with "My order" chosen, and both say
+ * they are this phone's only.
  */
 async function listOrderCheck(page, id, device, asked, issues) {
   if (id === 'listing-select') {
@@ -406,6 +405,8 @@ async function listOrderCheck(page, id, device, asked, issues) {
       else if (device.touch && (h[0] < 44 || h[1] < 44)) issues.push(`arrange: row ${i + 1}'s handle is ${h[0]}x${h[1]}, under 44px`)
     })
     got.moves.forEach((n, i) => { if (n !== 3) issues.push(`arrange: row ${i + 1} has ${n} Move buttons, not 3`) })
+    const local = await page.locator('[data-testid="arrange-local"]').textContent().catch(() => '')
+    if (!/Only on this phone/.test(local || '')) issues.push(`arrange: the header says "${local}", not that the order is this phone's only`)
     // A real drag: the first row's handle, down past the next two rows.
     const handle = page.locator('[data-drag-handle]').first()
     const box = await handle.boundingBox()
@@ -421,8 +422,13 @@ async function listOrderCheck(page, id, device, asked, issues) {
       await page.waitForTimeout(300)
       const order = await page.evaluate(() => [...document.querySelectorAll('[data-arrange-id]')].map((r) => r.getAttribute('data-arrange-id')))
       if (order[2] !== got.order[0]) issues.push(`arrange: dragging row 1 down two rows left it at ${order.indexOf(got.order[0]) + 1}`)
-      const saves = asked.slice(askedBefore).filter((a) => a === 'reorderListings').length
-      if (saves !== 1) issues.push(`arrange: a drag saved ${saves} times, not once`)
+      // This phone's order only: nothing at all goes to the backend, and the
+      // order is in this browser's storage for the shop.
+      const sent = asked.slice(askedBefore)
+      if (sent.length) issues.push(`arrange: a drag asked the backend for ${sent.join(', ')}; the order is this phone's only`)
+      const kept = await page.evaluate(() => { try { return JSON.parse(localStorage.getItem('tikshop.listOrder.HZ') || 'null') } catch { return null } })
+      const shownNow = (kept || []).filter((x) => order.includes(x))
+      if (shownNow.join() !== order.join()) issues.push(`arrange: this phone kept ${JSON.stringify(kept)}, not the order on screen`)
       const stuck = await page.evaluate(() => [...document.querySelectorAll('[data-arrange-id]')].filter((r) => r.style.transform).length)
       if (stuck) issues.push(`arrange: ${stuck} rows still shifted after the drop`)
     }
@@ -432,6 +438,8 @@ async function listOrderCheck(page, id, device, asked, issues) {
     if (opts.length !== 6) issues.push(`sort: ${opts.length} choices, not 6`)
     const on = await page.locator('[role="dialog"] button[aria-pressed="true"]').textContent().catch(() => '')
     if (!/^My order/.test((on || '').trim())) issues.push(`sort: "${on}" is chosen, not My order`)
+    const local = await page.locator('[data-testid="sort-local"]').textContent().catch(() => '')
+    if (!/Only on this phone/.test(local || '')) issues.push(`sort: the sheet says "${local}", not that the sort is this phone's only`)
   }
 }
 
@@ -1889,6 +1897,10 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
                 root.className,
                 // A copy to the clipboard (recorded above) is something done.
                 window.__auditCopies?.length ?? 0,
+                // The list's order. Arrange is this phone's own (9 Dec), so a
+                // move sends no request and keeps the page the same size: the
+                // rows changing places is what it did.
+                [...document.querySelectorAll('[data-arrange-id]')].map((r) => r.getAttribute('data-arrange-id')).join(','),
               ].join('|')
             })
           const askedBefore = asked.length
@@ -4034,7 +4046,8 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'paste')) {
  * iPad Pro 11: a long press by finger ticks one row only; three ticked and the bar; the question; Hide, then the Undo
  * toast, and Undo puts the same three back in one call; Arrange with a row
  * held mid-drag, then a drag by finger (real touches, so the handle's
- * touch-action is tested); the sort sheet. LISTORDER_SHOTS=<dir> saves each state at
+ * touch-action is tested), nothing sent and the same order after a reload;
+ * the sort sheet. LISTORDER_SHOTS=<dir> saves each state at
  * scale 2, for looking at.
  */
 if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
@@ -4138,8 +4151,9 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
           await page.waitForTimeout(200)
           {
             // The same by finger: the third row's handle carried down past the
-            // fourth. The page must hold still, the row must move, one save.
-            const saves = asked.filter((a) => a.action === 'reorderListings').length
+            // fourth. The page must hold still, the row must move, and nothing
+            // is sent: the order is this phone's own.
+            const before = asked.length
             const ids = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
             const h = page.locator('[data-drag-handle]').nth(2)
             await h.scrollIntoViewIfNeeded()
@@ -4163,19 +4177,29 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
             const after = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
             if (Math.abs(y1 - y0) > 4) issues.push(`a touch drag on the handle scrolled the page ${y1 - y0}px`)
             if (after.indexOf(ids[2]) !== 3) issues.push(`a touch drag left the third row at index ${after.indexOf(ids[2])}, not 3`)
-            const made = asked.filter((a) => a.action === 'reorderListings').length - saves
-            if (made !== 1) issues.push(`a touch drag made ${made} reorderListings calls, not 1`)
+            const sent = asked.slice(before).map((a) => a.action)
+            if (sent.length) issues.push(`a touch drag asked the backend for ${sent.join(', ')}; the order is this phone's only`)
           }
           await page.getByRole('button', { name: 'Done', exact: true }).click()
+          await page.waitForTimeout(150)
+          {
+            // Kept on this phone: the same order after a reload.
+            const arranged = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
+            await page.reload({ waitUntil: 'networkidle' })
+            const reloaded = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
+            if (reloaded.join() !== arranged.join()) issues.push(`after a reload the list reads ${reloaded.join(', ')}, not the order arranged (${arranged.join(', ')})`)
+            if (asked.some((a) => a.action === 'reorderListings')) issues.push('the order was sent to the backend')
+            await shot('5-arranged-after-reload')
+          }
           await page.locator('button[aria-label^="Sort: "]').click()
           await page.waitForTimeout(150)
-          await shot('5-sort')
+          await shot('6-sort')
           await page.getByRole('button', { name: /^Title A–Z/ }).click()
           await page.waitForTimeout(150)
           const titles = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
           const want = ['1734900000000000012', '1734900000000000011', '1734900000000000010']
           if (titles.slice(0, 3).join() !== want.join()) issues.push(`Title A–Z put ${titles.slice(0, 3).join(', ')} first, not (A), (B2), (B10)`)
-          await shot('6-sorted-title')
+          await shot('7-sorted-title')
         } catch (e) {
           issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
         }
@@ -4184,7 +4208,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
           console.log(`FAIL ${label}`)
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
-          console.log(`ok   ${label}: long press ticks one, select 3, one hide call, Undo in one call, drag (mouse and touch), sort by title`)
+          console.log(`ok   ${label}: long press ticks one, select 3, one hide call, Undo in one call, drag (mouse and touch) kept on this phone only and after a reload, sort by title`)
         }
         await context.close()
       }

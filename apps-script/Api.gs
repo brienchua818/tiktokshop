@@ -86,9 +86,6 @@ var WRITE_ACTIONS = {
   hideListing: 1,
   // The same, for several rows at once (9 Dec).
   hideListings: 1,
-  // Read the shared order, apply the moves by neighbour, write the position
-  // column: two phones arranging at once must not interleave.
-  reorderListings: 1,
   // Read-modify-write on TikTok's stock, so it must not interleave with
   // another phone doing the same thing to the same variation.
   setStock: 1,
@@ -393,24 +390,19 @@ function route_(action, params, body, user) {
         user.name
       ));
 
-    // The team's shared order of the list (9 Dec): moves by neighbour, merged
-    // with whatever anyone else saved meanwhile. See reorderListings_.
-    case 'reorderListings':
-      return json_(reorderListings_(
-        params.shop_id || body.shop_id,
-        params.moves || body.moves,
-        user.name
-      ));
-
     // What TikTok shows right now: review state, and stock per variation.
     // Read-only and safe to call on a refresh button.
     case 'listingState':
       return json_(listingState_(params.listing_id || body.listing_id));
 
     // TikTok's current names for the shop's listings, asked for after the
-    // picker has drawn. See refreshListingNames_.
+    // picker has drawn. The phone names the listings at the top of ITS list
+    // (each phone keeps its own order). See refreshListingNames_.
     case 'listingNames':
-      return json_(refreshListingNames_(params.shop_id || body.shop_id));
+      return json_(refreshListingNames_(
+        params.shop_id || body.shop_id,
+        params.listing_ids || body.listing_ids
+      ));
 
     case 'skus':
       return json_(listedSkusForClient_(params.listing_id || body.listing_id));

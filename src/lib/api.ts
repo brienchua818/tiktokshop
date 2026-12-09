@@ -536,13 +536,6 @@ export interface HideListingsResult {
   failed: number
 }
 
-/** A move in the shared order: `id` straight after `after` ('' = top), else before `before`. */
-export interface ListingMove {
-  id: string
-  after: string
-  before: string
-}
-
 export interface OrderSummary {
   from: string
   to: string
@@ -1034,8 +1027,12 @@ export const api = {
    * picker. A listing renamed in Seller Center kept its old name in the app
    * for good before this (Brien, 17 Oct). Not retried: it runs again the next
    * time the list opens, and the names on screen are correct, only older.
+   *
+   * `listingIds`: the top of the list as THIS phone shows it (9 Dec: each
+   * phone keeps its own order), so the names and stock read are the ones on
+   * this screen. An older backend ignores it and reads the newest.
    */
-  listingNames: (shopId: string) =>
+  listingNames: (shopId: string, listingIds: string[] = []) =>
     call<{
       names: { listing_id: string; product_name: string }[]
       /**
@@ -1047,7 +1044,7 @@ export const api = {
       stock_low_at?: number
       checked_at: string
     }>('listingNames', {
-      body: { shop_id: shopId },
+      body: listingIds.length ? { shop_id: shopId, listing_ids: listingIds.join(',') } : { shop_id: shopId },
       timeoutMs: 45_000,
     }),
 
@@ -1397,18 +1394,6 @@ export const api = {
     call<HideListingsResult>('hideListings', {
       body: { listing_ids: listingIds.join(','), hidden: hidden ? 'true' : 'false' },
       timeoutMs: 60_000,
-    }),
-
-  /**
-   * Save a change to the team's order of the list (9 Dec). Each move names
-   * the listing and its new neighbours, so the backend can apply it to the
-   * order as it is NOW, keeping anyone else's change made meanwhile. Answers
-   * the shop's whole order after the save.
-   */
-  reorderListings: (shopId: string, moves: ListingMove[]) =>
-    call<{ shop_id: string; order: string[]; moved: number }>('reorderListings', {
-      body: { shop_id: shopId, moves: JSON.stringify(moves) },
-      timeoutMs: 45_000,
     }),
 
   /**

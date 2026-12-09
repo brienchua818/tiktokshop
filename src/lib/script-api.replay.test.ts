@@ -118,7 +118,7 @@ describe('the write list mirrors the backend', () => {
     const api = await loadApi()
     // apps-script/Api.gs WRITE_ACTIONS, verbatim.
     for (const a of [
-      'addListing', 'saveSku', 'pushSku', 'setRole', 'hideListing', 'hideListings', 'reorderListings',
+      'addListing', 'saveSku', 'pushSku', 'setRole', 'hideListing', 'hideListings',
       'setStock', 'setPrice', 'setCost', 'reserveIdentifier', 'removeVariation', 'restoreVariation',
       'wordPadEdit',
     ]) {

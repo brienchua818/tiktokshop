@@ -1,23 +1,26 @@
 import type { Listing } from '../types'
-import type { ListingMove, ListingStock } from '../lib/api'
+import type { ListingStock } from '../lib/api'
 
 /**
  * The Live Listing list's order, sorts and moves (Brien, 9 Dec: "re-order the
  * listings, and maybe even have a sort feature").
  *
- * Two different things, kept apart on purpose:
+ * All of it is THIS phone's (Brien, 9 Dec: "Ensure the sort and view is only
+ * specific to that local device. So every user gets to do their own sorting
+ * style"). Nothing here is sent to the backend or seen by anyone else:
  *
- *  - "My order" is the TEAM's order. It lives in the Listings tab (`position`)
- *    so every phone on a stream sees the same list, and it changes only by
- *    Arrange, as moves by neighbour (see `applyMoves`).
- *  - Every other sort is a VIEW on this phone. It never changes the shared
- *    order and is remembered per device.
+ *  - "My order" is this phone's own order of a shop's list, changed only by
+ *    Arrange and kept in this browser's storage, one per shop (`readOrder`).
+ *    A listing it has not placed yet (added since) goes on top, newest first.
+ *  - Every other sort is a view, also remembered per device (`readSort`).
+ *
+ * Hiding is the one shared change to the list, and is not in this file.
  */
 
 export type SortMode = 'mine' | 'newest' | 'oldest' | 'title' | 'sold' | 'stock'
 
 export const SORTS: { id: SortMode; label: string; hint: string }[] = [
-  { id: 'mine', label: 'My order', hint: 'The team’s order. Arrange changes it for everyone.' },
+  { id: 'mine', label: 'My order', hint: 'Your own order. Arrange changes it.' },
   { id: 'newest', label: 'Newest', hint: 'Added most recently first' },
   { id: 'oldest', label: 'Oldest', hint: 'Added longest ago first' },
   { id: 'title', label: 'Title A–Z', hint: 'By letter, so (B2) comes before (B10)' },
@@ -57,28 +60,57 @@ function when(l: Listing): number {
   return Number.isNaN(t) ? -Infinity : t
 }
 
-function positionOf(l: Listing): number | null {
-  const v = l.position
-  if (v === '' || v === null || v === undefined) return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-
 const byId = (a: Listing, b: Listing) => (a.listing_id < b.listing_id ? -1 : a.listing_id > b.listing_id ? 1 : 0)
 const newestFirst = (a: Listing, b: Listing) => when(b) - when(a) || byId(a, b)
 
+const ORDER_KEY = 'tikshop.listOrder.'
+/** More than any shop will have; a bad or huge value is ignored, not trusted. */
+const ORDER_MAX = 5000
+
 /**
- * The team's order, as the backend keeps it (Sheet.gs `listingOrder_`): never
- * placed on top, newest first; then by position; ties newest first. The two
- * must agree, or the list would jump when a save comes back.
+ * This phone's own order of one shop's list: listing ids, top first. Null
+ * when none was saved, or storage is blocked or holds something unreadable:
+ * the list is then newest first, as before Arrange existed.
  */
-export function sharedOrder(listings: readonly Listing[]): Listing[] {
+export function readOrder(shopId: string): string[] | null {
+  try {
+    const raw = localStorage.getItem(ORDER_KEY + shopId)
+    if (!raw) return null
+    const v: unknown = JSON.parse(raw)
+    if (!Array.isArray(v) || v.length > ORDER_MAX) return null
+    const ids = v.filter((x): x is string => typeof x === 'string' && x !== '')
+    return ids.length ? ids : null
+  } catch {
+    return null
+  }
+}
+
+/** Remember this phone's order of one shop's list. Blocked storage: kept for this visit only. */
+export function saveOrder(shopId: string, ids: readonly string[]): void {
+  try {
+    localStorage.setItem(ORDER_KEY + shopId, JSON.stringify(ids.slice(0, ORDER_MAX)))
+  } catch {
+    /* not remembered: the order still applies until the app is closed */
+  }
+}
+
+/**
+ * The list in this phone's own order. Listings the saved order has never
+ * placed (added since, or nothing saved) go on top, newest first; the rest
+ * follow the saved order. Ids saved for listings no longer here are skipped.
+ * Every listing passed in comes out exactly once.
+ */
+export function deviceOrder(listings: readonly Listing[], saved: readonly string[] | null): Listing[] {
+  const rank = new Map<string, number>()
+  ;(saved ?? []).forEach((id, i) => {
+    if (!rank.has(id)) rank.set(id, i)
+  })
   return listings.slice().sort((a, b) => {
-    const pa = positionOf(a)
-    const pb = positionOf(b)
-    if (pa === null && pb !== null) return -1
-    if (pb === null && pa !== null) return 1
-    if (pa !== null && pb !== null && pa !== pb) return pa - pb
+    const ra = rank.get(a.listing_id)
+    const rb = rank.get(b.listing_id)
+    if (ra === undefined && rb !== undefined) return -1
+    if (rb === undefined && ra !== undefined) return 1
+    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb
     return newestFirst(a, b)
   })
 }
@@ -128,19 +160,19 @@ export type SoldIndex = ReadonlyMap<string, number>
 export type StockIndex = ReadonlyMap<string, ListingStock>
 
 /**
- * The list as this phone shows it. Every sort falls back to the team's order
- * for ties, so two phones on the same sort still agree with each other.
+ * The list as this phone shows it. Every sort falls back to this phone's own
+ * order (`saved`, see deviceOrder) for ties.
  */
 export function sortListings(
   listings: readonly Listing[],
   mode: SortMode,
-  data: { sold?: SoldIndex | null; stock?: StockIndex | null } = {},
+  data: { sold?: SoldIndex | null; stock?: StockIndex | null; saved?: readonly string[] | null } = {},
 ): Listing[] {
-  const team = sharedOrder(listings)
-  if (mode === 'mine') return team
-  const rank = new Map(team.map((l, i) => [l.listing_id, i]))
+  const base = deviceOrder(listings, data.saved ?? null)
+  if (mode === 'mine') return base
+  const rank = new Map(base.map((l, i) => [l.listing_id, i]))
   const tie = (a: Listing, b: Listing) => (rank.get(a.listing_id) ?? 0) - (rank.get(b.listing_id) ?? 0)
-  const out = team.slice()
+  const out = base.slice()
   switch (mode) {
     case 'newest':
       return out.sort(newestFirst)
@@ -164,12 +196,12 @@ export function sortListings(
       })
     case 'sold': {
       const sold = data.sold
-      if (!sold) return team
+      if (!sold) return base
       return out.sort((a, b) => (sold.get(b.listing_id) ?? 0) - (sold.get(a.listing_id) ?? 0) || tie(a, b))
     }
     case 'stock': {
       const stock = data.stock
-      if (!stock) return team
+      if (!stock) return base
       // Listings whose stock is known first, most of their variations low
       // (as a share, so a three-variation listing with two gone outranks a
       // hundred with two gone), then fewest units left.
@@ -182,58 +214,38 @@ export function sortListings(
       })
     }
   }
-  return team
+  return base
 }
 
 /**
- * Apply moves to an order of ids, by neighbour — exactly the backend's rule
- * (Sheet.gs `applyListingMoves_`), so the optimistic order on screen is the
- * order the save comes back with. `after` '' = top; if `after` is gone, before
- * `before`; '' there = bottom; failing both, the listing stays where it is.
+ * `order` with `id` moved to index `to` (as the list will read after the
+ * move, clamped to the ends). Null when nothing moves.
  */
-export function applyMoves(order: readonly string[], moves: readonly ListingMove[]): string[] {
-  let out = order.slice()
-  for (const m of moves) {
-    const from = out.indexOf(m.id)
-    if (!m.id || from < 0 || m.after === m.id || m.before === m.id) continue
-    const rest = out.slice(0, from).concat(out.slice(from + 1))
-    let to = -1
-    if (m.after === '') to = 0
-    else if (rest.includes(m.after)) to = rest.indexOf(m.after) + 1
-    else if (m.before !== '' && rest.includes(m.before)) to = rest.indexOf(m.before)
-    else if (m.before === '') to = rest.length
-    if (to < 0) continue
-    rest.splice(to, 0, m.id)
-    out = rest
-  }
-  return out
-}
-
-/**
- * The move that puts `id` at index `to` of `order` (as the list will read
- * after the move), named by its new neighbours. Null when nothing moves.
- */
-export function moveTo(order: readonly string[], id: string, to: number): ListingMove | null {
+export function moveTo(order: readonly string[], id: string, to: number): string[] | null {
   const from = order.indexOf(id)
   if (from < 0) return null
   const rest = order.filter((x) => x !== id)
   const at = Math.max(0, Math.min(rest.length, to))
   if (at === from) return null
-  return { id, after: at === 0 ? '' : (rest[at - 1] ?? ''), before: rest[at] ?? '' }
+  rest.splice(at, 0, id)
+  return rest
 }
 
 /**
- * The positions a list of listings takes in a given order of ids: what the
- * phone writes onto its own copy after a save (1..n, as the backend renumbers),
- * so the next sharedOrder() agrees without a reload. Listings missing from
- * `order` (another shop's, or one added since) keep what they had.
+ * The order to save after an Arrange: `all` is every listing of the shop in
+ * this phone's order (hidden ones included), `shown` the new order of the ones
+ * on screen. The shown listings take the shown slots in their new order;
+ * hidden ones keep their own slot, so putting one back returns it to where it
+ * was rather than to the top.
  */
-export function withPositions(listings: readonly Listing[], order: readonly string[]): Listing[] {
-  const rank = new Map(order.map((id, i) => [id, i + 1]))
-  return listings.map((l) => {
-    const p = rank.get(l.listing_id)
-    return p === undefined || Number(l.position) === p ? l : { ...l, position: p }
-  })
+export function withShownOrder(all: readonly string[], shown: readonly string[]): string[] {
+  const on = new Set(shown)
+  let next = 0
+  const out = all.map((id) => (on.has(id) ? (shown[next++] ?? id) : id))
+  // Anything shown that `all` did not have (should not happen): kept, at the top.
+  const have = new Set(out)
+  const extra = shown.filter((id) => !have.has(id))
+  return extra.concat(out)
 }
 
 /** Selection after "Select all shown": everything shown, or nothing if all were already selected. */

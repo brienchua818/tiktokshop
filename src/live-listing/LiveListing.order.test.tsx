@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 /**
- * The Live Listing list's Select (hide several at once, Undo), Arrange (the
- * team's shared order) and sort (Brien, 9 Dec).
+ * The Live Listing list's Select (hide several at once, Undo), Arrange (this
+ * phone's own order) and sort (Brien, 9 Dec: "Ensure the sort and view is
+ * only specific to that local device").
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act } from 'react'
@@ -9,10 +10,9 @@ import { createRoot, type Root } from 'react-dom/client'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { hideListings, hideListing, reorderListings, orderSummary, listings, listingNames } = vi.hoisted(() => ({
+const { hideListings, hideListing, orderSummary, listings, listingNames } = vi.hoisted(() => ({
   hideListings: vi.fn(),
   hideListing: vi.fn(),
-  reorderListings: vi.fn(),
   orderSummary: vi.fn(),
   listings: vi.fn(),
   listingNames: vi.fn(),
@@ -21,7 +21,7 @@ vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   return {
     ...real,
-    api: { ...real.api, listings, listingNames, hideListings, hideListing, reorderListings, orderSummary },
+    api: { ...real.api, listings, listingNames, hideListings, hideListing, orderSummary },
   }
 })
 vi.mock('./ListingDetail', () => ({ default: () => <div>DETAIL</div> }))
@@ -30,24 +30,36 @@ import LiveListing from './LiveListing'
 import { ApiError } from '../lib/api'
 
 const ROWS = [
-  { listing_id: '1', shop_id: 'HZ', product_name: '(B10) Knobs', supplier: '', created_at: '2026-11-03T00:00:00Z', position: 1 },
-  { listing_id: '2', shop_id: 'HZ', product_name: '(B2) Marble', supplier: '', created_at: '2026-11-01T00:00:00Z', position: 2 },
-  { listing_id: '3', shop_id: 'HZ', product_name: '(A) Rattan', supplier: '', created_at: '2026-11-02T00:00:00Z', position: 3 },
-  { listing_id: '4', shop_id: 'HZ', product_name: 'Old', supplier: '', created_at: '2026-10-01T00:00:00Z', position: 4, hidden_at: '2026-11-29T01:00:00Z', hidden_by: 'Judy' },
+  { listing_id: '1', shop_id: 'HZ', product_name: '(B10) Knobs', supplier: '', created_at: '2026-11-03T00:00:00Z' },
+  { listing_id: '2', shop_id: 'HZ', product_name: '(B2) Marble', supplier: '', created_at: '2026-11-01T00:00:00Z' },
+  { listing_id: '3', shop_id: 'HZ', product_name: '(A) Rattan', supplier: '', created_at: '2026-11-02T00:00:00Z' },
+  { listing_id: '4', shop_id: 'HZ', product_name: 'Old', supplier: '', created_at: '2026-10-01T00:00:00Z', hidden_at: '2026-11-29T01:00:00Z', hidden_by: 'Judy' },
 ]
+
+const KEY = (shopId: string) => `tikshop.listOrder.${shopId}`
+const saved = (shopId: string) => JSON.parse(localStorage.getItem(KEY(shopId)) || 'null')
+
+/** Storage as a private window or a locked-down browser has it: touching it throws. */
+function blockStorage() {
+  const was = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new Error('blocked') } })
+  return () => {
+    if (was) Object.defineProperty(globalThis, 'localStorage', was)
+  }
+}
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
 
 // Unmounted after each test: a list left mounted still listens for the page
 // coming back into view, and would answer the next test's refresh.
 const roots: Root[] = []
-async function render() {
+async function render(shopId = 'HZ') {
   const el = document.createElement('div')
   document.body.appendChild(el)
   const root = createRoot(el)
   roots.push(root)
   await act(async () => {
-    root.render(<LiveListing shop={{ shop_id: 'HZ', brand: 'HOUZE', authorised: true } as never} onQueueChange={() => {}} />)
+    root.render(<LiveListing shop={{ shop_id: shopId, brand: shopId, authorised: true } as never} onQueueChange={() => {}} />)
   })
   await flush()
   return el
@@ -68,7 +80,9 @@ beforeEach(() => {
   act(() => roots.splice(0).forEach((r) => r.unmount()))
   document.body.innerHTML = ''
   localStorage.clear()
-  for (const f of [hideListings, hideListing, reorderListings, orderSummary, listings, listingNames]) f.mockReset()
+  // This phone already arranged HOUZE as 1, 2, 3 (4 is hidden).
+  localStorage.setItem(KEY('HZ'), JSON.stringify(['1', '2', '3', '4']))
+  for (const f of [hideListings, hideListing, orderSummary, listings, listingNames]) f.mockReset()
   listings.mockResolvedValue(ROWS.map((r) => ({ ...r })))
   listingNames.mockResolvedValue({ names: [], checked_at: '' })
 })
@@ -167,50 +181,79 @@ describe('selecting several and hiding them', () => {
   })
 })
 
-describe('arranging the team’s order', () => {
-  it('Move down saves one move by neighbour, and the list moves at once', async () => {
-    let resolve: (v: unknown) => void = () => {}
-    reorderListings.mockImplementation(() => new Promise((r) => { resolve = r }))
+describe('arranging: this phone’s own order', () => {
+  it('Move down moves the list at once, is kept on this phone, and sends nothing', async () => {
     const el = await render()
     await click(button(el, 'Arrange'))
+    expect(el.querySelector('[data-testid="arrange-local"]')?.textContent).toBe('Only on this phone — everyone can arrange their own.')
     await click(button(el, 'Move down: (B10) Knobs'))
     expect(order(el)).toEqual(['2', '1', '3'])
-    expect(reorderListings).toHaveBeenCalledWith('HZ', [{ id: '1', after: '2', before: '3' }])
-    expect(el.textContent).toContain('Saving…')
-    // The backend's answer is the order to keep, someone else's move included.
-    await act(async () => { resolve({ shop_id: 'HZ', order: ['3', '2', '1', '4'], moved: 1 }) })
+    // The hidden listing keeps its slot.
+    expect(saved('HZ')).toEqual(['2', '1', '3', '4'])
+    expect(el.textContent).not.toContain('Saving')
     await flush()
-    expect(order(el)).toEqual(['3', '2', '1'])
+    // No write of any kind, and no reload of the list.
+    expect(hideListings).not.toHaveBeenCalled()
+    expect(hideListing).not.toHaveBeenCalled()
+    expect(listings).toHaveBeenCalledTimes(1)
   })
 
-  it('a refused save puts the list back and says why', async () => {
-    reorderListings.mockRejectedValue(new ApiError(400, 'Unknown action: reorderListings'))
+  it('the order is there again after a reload on the same phone', async () => {
     const el = await render()
     await click(button(el, 'Arrange'))
     await click(button(el, 'Move to top: (A) Rattan'))
-    await flush()
-    expect(order(el)).toEqual(['1', '2', '3'])
-    expect(el.textContent).toContain('Arranging needs the updated backend')
+    await click(button(el, 'Done'))
+    act(() => roots.splice(0).forEach((r) => r.unmount()))
+    document.body.innerHTML = ''
+    const again = await render()
+    expect(order(again)).toEqual(['3', '1', '2'])
   })
 
-  it('two moves, the first saved and the second refused: the list keeps the first', async () => {
-    let first: (v: unknown) => void = () => {}
-    let second: (e: unknown) => void = () => {}
-    reorderListings
-      .mockImplementationOnce(() => new Promise((r) => { first = r }))
-      .mockImplementationOnce(() => new Promise((_, j) => { second = j }))
+  it('a listing added since goes on top; one no longer on the list is skipped', async () => {
+    localStorage.setItem(KEY('HZ'), JSON.stringify(['GONE', '3', '2', '1']))
+    listings.mockResolvedValue(
+      ROWS.concat({ listing_id: '9', shop_id: 'HZ', product_name: 'New today', supplier: '', created_at: '2026-12-09T00:00:00Z' } as never).map((r) => ({ ...r })),
+    )
     const el = await render()
-    await click(button(el, 'Arrange'))
-    await click(button(el, 'Move down: (B10) Knobs'))
-    await click(button(el, 'Move to top: (A) Rattan'))
-    expect(order(el)).toEqual(['3', '2', '1'])
-    await act(async () => { first({ shop_id: 'HZ', order: ['2', '1', '3', '4'], moved: 1 }) })
-    await flush()
-    await act(async () => { second(new ApiError(400, 'Sheet busy')) })
-    await flush()
-    // The sheet has the first move; the phone shows it too.
-    expect(order(el)).toEqual(['2', '1', '3'])
-    expect(el.textContent).toContain('Not saved')
+    expect(order(el)).toEqual(['9', '3', '2', '1'])
+  })
+
+  it('storage blocked: newest first, Arrange still works for the visit, nothing throws', async () => {
+    const restore = blockStorage()
+    try {
+      const el = await render()
+      expect(order(el)).toEqual(['1', '3', '2'])
+      await click(button(el, 'Arrange'))
+      await click(button(el, 'Move to top: (B2) Marble'))
+      expect(order(el)).toEqual(['2', '1', '3'])
+    } finally {
+      restore()
+    }
+  })
+
+  it('two shops keep separate orders', async () => {
+    listings.mockImplementation(async (shopId: string) =>
+      shopId === 'TM'
+        ? [
+            { listing_id: '7', shop_id: 'TM', product_name: 'Plates', supplier: '', created_at: '2026-11-01T00:00:00Z' },
+            { listing_id: '8', shop_id: 'TM', product_name: 'Bowls', supplier: '', created_at: '2026-11-02T00:00:00Z' },
+          ]
+        : ROWS.map((r) => ({ ...r })),
+    )
+    const tm = await render('TM')
+    expect(order(tm)).toEqual(['8', '7'])
+    await click(button(tm, 'Arrange'))
+    await click(button(tm, 'Move to top: Plates'))
+    expect(saved('TM')).toEqual(['7', '8'])
+    expect(saved('HZ')).toEqual(['1', '2', '3', '4'])
+    const hz = await render('HZ')
+    expect(order(hz)).toEqual(['1', '2', '3'])
+  })
+
+  it('TikTok names are asked for the top of THIS phone’s list', async () => {
+    localStorage.setItem(KEY('HZ'), JSON.stringify(['3', '1', '2']))
+    await render()
+    expect(listingNames).toHaveBeenCalledWith('HZ', ['3', '1', '2'])
   })
 
   it('the first row cannot move up, the last cannot move down', async () => {
@@ -233,13 +276,15 @@ describe('arranging the team’s order', () => {
 })
 
 describe('sorting', () => {
-  it('Title A–Z is natural, remembered on this phone, and saves nothing to the team', async () => {
+  it('Title A–Z is natural, remembered on this phone, and saves nothing to the backend', async () => {
     const el = await render()
     await click(button(el, /^Sort: /))
+    expect(document.body.querySelector('[data-testid="sort-local"]')?.textContent).toBe('Only on this phone — everyone can sort their own.')
     await click(button(document.body, /^Title A–Z/))
     expect(order(el)).toEqual(['3', '2', '1'])
     expect(localStorage.getItem('tikshop.listSort')).toBe('title')
-    expect(reorderListings).not.toHaveBeenCalled()
+    expect(saved('HZ')).toEqual(['1', '2', '3', '4'])
+    expect(hideListings).not.toHaveBeenCalled()
   })
 
   it('Most sold asks for the all-time summary and shows each figure', async () => {

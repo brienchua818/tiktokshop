@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, type HideListingResult, type ListingMove, type ListingStock, type TikTokProduct } from '../lib/api'
+import { api, ApiError, type HideListingResult, type ListingStock, type TikTokProduct } from '../lib/api'
 import type { Listing, Shop } from '../types'
 import { MAX_SKUS_PROVEN } from '../lib/tiktok-rules'
 import ListingDetail from './ListingDetail'
@@ -12,22 +12,26 @@ import ListingRow, { type RowActions, type RowMode } from './ListingRow'
 import { ArrangeHeader, BarSpace, HideManyDialog, ListToolbar, SelectionBar, SortSheet, UndoToast } from './ListTools'
 import {
   SALES_SINCE,
-  applyMoves,
+  deviceOrder,
   keepShown,
   moveTo,
+  readOrder,
   readSort,
+  saveOrder,
   saveSort,
   sgtToday,
-  sharedOrder,
   sortListings,
   toggleAll,
   toggleOne,
-  withPositions,
+  withShownOrder,
   type SoldIndex,
   type SortMode,
   type StockIndex,
 } from './listOrder'
 import { useDragReorder } from './useDragReorder'
+
+/** How many listings at the top of this phone's list get TikTok's names and stock (the backend's cap). */
+const NAMES_TOP = 40
 
 /**
  * Pick the factory livestream to list against, or add a new one.
@@ -39,8 +43,10 @@ import { useDragReorder } from './useDragReorder'
  * Since 9 Dec (Brien: "hide multiple listings at once, re-order the listings,
  * and maybe even have a sort feature") the list has three modes: open (as it
  * always was), Select (tick several, hide them in one go, Undo) and Arrange
- * (the team's shared order, by drag or by the arrow buttons). Sorting is a
- * view on this phone only; see listOrder.ts.
+ * (this phone's own order, by drag or by the arrow buttons). The order and
+ * the sort are this phone's only, never sent anywhere ("every user gets to do
+ * their own sorting style"); hiding is the one change everyone sees. See
+ * listOrder.ts.
  */
 export default function LiveListing({
   shop,
@@ -93,13 +99,23 @@ export default function LiveListing({
   // the backend did not send it (older backend), or before it arrives.
   const [stock, setStock] = useState<{ shopId: string; index: StockIndex; lowAt: number } | null>(null)
   const [stockAsked, setStockAsked] = useState<'waiting' | 'old' | 'done'>('waiting')
-  const [arrangeError, setArrangeError] = useState('')
-  const [saving, setSaving] = useState(0)
+  // This phone's own order of this shop's list (localStorage, per shop).
+  // Held here too, so it still applies for the visit when storage is blocked.
+  const [myOrder, setMyOrder] = useState<{ shopId: string; ids: string[] | null }>(() => ({
+    shopId: shop.shop_id,
+    ids: readOrder(shop.shop_id),
+  }))
+  // Another brand's order is never used: until the effect below swaps it,
+  // the new brand's is read straight from storage.
+  const savedOrder = useMemo(
+    () => (myOrder.shopId === shop.shop_id ? myOrder.ids : readOrder(shop.shop_id)),
+    [myOrder, shop.shop_id],
+  )
   const [announce, setAnnounce] = useState('')
   const listRef = useRef<HTMLUListElement>(null)
   /**
    * Hides, put-backs and Undo on their way (`busyWrites`), and a count of
-   * every write this phone has started (`writeSeq`, Arrange saves included).
+   * every write this phone has started (`writeSeq`).
    * A quiet refresh started before a write must not land after it: its rows
    * were read before the write, so they would put a hidden listing back on
    * screen (or an undone one off it).
@@ -120,15 +136,18 @@ export default function LiveListing({
     setSortState(next)
     saveSort(next)
   }
+  const sortNow = useRef(sort)
+  sortNow.current = sort
 
   const shown = useMemo(() => listings.filter((l) => !l.hidden_at), [listings])
   const removed = listings.filter((l) => l.hidden_at)
   const soldIndex = sold && sold.shopId === shop.shop_id ? sold.index : null
   const stockIndex = stock && stock.shopId === shop.shop_id ? stock.index : null
-  // Arrange always works on the team's order, whatever the sort.
+  // Arrange always works on this phone's own order, whatever the sort.
   const view = useMemo(
-    () => sortListings(shown, mode === 'arrange' ? 'mine' : sort, { sold: soldIndex, stock: stockIndex }),
-    [shown, sort, mode, soldIndex, stockIndex],
+    () =>
+      sortListings(shown, mode === 'arrange' ? 'mine' : sort, { sold: soldIndex, stock: stockIndex, saved: savedOrder }),
+    [shown, sort, mode, soldIndex, stockIndex, savedOrder],
   )
   const viewIds = useMemo(() => view.map((l) => l.listing_id), [view])
   const pickedShown = useMemo(() => keepShown(picked, viewIds), [picked, viewIds])
@@ -259,58 +278,23 @@ export default function LiveListing({
   const closeToast = useCallback(() => setToast(null), [])
 
   /**
-   * Save one move of the team's order. The list moves at once; the save goes
-   * after it, one at a time in the order they were made, and the order the
-   * backend answers with is taken only once nothing newer is waiting (so a
-   * quick second move is not undone by the first one's answer). On a refusal
-   * the list goes back to what the backend last said.
+   * One Arrange move, on this phone only: the new order of the listings on
+   * screen goes into this phone's order for the shop (hidden ones keep their
+   * slot) and is remembered in this browser. Nothing is sent: no wait, no
+   * refusal, and nobody else's list changes.
    */
-  const queue = useRef<Promise<void>>(Promise.resolve())
-  const pending = useRef(0)
-  const lastGood = useRef<Listing[] | null>(null)
   const listingsNow = useRef(listings)
   listingsNow.current = listings
+  const orderNow = useRef(savedOrder)
+  orderNow.current = savedOrder
   const saveMove = useCallback(
-    (move: ListingMove) => {
+    (nextShown: string[]) => {
       const shopId = shop.shop_id
-      setArrangeError('')
-      // What to go back to if the save is refused: the list before the first
-      // of the moves still on their way.
-      if (pending.current === 0) lastGood.current = listingsNow.current
-      writeSeq.current++
-      setListings((was) => {
-        const order = sharedOrder(was).map((l) => l.listing_id)
-        return withPositions(was, applyMoves(order, [move]))
-      })
-      pending.current++
-      setSaving((n) => n + 1)
-      queue.current = queue.current.then(async () => {
-        try {
-          const res = await api.reorderListings(shopId, [move])
-          if (pending.current === 1) {
-            lastGood.current = null
-            setListings((was) => withPositions(was, res.order))
-          } else {
-            // More moves still to save: this one is in the sheet now, so a
-            // later refusal goes back to the order the backend just gave,
-            // not to the list from before this move.
-            lastGood.current = withPositions(listingsNow.current, res.order)
-          }
-        } catch (e) {
-          const text = e instanceof ApiError ? e.display : String(e)
-          setArrangeError(
-            /unknown action/i.test(text) ? 'Arranging needs the updated backend. Ask Brien to paste it. The order was not saved.' : `Not saved: ${text}`,
-          )
-          if (lastGood.current) {
-            const back = lastGood.current
-            setListings(() => back)
-          }
-          lastGood.current = null
-        } finally {
-          pending.current--
-          setSaving((n) => n - 1)
-        }
-      })
+      const all = deviceOrder(listingsNow.current, orderNow.current).map((l) => l.listing_id)
+      const ids = withShownOrder(all, nextShown)
+      orderNow.current = ids
+      setMyOrder({ shopId, ids })
+      saveOrder(shopId, ids)
     },
     [shop.shop_id],
   )
@@ -329,9 +313,9 @@ export default function LiveListing({
     bottomInset: 64,
     onMove: ({ id, to }) => setAnnounce(`${nameOf(id)}: position ${to + 1} of ${viewIds.length}`),
     onDrop: (id, to) => {
-      const move = moveTo(viewIds, id, to)
-      if (move) {
-        saveMove(move)
+      const next = moveTo(viewIds, id, to)
+      if (next) {
+        saveMove(next)
         setAnnounce(`${nameOf(id)} moved to position ${to + 1} of ${viewIds.length}`)
       }
     },
@@ -394,9 +378,9 @@ export default function LiveListing({
         const { viewIds: ids, saveMove: save, nameOf: name } = live.current
         const from = ids.indexOf(id)
         const to = where === 'top' ? 0 : where === 'up' ? from - 1 : from + 1
-        const move = moveTo(ids, id, to)
-        if (move) {
-          save(move)
+        const next = moveTo(ids, id, to)
+        if (next) {
+          save(next)
           setAnnounce(`${name(id)} moved to position ${Math.max(0, to) + 1} of ${ids.length}`)
         }
       },
@@ -405,7 +389,7 @@ export default function LiveListing({
   )
 
   // "Most sold": the Orders summary over all time, once per brand per visit
-  // (and again after five minutes). The sort falls back to the team's order,
+  // (and again after five minutes). The sort falls back to My order,
   // and says so, while it loads or if it fails.
   const soldAt = useRef(0)
   useEffect(() => {
@@ -442,6 +426,17 @@ export default function LiveListing({
       .then((rows) => {
         if (!current) return
         setListings(rows)
+        // The listings at the top of THIS phone's list, so the names and
+        // stock read from TikTok are the ones on this screen. "Most sold"
+        // and "Low stock" need their figures first, so those read My order.
+        const s = sortNow.current
+        const top = sortListings(
+          rows.filter((l) => !l.hidden_at),
+          s === 'sold' || s === 'stock' ? 'mine' : s,
+          { saved: readOrder(shop.shop_id) },
+        )
+          .slice(0, NAMES_TOP)
+          .map((l) => l.listing_id)
         /**
          * Then TikTok's current names, behind the list rather than in front of
          * it. A rename in Seller Center used to stay invisible here for good.
@@ -451,7 +446,7 @@ export default function LiveListing({
          * (9 Dec), for the "Low stock" sort.
          */
         api
-          .listingNames(shop.shop_id)
+          .listingNames(shop.shop_id, top)
           .then(({ names, stock: levels, stock_low_at }) => {
             if (!current) return
             if (levels) {
@@ -484,15 +479,15 @@ export default function LiveListing({
   }, [shop.shop_id])
 
   /**
-   * The team's latest order and hidden state, without blanking the list:
-   * when this phone comes back to the list (from a listing, or from another
-   * app), so a phone that sat on one listing for an hour sees what the others
-   * arranged meanwhile. Never while this phone is selecting or arranging, and
-   * never over a write still on its way or one started after the read: the
+   * The latest list and hidden state, without blanking the list: when this
+   * phone comes back to the list (from a listing, or from another app), so a
+   * phone that sat on one listing for an hour sees what the others added or
+   * hid meanwhile. Never while this phone is selecting or arranging, and
+   * never over a hide still on its way or one started after the read: the
    * answer is dropped then (the next load brings it).
    */
   const refreshQuietly = useCallback(() => {
-    const quiet = () => pending.current === 0 && busyWrites.current === 0 && modeRef.current === 'open'
+    const quiet = () => busyWrites.current === 0 && modeRef.current === 'open'
     if (!quiet()) return
     const shopId = shop.shop_id
     const seq = writeSeq.current
@@ -539,6 +534,7 @@ export default function LiveListing({
     setMode('open')
     setPicked(new Set())
     setToast(null)
+    setMyOrder({ shopId: shop.shop_id, ids: readOrder(shop.shop_id) })
     reload()
     return () => cancelLoad.current()
   }, [reload])
@@ -646,7 +642,6 @@ export default function LiveListing({
         <>
           {mode === 'arrange' ? (
             <ArrangeHeader
-              saving={saving > 0}
               onDone={() => {
                 drag.cancel()
                 setMode('open')
@@ -662,7 +657,7 @@ export default function LiveListing({
               disabled={listDisabled}
               onSort={() => setSorting(true)}
               onArrange={() => {
-                // Arrange is the team's order; any other sort is put back to it.
+                // Arrange is this phone's own order; any other sort is put back to it.
                 if (sort !== 'mine') setSort('mine')
                 setMode('arrange')
               }}
@@ -673,11 +668,6 @@ export default function LiveListing({
             />
           )}
           {sortNote && <p className="text-xs text-faint -mt-2">{sortNote}</p>}
-          {arrangeError && (
-            <p role="alert" className="text-xs text-bad bg-bad-tint border border-bad-line rounded-lg px-3 py-2">
-              {arrangeError}
-            </p>
-          )}
           <p className="sr-only" aria-live="assertive">{announce}</p>
 
           {shown.length === 0 ? (

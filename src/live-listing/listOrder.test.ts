@@ -3,18 +3,19 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import type { Listing } from '../types'
 import type { ListingStock } from '../lib/api'
 import {
-  applyMoves,
+  deviceOrder,
   keepShown,
   moveTo,
   naturalCompare,
+  readOrder,
   readSort,
+  saveOrder,
   saveSort,
   sgtToday,
-  sharedOrder,
   sortListings,
   toggleAll,
   toggleOne,
-  withPositions,
+  withShownOrder,
 } from './listOrder'
 
 const L = (id: string, extra: Partial<Listing> = {}): Listing => ({
@@ -26,6 +27,15 @@ const L = (id: string, extra: Partial<Listing> = {}): Listing => ({
   created_at: '2026-11-01T00:00:00Z',
   ...extra,
 })
+/** Storage as a private window or a locked-down browser has it: touching it throws. */
+function blockStorage() {
+  const was = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new Error('blocked') } })
+  return () => {
+    if (was) Object.defineProperty(globalThis, 'localStorage', was)
+  }
+}
+
 const ids = (ls: Listing[]) => ls.map((l) => l.listing_id)
 
 describe('natural sort of names', () => {
@@ -49,73 +59,90 @@ describe('natural sort of names', () => {
   })
 })
 
-describe('the team’s shared order', () => {
-  it('puts listings never placed on top, newest first, then by position', () => {
-    const list = [
-      L('A', { position: 2, created_at: '2026-11-01T00:00:00Z' }),
-      L('B', { position: 1, created_at: '2026-11-02T00:00:00Z' }),
-      L('C', { position: '', created_at: '2026-11-05T00:00:00Z' }),
-      L('D', { created_at: '2026-11-04T00:00:00Z' }),
-      L('E', { position: '2', created_at: '2026-11-03T00:00:00Z' }),
-    ]
-    // The same answer as the backend's listingOrder_ (run.cjs has this case).
-    expect(ids(sharedOrder(list))).toEqual(['C', 'D', 'B', 'E', 'A'])
+describe('My order: this phone’s own order', () => {
+  const list = [
+    L('A', { created_at: '2026-11-01T00:00:00Z' }),
+    L('B', { created_at: '2026-11-02T00:00:00Z' }),
+    L('C', { created_at: '2026-11-03T00:00:00Z' }),
+  ]
+  it('with nothing saved, is newest first', () => {
+    expect(ids(deviceOrder(list, null))).toEqual(['C', 'B', 'A'])
+    expect(ids(deviceOrder(list, []))).toEqual(['C', 'B', 'A'])
   })
-
-  it('a new listing added after an arrange goes on top', () => {
-    const list = [L('A', { position: 1 }), L('B', { position: 2 }), L('NEW', { created_at: '2026-12-09T00:00:00Z' })]
-    expect(ids(sharedOrder(list))[0]).toBe('NEW')
+  it('follows the saved order', () => {
+    expect(ids(deviceOrder(list, ['A', 'C', 'B']))).toEqual(['A', 'C', 'B'])
+  })
+  it('puts a listing added since on top, newest first', () => {
+    const more = list.concat(
+      L('NEW1', { created_at: '2026-12-08T00:00:00Z' }),
+      L('NEW2', { created_at: '2026-12-09T00:00:00Z' }),
+    )
+    expect(ids(deviceOrder(more, ['A', 'C', 'B']))).toEqual(['NEW2', 'NEW1', 'A', 'C', 'B'])
+  })
+  it('skips saved ids that are gone, and never loses or doubles a listing', () => {
+    const out = deviceOrder(list, ['GONE', 'B', 'B', 'ALSO_GONE', 'A'])
+    expect(ids(out)).toEqual(['C', 'B', 'A'])
+    expect(out).toHaveLength(list.length)
   })
 })
 
-describe('moves by neighbour (the backend’s rule, mirrored)', () => {
+describe('Arrange moves, on this phone', () => {
   const o = ['A', 'B', 'C', 'D', 'E']
-  it('places after the neighbour above, or at the top', () => {
-    expect(applyMoves(o, [{ id: 'D', after: '', before: 'A' }])).toEqual(['D', 'A', 'B', 'C', 'E'])
-    expect(applyMoves(o, [{ id: 'A', after: 'C', before: 'D' }])).toEqual(['B', 'C', 'A', 'D', 'E'])
-  })
-  it('falls back to the neighbour below when the one above is gone, and leaves it be when both are', () => {
-    expect(applyMoves(o, [{ id: 'A', after: 'GONE', before: 'E' }])).toEqual(['B', 'C', 'D', 'A', 'E'])
-    expect(applyMoves(o, [{ id: 'A', after: 'GONE', before: '' }])).toEqual(['B', 'C', 'D', 'E', 'A'])
-    expect(applyMoves(o, [{ id: 'A', after: 'GONE', before: 'GONE' }])).toEqual(o)
-  })
-  it('merges with a move made meanwhile on another phone instead of overwriting it', () => {
-    const theirs = applyMoves(o, [{ id: 'E', after: '', before: 'A' }])
-    // This phone, still looking at `o`, put B between C and D.
-    const mine = moveTo(o, 'B', 2)!
-    expect(mine).toEqual({ id: 'B', after: 'C', before: 'D' })
-    expect(applyMoves(theirs, [mine])).toEqual(['E', 'A', 'C', 'B', 'D'])
-    // Neighbours that no longer agree: the one above wins.
-    const dMoved = applyMoves(o, [{ id: 'D', after: '', before: 'A' }])
-    expect(applyMoves(dMoved, [mine])).toEqual(['D', 'A', 'C', 'B', 'E'])
-  })
-  it('moveTo names the new neighbours, and nothing when it would not move', () => {
-    expect(moveTo(o, 'C', 0)).toEqual({ id: 'C', after: '', before: 'A' })
-    expect(moveTo(o, 'C', 4)).toEqual({ id: 'C', after: 'E', before: '' })
+  it('moveTo gives the new order, clamped to the ends; nothing when it would not move', () => {
+    expect(moveTo(o, 'C', 0)).toEqual(['C', 'A', 'B', 'D', 'E'])
+    expect(moveTo(o, 'C', 99)).toEqual(['A', 'B', 'D', 'E', 'C'])
+    expect(moveTo(o, 'A', 2)).toEqual(['B', 'C', 'A', 'D', 'E'])
     expect(moveTo(o, 'C', 2)).toBeNull()
     expect(moveTo(o, 'Z', 0)).toBeNull()
     expect(moveTo(o, 'A', -3)).toBeNull()
+    expect(o).toEqual(['A', 'B', 'C', 'D', 'E'])
   })
-  it('withPositions numbers the order 1..n so sharedOrder agrees without a reload', () => {
-    const list = [L('A'), L('B'), L('C')]
-    const next = withPositions(list, ['C', 'A', 'B'])
-    expect(ids(sharedOrder(next))).toEqual(['C', 'A', 'B'])
-    expect(next.map((l) => l.position)).toEqual([2, 3, 1])
-    // An object not moved is kept, so its row does not redraw.
-    const same = withPositions(next, ['C', 'A', 'B'])
-    expect(same[0]).toBe(next[0])
+  it('withShownOrder keeps a hidden listing in its own slot', () => {
+    // C is hidden; on screen E was moved to the top.
+    expect(withShownOrder(['A', 'B', 'C', 'D', 'E'], ['E', 'A', 'B', 'D'])).toEqual(['E', 'A', 'C', 'B', 'D'])
+  })
+})
+
+describe('the order is kept per shop on this device', () => {
+  beforeEach(() => localStorage.clear())
+  it('round-trips, one per shop', () => {
+    expect(readOrder('HZ')).toBeNull()
+    saveOrder('HZ', ['2', '1'])
+    saveOrder('TM', ['9', '8', '7'])
+    expect(readOrder('HZ')).toEqual(['2', '1'])
+    expect(readOrder('TM')).toEqual(['9', '8', '7'])
+  })
+  it('reads nonsense as nothing saved', () => {
+    localStorage.setItem('tikshop.listOrder.HZ', '{not json')
+    expect(readOrder('HZ')).toBeNull()
+    localStorage.setItem('tikshop.listOrder.HZ', '"A"')
+    expect(readOrder('HZ')).toBeNull()
+    localStorage.setItem('tikshop.listOrder.HZ', '[1, "", "B"]')
+    expect(readOrder('HZ')).toEqual(['B'])
+  })
+  it('blocked storage: nothing saved, nothing thrown, the list newest first', () => {
+    const restore = blockStorage()
+    try {
+      expect(() => saveOrder('HZ', ['A'])).not.toThrow()
+      expect(readOrder('HZ')).toBeNull()
+      const list = [L('A', { created_at: '2026-11-01T00:00:00Z' }), L('B', { created_at: '2026-11-02T00:00:00Z' })]
+      expect(ids(sortListings(list, 'mine', { saved: readOrder('HZ') }))).toEqual(['B', 'A'])
+    } finally {
+      restore()
+    }
   })
 })
 
 describe('sorting is a view', () => {
   const list = [
-    L('1', { product_name: '(B10) Knobs', created_at: '2026-11-03T00:00:00Z', position: 1 }),
-    L('2', { product_name: '(B2) Marble', created_at: '2026-11-01T00:00:00Z', position: 2 }),
-    L('3', { product_name: '(A) Rattan', created_at: '2026-11-02T00:00:00Z', position: 3 }),
-    L('4', { product_name: '', created_at: '', position: 4 }),
+    L('1', { product_name: '(B10) Knobs', created_at: '2026-11-03T00:00:00Z' }),
+    L('2', { product_name: '(B2) Marble', created_at: '2026-11-01T00:00:00Z' }),
+    L('3', { product_name: '(A) Rattan', created_at: '2026-11-02T00:00:00Z' }),
+    L('4', { product_name: '', created_at: '' }),
   ]
-  it('My order is the shared order', () => {
-    expect(ids(sortListings(list, 'mine'))).toEqual(['1', '2', '3', '4'])
+  const saved = ['1', '2', '3', '4']
+  it('My order is this phone’s saved order', () => {
+    expect(ids(sortListings(list, 'mine', { saved }))).toEqual(['1', '2', '3', '4'])
   })
   it('Newest and Oldest by time, an unreadable time last either way', () => {
     expect(ids(sortListings(list, 'newest'))).toEqual(['1', '3', '2', '4'])
@@ -124,15 +151,15 @@ describe('sorting is a view', () => {
   it('Title A–Z naturally, a listing with no name last', () => {
     expect(ids(sortListings(list, 'title'))).toEqual(['3', '2', '1', '4'])
   })
-  it('Most sold by units, ties in the team’s order; without figures, the team’s order', () => {
+  it('Most sold by units, ties in My order; without figures, My order', () => {
     const sold = new Map([['2', 9], ['3', 9], ['1', 1]])
-    expect(ids(sortListings(list, 'sold', { sold }))).toEqual(['2', '3', '1', '4'])
-    expect(ids(sortListings(list, 'sold'))).toEqual(['1', '2', '3', '4'])
+    expect(ids(sortListings(list, 'sold', { sold, saved }))).toEqual(['2', '3', '1', '4'])
+    expect(ids(sortListings(list, 'sold', { saved }))).toEqual(['1', '2', '3', '4'])
   })
   it('Low stock: share of variations low first, then fewest left; unknown stock last', () => {
     const s = (id: string, low: number, variations: number, left: number): [string, ListingStock] => [id, { listing_id: id, low, variations, left, out: 0 }]
     const stock = new Map([s('1', 2, 100, 500), s('2', 2, 3, 4), s('3', 2, 3, 2)])
-    expect(ids(sortListings(list, 'stock', { stock }))).toEqual(['3', '2', '1', '4'])
+    expect(ids(sortListings(list, 'stock', { stock, saved }))).toEqual(['3', '2', '1', '4'])
   })
   it('never changes the listings themselves', () => {
     const before = JSON.stringify(list)

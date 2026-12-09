@@ -18,15 +18,7 @@ HEADERS[TAB_LISTINGS] = ['listing_id', 'shop_id', 'brand', 'product_name', 'supp
    * TikTok: this only tidies the picker, which otherwise grows by one listing
    * per event for good (Brien, 29 Nov). Blank = on the list.
    */
-  'hidden_at', 'hidden_by',
-  /**
-   * The team's shared order of the Live Listing list (Brien, 9 Dec: "re-order
-   * the listings"). A number per row, smaller is higher; blank = never placed,
-   * which is every listing added since the last arrange, and those go on top,
-   * newest first. Shared, not per phone: everyone on a stream sees one list.
-   * Written only by reorderListings_, read by name (see listingOrder_).
-   */
-  'position'];
+  'hidden_at', 'hidden_by'];
 HEADERS[TAB_SKUS] = [
   'sku_id', 'listing_id', 'shop_id', 'brand', 'identifier', 'title', 'variant',
   'price', 'stock', 'weight_kg', 'dims_cm', 'tiktok_image_uri', 'photo_url',
@@ -659,143 +651,6 @@ function listingIdList_(ids) {
 }
 
 /**
- * A shop's listings in the team's shared order: listings never placed (blank
- * position, so added since the last arrange) on top, newest first; then by
- * position; equal positions newest first. Hidden listings keep their place, so
- * putting one back returns it to where it was. Returns the rows.
- *
- * The phone sorts the same way (src/live-listing/listOrder.ts sharedOrder), so
- * what it shows before and after a save agree.
- */
-function listingOrder_(rows) {
-  var when = function (r) {
-    var t = Date.parse(isoOf_(r.created_at));
-    return isNaN(t) ? -Infinity : t;
-  };
-  var pos = function (r) {
-    var v = r.position;
-    if (v === '' || v === null || v === undefined) return null;
-    var n = Number(v);
-    return isFinite(n) ? n : null;
-  };
-  return rows.slice().sort(function (a, b) {
-    var pa = pos(a), pb = pos(b);
-    if (pa === null && pb !== null) return -1;
-    if (pb === null && pa !== null) return 1;
-    if (pa !== null && pb !== null && pa !== pb) return pa - pb;
-    var d = when(b) - when(a);
-    if (d) return d > 0 ? 1 : -1;
-    return String(a.listing_id) < String(b.listing_id) ? -1 : String(a.listing_id) > String(b.listing_id) ? 1 : 0;
-  });
-}
-
-/**
- * Apply moves to an order of ids. Each move is { id, after, before }: put `id`
- * straight after `after` (blank = at the top), or, if `after` is no longer in
- * the list, straight before `before`; failing both, where the phone put it is
- * unknown, so it stays where it is.
- *
- * This is the conflict rule (two phones arranging during one stream): a move
- * is replayed against the CURRENT order by its neighbours, not by an index or
- * a whole list from the phone. Someone else's move in the meantime is kept,
- * and this one still lands next to the listing the person dropped it beside.
- * Ids not in `order` are ignored. Pure; the phone runs the same rule.
- */
-function applyListingMoves_(order, moves) {
-  var out = order.slice();
-  (moves || []).forEach(function (m) {
-    var id = String((m && m.id) || '');
-    var from = out.indexOf(id);
-    if (!id || from < 0) return;
-    var after = m.after === undefined || m.after === null ? null : String(m.after);
-    var before = m.before === undefined || m.before === null ? null : String(m.before);
-    if (after === id || before === id) return;
-    var rest = out.slice(0, from).concat(out.slice(from + 1));
-    var to = -1;
-    if (after === '') to = 0;
-    else if (after !== null && rest.indexOf(after) >= 0) to = rest.indexOf(after) + 1;
-    else if (before !== null && before !== '' && rest.indexOf(before) >= 0) to = rest.indexOf(before);
-    else if (before === '') to = rest.length;
-    if (to < 0) return;
-    rest.splice(to, 0, id);
-    out = rest;
-  });
-  return out;
-}
-
-/** The most moves one arrange may send. */
-var REORDER_MOVES_MAX = 200;
-
-/**
- * Save a change to the team's order of a shop's listings (Brien, 9 Dec).
- *
- * `moves` as applyListingMoves_ takes them, as an array or a JSON string. Runs
- * under the write lock (WRITE_ACTIONS): reads the order as it is NOW, applies
- * the moves by neighbour, renumbers the shop's rows 1..n and writes the
- * position column in one call. Other shops' rows are written back unchanged.
- * Sending the same moves twice gives the same order, so a resend after a lost
- * reply is harmless. One Log line per moved listing.
- *
- * Returns { shop_id, order: [listing ids, hidden ones included], moved }.
- */
-function reorderListings_(shopId, moves, actor) {
-  var shop = shopById_(shopId);
-  if (!shop) throw fail_('TS-SHT-17', 'Unknown shop: ' + shopId);
-  var list = moves;
-  if (typeof list === 'string') {
-    try { list = JSON.parse(list); } catch (e) {
-      throw fail_('TS-SHT-21', 'The new order could not be read, so nothing was changed.');
-    }
-  }
-  if (!Array.isArray(list) || !list.length) throw fail_('TS-SHT-18', 'No move was sent, so nothing was changed.');
-  if (list.length > REORDER_MOVES_MAX) {
-    throw fail_('TS-SHT-19', list.length + ' moves at once is more than ' + REORDER_MOVES_MAX + '. Nothing was changed.');
-  }
-
-  invalidateRead_(TAB_LISTINGS);
-  var rows = readAll_(TAB_LISTINGS);
-  var mine = rows.filter(function (r) { return String(r.shop_id) === String(shopId); });
-  var before = listingOrder_(mine).map(function (r) { return String(r.listing_id); });
-  var after = applyListingMoves_(before, list);
-
-  // Renumber the whole shop, so the order is total and the next save starts
-  // from a clean 1..n. Only the position column is written, in one call.
-  var rank = {};
-  after.forEach(function (id, i) { rank[id] = i + 1; });
-  var headers = HEADERS[TAB_LISTINGS];
-  var col = headers.indexOf('position') + 1;
-  var changed = false;
-  var column = rows.map(function (r) {
-    if (String(r.shop_id) !== String(shopId)) return [r.position === undefined ? '' : r.position];
-    var want = rank[String(r.listing_id)];
-    if (Number(r.position) !== want || r.position === '' || r.position === null) changed = true;
-    return [want];
-  });
-  if (changed && column.length) {
-    sheet_(TAB_LISTINGS).getRange(2, col, column.length, 1).setValues(column);
-    SpreadsheetApp.flush();
-    tabChanged_(TAB_LISTINGS);
-  }
-
-  var moved = [];
-  list.forEach(function (m) {
-    var id = String((m && m.id) || '');
-    if (!id || before.indexOf(id) < 0 || moved.indexOf(id) >= 0) return;
-    moved.push(id);
-  });
-  var name = {};
-  mine.forEach(function (r) { name[String(r.listing_id)] = String(r.product_name || ''); });
-  moved.forEach(function (id) {
-    var i = after.indexOf(id);
-    var from = before.indexOf(id);
-    if (i === from) return;
-    logEvent_(actor, 'reorder_listing', shop.brand,
-      id + (name[id] ? ' "' + name[id] + '"' : '') + ': ' + (from + 1) + ' -> ' + (i + 1) + ' of ' + after.length, 'ok');
-  });
-  return { shop_id: String(shopId), order: after, moved: moved.length };
-}
-
-/**
  * Keep the app's listing names in step with TikTok.
  *
  * A listing's name was copied from TikTok once, when it was added, and never
@@ -893,30 +748,56 @@ var LISTING_NAME_TTL_S = 600;
  * moment later. Product reads go out in parallel batches; the answer is kept
  * for ten minutes per shop, so reopening the picker costs nothing. A listing
  * TikTok cannot read (deleted, or the shop's token lapsed) keeps its name.
+ *
+ * `listingIds` (9 Dec): the top of the list as THAT phone shows it. Each
+ * phone keeps its own order (src/live-listing/listOrder.ts), so the phone
+ * says which listings are on its screen. Only the shop's own listings still
+ * on the list are read, at most LISTING_NAME_REFRESH_MAX. Without it (an
+ * older app) the newest are read. A saved answer is served only when it
+ * already covers every listing asked for.
  */
-function refreshListingNames_(shopId) {
+function refreshListingNames_(shopId, listingIds) {
   var shop = shopById_(shopId);
   if (!shop) throw fail_('TS-SHT-07', 'Unknown shop: ' + shopId);
 
+  var asked = listingIdList_(listingIds)
+    .filter(function (id) { return /^\d+$/.test(id); })
+    .slice(0, LISTING_NAME_REFRESH_MAX);
+  var covers = function (saved, ids) {
+    if (!saved || !saved.stock) return false;
+    if (!ids.length) return true;
+    var had = {};
+    (saved.asked || []).forEach(function (id) { had[String(id)] = true; });
+    return ids.every(function (id) { return had[id]; });
+  };
+
   var key = 'listingNames:' + shopId;
   var cache = null;
+  var saved = null;
   try {
     cache = CacheService.getScriptCache();
     var hit = cache.get(key);
     // An answer saved by a backend from before the stock figures is asked
     // again rather than served without them for ten minutes.
-    var saved = hit ? JSON.parse(hit) : null;
-    if (saved && saved.stock) return saved;
+    saved = hit ? JSON.parse(hit) : null;
+    if (covers(saved, asked)) return saved;
   } catch (e) {
     // No cache: ask TikTok, as below.
   }
 
-  // The listings at the top of the list as the team sees it (shared order,
-  // hidden ones left out): those are the names and stock on screen.
-  var ids = listingOrder_(listListings_(shopId).filter(function (r) { return !String(r.hidden_at || ''); }))
-    .slice(0, LISTING_NAME_REFRESH_MAX)
-    .map(function (r) { return String(r.listing_id); })
-    .filter(function (id) { return /^\d+$/.test(id); });
+  // Hidden listings are left out: they are not on anyone's screen.
+  var onList = listListings_(shopId).filter(function (r) { return !String(r.hidden_at || ''); });
+  var ids;
+  if (asked.length) {
+    var mine = {};
+    onList.forEach(function (r) { mine[String(r.listing_id)] = true; });
+    ids = asked.filter(function (id) { return mine[id]; });
+    if (ids.length && covers(saved, ids)) return saved;
+  } else {
+    ids = onList.slice(0, LISTING_NAME_REFRESH_MAX)
+      .map(function (r) { return String(r.listing_id); })
+      .filter(function (id) { return /^\d+$/.test(id); });
+  }
 
   var names = {};
   // Stock per listing from the same reads (9 Dec, the list's "Low stock"
@@ -944,6 +825,7 @@ function refreshListingNames_(shopId) {
     names: Object.keys(names).map(function (id) { return { listing_id: id, product_name: names[id] }; }),
     stock: stock,
     stock_low_at: LOW_STOCK_AT,
+    asked: ids,
     checked_at: new Date().toISOString()
   };
   try { if (cache) cache.put(key, JSON.stringify(out), LISTING_NAME_TTL_S); } catch (e) { /* best effort */ }

@@ -205,7 +205,7 @@ const sandbox = stubs + src + `
     costIndex_, costTotal_, listingCost_, applyCosts_, summaryCostCurrencies_,
     currentIdentifiers_, withCurrentIdentifier_,
     SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, COST_CURRENCIES, COST_CURRENCY_PROBLEM, costFields_, validateCost_, setListingHidden_, addListing_,
-    setListingsHidden_, listingIdList_, listingOrder_, applyListingMoves_, reorderListings_, listingStockFigures_, LOW_STOCK_AT, HIDE_BATCH_MAX,
+    setListingsHidden_, listingIdList_, listingStockFigures_, LOW_STOCK_AT, HIDE_BATCH_MAX,
     ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
     reserveIdentifier_,
     listingTopRows_, safeName_,
@@ -6406,6 +6406,31 @@ console.log('\na listing renamed on TikTok is renamed in the app')
     withTikTok(() => gs.refreshListingNames_('HZ'))
     eq(sent.length, gs.LISTING_NAME_REFRESH_MAX)
   })
+
+  check('the phone names the top of ITS list: only those are read, the shop\'s own, at most the cap', () => {
+    install()
+    rows = Array.from({ length: gs.LISTING_NAME_REFRESH_MAX + 15 }, (_, i) => ({
+      listing_id: String(1000 + i), shop_id: 'HZ', brand: 'HOUZE', product_name: 'n',
+      created_at: new Date(Date.parse('2026-10-01T00:00:00Z') - i * 3600e3).toISOString(),
+    }))
+    rows.push({ listing_id: '5001', shop_id: 'TM', brand: 'Table Matters', product_name: 'other shop', created_at: '2026-10-01T00:00:00Z' })
+    // This phone's order: the OLDEST first, then another shop's, then not an id.
+    const mine = ['1054', '1053', '1052', '5001', 'abc']
+    const out = withTikTok(() => gs.refreshListingNames_('HZ', mine.join(',')))
+    eq(sent.length, 3, 'the three asked for that are this shop\'s')
+    eq(out.asked, ['1054', '1053', '1052'])
+    // Asked again for the same ones: the saved answer covers them.
+    sent = []
+    withTikTok(() => gs.refreshListingNames_('HZ', ['1053', '1054']))
+    eq(sent.length, 0)
+    // Another phone's order, not covered: read afresh.
+    withTikTok(() => gs.refreshListingNames_('HZ', '1000,1001'))
+    eq(sent.length, 2)
+    sent = []
+    const many = Array.from({ length: gs.LISTING_NAME_REFRESH_MAX + 10 }, (_, i) => String(1000 + i))
+    withTikTok(() => gs.refreshListingNames_('HZ', many))
+    eq(sent.length, gs.LISTING_NAME_REFRESH_MAX)
+  })
 }
 
 
@@ -9751,8 +9776,8 @@ function describe_hideListing() {
     { listing_id: '1002', shop_id: 'HZ', brand: 'HOUZE', product_name: 'Lamps', created_at: '2026-11-02T00:00:00Z' },
   ]
 
-  check('the Listings tab has the two hidden columns, then position, at its end', () => {
-    eq(H.slice(-3), ['hidden_at', 'hidden_by', 'position'])
+  check('the Listings tab has the two new columns at its end', () => {
+    eq(H.slice(-2), ['hidden_at', 'hidden_by'])
   })
 
   check('hiding writes only hidden_at and hidden_by, on the right row', () => {
@@ -9797,7 +9822,7 @@ function describe_hideListing() {
 // 9 Dec). Through route_, against a Listings tab with the real columns, so the
 // cells written and the Log lines are read off what happened.
 // ---------------------------------------------------------------------------
-console.log('\nhiding several listings, and the shared order')
+console.log('\nhiding several listings at once')
 describe_listingBatch()
 function describe_listingBatch() {
   const H = gs.__realHeaders['Listings']
@@ -9903,78 +9928,11 @@ function describe_listingBatch() {
     eq(gs.listingIdList_(' 1, 2,1,,3 '), ['1', '2', '3'])
   })
 
-  check('the shared order: never-placed listings on top, newest first; then by position', () => {
-    const rowsIn = [
-      { listing_id: 'A', created_at: '2026-11-01T00:00:00Z', position: 2 },
-      { listing_id: 'B', created_at: '2026-11-02T00:00:00Z', position: 1 },
-      { listing_id: 'C', created_at: new Date('2026-11-05T00:00:00Z'), position: '' },
-      { listing_id: 'D', created_at: '2026-11-04T00:00:00Z', position: '' },
-      { listing_id: 'E', created_at: '2026-11-03T00:00:00Z', position: 2 },
-    ]
-    eq(gs.listingOrder_(rowsIn).map((r) => r.listing_id), ['C', 'D', 'B', 'E', 'A'])
-  })
-
-  check('moves apply by neighbour: after, then before, then left where it is', () => {
-    const o = ['A', 'B', 'C', 'D', 'E']
-    eq(gs.applyListingMoves_(o, [{ id: 'D', after: '' }]), ['D', 'A', 'B', 'C', 'E'])
-    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'C', before: 'D' }]), ['B', 'C', 'A', 'D', 'E'])
-    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'GONE', before: 'E' }]), ['B', 'C', 'D', 'A', 'E'])
-    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'GONE', before: '' }]), ['B', 'C', 'D', 'E', 'A'])
-    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'GONE', before: 'GONE' }]), o)
-    eq(gs.applyListingMoves_(o, [{ id: 'ZZ', after: '' }]), o)
-    eq(o, ['A', 'B', 'C', 'D', 'E'], 'the input is not changed')
-  })
-
-  check('two phones arranging at once: the second move merges with the first rather than overwriting it', () => {
-    const start = ['A', 'B', 'C', 'D', 'E']
-    // Phone 1 moved E to the top and saved. Phone 2, still looking at `start`,
-    // moved B to between C and D.
-    const afterPhone1 = gs.applyListingMoves_(start, [{ id: 'E', after: '' }])
-    const merged = gs.applyListingMoves_(afterPhone1, [{ id: 'B', after: 'C', before: 'D' }])
-    eq(merged, ['E', 'A', 'C', 'B', 'D'], 'E stays on top, B lands between C and D')
-    // The neighbours no longer agree (phone 1 moved D away): the one above
-    // wins, so B still lands straight after C.
-    const dMoved = gs.applyListingMoves_(start, [{ id: 'D', after: '' }])
-    eq(gs.applyListingMoves_(dMoved, [{ id: 'B', after: 'C', before: 'D' }]), ['D', 'A', 'C', 'B', 'E'])
-  })
-
-  check('reorderListings: applies the moves to the order as it is now, renumbers the shop 1..n, one write, one Log line per move', () => {
-    install([
-      L('1001', { created_at: '2026-11-01T00:00:00Z', position: 1 }),
-      L('1002', { created_at: '2026-11-02T00:00:00Z', position: 2 }),
-      L('2001', { shop_id: 'TM', brand: 'Table Matters', created_at: '2026-11-04T00:00:00Z', position: 7 }),
-      L('1003', { created_at: '2026-11-03T00:00:00Z', position: 3, hidden_at: '2026-11-29T01:00:00Z' }),
-      // Added since the last arrange: on top.
-      L('1004', { created_at: '2026-12-01T00:00:00Z' }),
-    ])
-    const out = call('reorderListings', { shop_id: 'HZ' }, { moves: JSON.stringify([{ id: '1001', after: '1002', before: '1003' }]) })
-    eq(out.order, ['1004', '1002', '1001', '1003'])
-    eq(out.moved, 1)
-    eq(writes.length, 1, 'the position column in one call')
-    eq([writes[0][0], writes[0][1]], [2, col('position')])
-    eq(['1001', '1002', '2001', '1003', '1004'].map((id) => cell(id, 'position')), [3, 2, 7, 4, 1])
-    eq(logs.map((l) => [l[2], l[3]]), [['reorder_listing', 'HOUZE']])
-    eq(/1001 "P1001": 2 -> 3 of 4/.test(logs[0][4]), true)
-  })
-
-  check('reorderListings sent twice gives the same order and writes nothing the second time', () => {
-    install([L('1001', { created_at: '2026-11-01T00:00:00Z', position: 1 }), L('1002', { created_at: '2026-11-02T00:00:00Z', position: 2 })])
-    const moves = [{ id: '1002', after: '' }]
-    eq(call('reorderListings', { shop_id: 'HZ', moves: JSON.stringify(moves) }).order, ['1002', '1001'])
-    const n = writes.length
-    eq(call('reorderListings', { shop_id: 'HZ', moves: JSON.stringify(moves) }).order, ['1002', '1001'])
-    eq(writes.length, n)
-  })
-
-  check('reorderListings refuses an unknown shop or no moves, writing nothing', () => {
-    install(seed)
-    let code = ''
-    try { gs.reorderListings_('NOPE', [{ id: '1001', after: '' }], 'Ela') } catch (e) { code = gs.codeOf_(e) }
-    eq(code, 'TS-SHT-17')
-    try { gs.reorderListings_('HZ', '[]', 'Ela') } catch (e) { code = gs.codeOf_(e) }
-    eq(code, 'TS-SHT-18')
-    try { gs.reorderListings_('HZ', 'not json', 'Ela') } catch (e) { code = gs.codeOf_(e) }
-    eq(code, 'TS-SHT-21')
+  check('the order of the list is not kept in the Sheet: each phone keeps its own', () => {
+    eq(gs.__realHeaders['Listings'].indexOf('position'), -1, 'no shared position column')
+    eq(typeof gs.reorderListings_, 'undefined')
+    const out = call('reorderListings', { shop_id: 'HZ' }, { moves: '[]' })
+    eq(/unknown action/i.test(out.error), true)
     eq(writes.length, 0)
   })
 
@@ -9986,9 +9944,10 @@ function describe_listingBatch() {
     eq(gs.LOW_STOCK_AT, 2)
   })
 
-  check('hideListings and reorderListings are write actions, held under the lock and never replayed', () => {
+  check('hideListings is a write action, held under the lock and never replayed; reorderListings is gone', () => {
     const api = fs.readFileSync(path.join(DIR, 'Api.gs'), 'utf8')
-    eq(/hideListings: 1/.test(api) && /reorderListings: 1/.test(api), true)
+    eq(/hideListings: 1/.test(api), true)
+    eq(/reorderListings/.test(api), false)
   })
 
   gs.__setSheetImpl(savedSheet)

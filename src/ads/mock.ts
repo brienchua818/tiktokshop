@@ -5,11 +5,26 @@ import type {
   AdvertiserBalance,
   CampaignPatch,
   GmvMaxCampaign,
+  GmvMaxHourlyReportRow,
   GmvMaxReportRow,
   MarginSource,
   OperationStatus,
   ShopSalesSource,
 } from './types'
+
+/**
+ * How much of an hour's figures fall inside [from, to). The hour we are in
+ * holds only what has happened by `now`, so it is shared over its elapsed
+ * part. TikTok reports go no finer than the hour: this is the one place a
+ * part hour is shared out, by the minute.
+ */
+export function hourShare(hourStart: number, from: number, to: number, now: number): number {
+  const end = Math.min(hourStart + 3600_000, now)
+  const len = end - hourStart
+  if (len <= 0) return 0
+  const overlap = Math.min(end, to) - Math.max(hourStart, from)
+  return overlap <= 0 ? 0 : Math.min(1, overlap / len)
+}
 
 /**
  * TEST DATA for the Ads prototype. Not anybody's real ads.
@@ -134,6 +149,40 @@ function dayFraction(ms: number): number {
   return (sg.getUTCHours() * 60 + sg.getUTCMinutes()) / 1440
 }
 
+/**
+ * How a typical day's sales spread over the Singapore clock: quiet overnight,
+ * a lunch bump, busiest 8 to 11 pm. Weights, not shares.
+ */
+const SHOP_HOURS = [0.5, 0.4, 0.15, 0.15, 0.15, 0.15, 0.15, 0.4, 0.5, 0.6, 0.8, 0.8, 1.1, 1.1, 0.9, 0.9, 0.9, 0.9, 1.3, 1.3, 1.8, 1.8, 1.8, 1]
+/** A LIVE GMV Max campaign on a stream night: nearly all of it from 8 pm to midnight. */
+const STREAM_HOURS = SHOP_HOURS.map((_, h) => (h >= 20 ? 6 : h === 19 ? 2 : 0.15))
+
+/** The hour (0..23) and fraction of it that have happened by `ms`, Singapore time. */
+function clockNow(ms: number): { hour: number; part: number } {
+  const sg = new Date(ms + 8 * 3600_000)
+  return { hour: sg.getUTCHours(), part: (sg.getUTCMinutes() * 60 + sg.getUTCSeconds()) / 3600 }
+}
+
+/**
+ * Share `total` out over `weights` in whole `unit`s (cents, or single
+ * orders) so the parts add up to the total exactly: largest remainder.
+ */
+export function apportion(total: number, weights: number[], unit: number): number[] {
+  const units = Math.round(total / unit)
+  const sum = weights.reduce((a, b) => a + b, 0)
+  if (!(sum > 0) || units <= 0) return weights.map(() => 0)
+  const raw = weights.map((w) => (w / sum) * units)
+  const parts = raw.map(Math.floor)
+  let left = units - parts.reduce((a, b) => a + b, 0)
+  const order = raw.map((r, i) => [r - Math.floor(r), i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1])
+  for (const [, i] of order) {
+    if (left <= 0) break
+    parts[i]! += 1
+    left--
+  }
+  return parts.map((p) => Math.round(p * unit * 100) / 100)
+}
+
 export interface MockOptions {
   /** The clock, for tests. */
   now?: () => number
@@ -193,6 +242,32 @@ export class MockAds implements AdsSource, ShopSalesSource, MarginSource {
     return { cost, revenue, orders }
   }
 
+  /** The weights over the hours of `date` that have happened by now (the hour we are in, in part). */
+  private elapsedWeights(weights: number[], date: string): number[] {
+    const now = this.now()
+    const today = sgDate(now)
+    if (date > today) return weights.map(() => 0)
+    if (date < today) return weights
+    const { hour, part } = clockNow(now)
+    return weights.map((w, h) => (h < hour ? w : h === hour ? w * part : 0))
+  }
+
+  /** One campaign's day, hour by hour. Adds up to day() exactly, to the cent and the order. */
+  private hours(c: GmvMaxCampaign & { profile: Profile }, date: string): { cost: number; revenue: number; orders: number }[] {
+    const day = this.day(c, date)
+    const p = c.profile
+    const n = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86_400_000)
+    const shape = p.liveEvery && n % p.liveEvery === 0 ? STREAM_HOURS : SHOP_HOURS
+    const w = this.elapsedWeights(
+      shape.map((x, h) => x * (0.85 + 0.3 * noise(`${c.campaign_id}:${date}:${h}`))),
+      date,
+    )
+    const cost = apportion(day.cost, w, 0.01)
+    const revenue = apportion(day.revenue, w, 0.01)
+    const orders = apportion(day.orders, w, 1)
+    return w.map((_, h) => ({ cost: cost[h]!, revenue: revenue[h]!, orders: orders[h]! }))
+  }
+
   async accounts(): Promise<AdAccount[]> {
     await this.wait()
     return ACCOUNTS.map((a) => ({ ...a }))
@@ -223,6 +298,36 @@ export class MockAds implements AdsSource, ShopSalesSource, MarginSource {
             roi: cost > 0 ? (revenue / cost).toFixed(2) : '0.00',
             orders: String(orders),
           },
+        })
+      }
+    }
+    return rows
+  }
+
+  /**
+   * The hourly report (stat_time_hour), as TikTok's reports break a day down.
+   * Hours still to come are absent; the hour we are in holds what it has so far.
+   */
+  async reportHourly(advertiserId: string, startDate: string, endDate: string): Promise<GmvMaxHourlyReportRow[]> {
+    await this.wait()
+    const shop = this.shopOf(advertiserId)
+    const now = this.now()
+    const rows: GmvMaxHourlyReportRow[] = []
+    for (let d = startDate; d <= endDate; d = addDays(d, 1)) {
+      for (const c of this.campaignsById.values()) {
+        if (c.profile.shop !== shop) continue
+        this.hours(c, d).forEach((x, h) => {
+          const start = Date.parse(`${d}T${String(h).padStart(2, '0')}:00:00Z`) - 8 * 3600_000
+          if (start > now) return
+          rows.push({
+            dimensions: { campaign_id: c.campaign_id, stat_time_hour: `${d} ${String(h).padStart(2, '0')}:00:00` },
+            metrics: {
+              cost: x.cost.toFixed(2),
+              gross_revenue: x.revenue.toFixed(2),
+              roi: x.cost > 0 ? (x.revenue / x.cost).toFixed(2) : '0.00',
+              orders: String(x.orders),
+            },
+          })
         })
       }
     }
@@ -263,6 +368,37 @@ export class MockAds implements AdsSource, ShopSalesSource, MarginSource {
       for (const c of this.campaignsById.values()) if (c.profile.shop === shop) ads += this.day(c, d).revenue
       const day = d === today ? base * Math.max(0.05, dayFraction(this.now())) : base
       total += Math.max(day, ads * 1.15)
+    }
+    return Math.round(total * 100) / 100
+  }
+
+  /**
+   * The shop's GMV between two instants. Each hour is the shop's typical day
+   * spread over the clock, never less than GMV Max alone sold in that hour;
+   * an hour the window only partly covers counts in part, by the minute.
+   */
+  async totalGmvBetween(shop: AdsShopKey, fromMs: number, toMs: number): Promise<number> {
+    await this.wait()
+    const now = this.now()
+    const end = Math.min(toMs, now)
+    if (!(end > fromMs)) return 0
+    const weightSum = SHOP_HOURS.reduce((a, b) => a + b, 0)
+    const campaigns = [...this.campaignsById.values()].filter((c) => c.profile.shop === shop)
+    let total = 0
+    const firstDay = sgDate(fromMs)
+    const lastDay = sgDate(end - 1)
+    for (let d = firstDay; d <= lastDay; d = addDays(d, 1)) {
+      const base = SHOP_DAILY_GMV[shop] * (0.75 + 0.5 * noise(`${shop}:${d}:gmv`))
+      const ads = campaigns.map((c) => this.hours(c, d))
+      for (let h = 0; h < 24; h++) {
+        const start = Date.parse(`${d}T${String(h).padStart(2, '0')}:00:00Z`) - 8 * 3600_000
+        const share = hourShare(start, fromMs, end, now)
+        if (share <= 0) continue
+        const sofar = (Math.min(start + 3600_000, now) - start) / 3600_000
+        const shopHour = (base * SHOP_HOURS[h]!) / weightSum * sofar
+        const adsHour = ads.reduce((s, x) => s + x[h]!.revenue, 0)
+        total += Math.max(shopHour, adsHour * 1.15) * share
+      }
     }
     return Math.round(total * 100) / 100
   }

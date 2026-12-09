@@ -577,6 +577,41 @@ const SCREENS = [
     },
   },
   {
+    // Period: Live (9 Dec, "we only run for the period that we are live"):
+    // the Live session sheet as it opens, From's time on the iOS-style wheel.
+    id: 'ads-live-wheel', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'Live', exact: true }).click().catch(() => {})
+      await page.waitForTimeout(400)
+    },
+  },
+  {
+    // The same sheet with From's date on the iOS-style calendar.
+    id: 'ads-live', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'Live', exact: true }).click().catch(() => {})
+      await page.waitForTimeout(200)
+      await page.getByRole('button', { name: /^From date/ }).click().catch(() => {})
+      await page.waitForTimeout(300)
+    },
+  },
+  {
+    // Live applied: "Last 2 h", and the tab's figures for just that window.
+    id: 'ads-live-figures', path: '/ads', skins: ['studio'], ads: true,
+    setup: async (page) => {
+      await adsReady(page)
+      await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'Live', exact: true }).click().catch(() => {})
+      await page.waitForTimeout(200)
+      await page.getByRole('button', { name: 'Last 2 h', exact: true }).click().catch(() => {})
+      await page.getByRole('button', { name: 'Apply', exact: true }).click().catch(() => {})
+      await page.getByRole('button', { name: /Change the live window$/ }).waitFor({ timeout: 8000 }).catch(() => {})
+      await page.waitForFunction(() => document.body.textContent.includes('Spend vs GMV · by hour'), null, { timeout: 8000 }).catch(() => {})
+      await page.waitForTimeout(200)
+    },
+  },
+  {
     // The single listing's in-app camera, both styles (6 Dec, "the photos all
     // come out hazy"): Camera, Take, and the photo is in the square. The
     // shutter must take a full photo (Chromium's fake camera can), not a copy
@@ -1478,7 +1513,25 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         }))
         if (!got.banner) issues.push('ads: the "Prototype — test data" banner is not showing')
         if (got.campaigns === 0) issues.push('ads: no campaigns drawn')
-        if (screen.id !== 'ads' && !got.dialog) issues.push(`ads: the sheet for ${screen.id} did not open`)
+        const sheetless = ['ads', 'ads-live-figures']
+        if (!sheetless.includes(screen.id) && !got.dialog) issues.push(`ads: the sheet for ${screen.id} did not open`)
+        if (screen.id.startsWith('ads-live')) {
+          const live = await page.evaluate(() => ({
+            wheels: document.querySelectorAll('[role="spinbutton"]').length,
+            calendar: [...document.querySelectorAll('[aria-current="date"]')].filter((el) => el.getBoundingClientRect().width > 0).length,
+            header: [...document.querySelectorAll('button[aria-label$="Change the live window"]')].map((b) => b.textContent.trim()),
+            chart: document.body.textContent.includes('Spend vs GMV · by hour'),
+            // A wheel row in the band, read back: the wheel is on a real value.
+            valueText: document.querySelector('[role="spinbutton"]')?.getAttribute('aria-valuetext') ?? '',
+          }))
+          if (screen.id === 'ads-live-wheel' && (live.wheels !== 3 || !live.valueText)) issues.push(`ads live: expected 3 time wheels with a value, found ${live.wheels}`)
+          if (screen.id === 'ads-live' && live.calendar !== 1) issues.push(`ads live: the calendar is not showing today (found ${live.calendar})`)
+          if (screen.id === 'ads-live-figures') {
+            if (!/^Live · .+ – now, 2 h/.test(live.header[0] ?? '')) issues.push(`ads live: the header reads ${JSON.stringify(live.header[0] ?? 'nothing')}, not "Live · … – now, 2 h"`)
+            if (!live.chart) issues.push('ads live: the chart is not by hour')
+            if (got.dialog) issues.push('ads live: the sheet stayed open after Apply')
+          }
+        }
         got.tiktokLinks.forEach((h) => issues.push(`ads: a link to TikTok the phone could hand to its app: ${h}`))
         if (screen.id === 'ads-topup') {
           if (got.topup.length !== 2) issues.push(`ads: expected 2 top-up pages, found ${got.topup.length}`)

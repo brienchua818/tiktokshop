@@ -11,13 +11,26 @@ import { useDismiss } from '../ui/useDismiss'
  * outside the scrolling body, pinned to the bottom, so on a short phone (an
  * iPhone SE) the button and its error are on screen without scrolling.
  */
-export default function Sheet({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export default function Sheet({
+  title,
+  onClose,
+  children,
+  footer,
+  wide,
+}: {
+  title: string
+  onClose: () => void
+  children: ReactNode
+  footer?: ReactNode
+  /** From 768px (an iPad), a wider panel: the Live sheet's calendar and wheel side by side. */
+  wide?: boolean
+}) {
   useDismiss(onClose)
   return (
     <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-label={title}>
       <button className="absolute inset-0 bg-scrim" onClick={onClose} aria-label="Close" />
       <div
-        className="relative w-full sm:max-w-md max-h-[88dvh] flex flex-col bg-surface border-t sm:border border-line rounded-t-2xl sm:rounded-2xl pt-3"
+        className={`relative w-full sm:max-w-md ${wide ? 'md:max-w-[720px]' : ''} max-h-[88dvh] flex flex-col bg-surface border-t sm:border border-line rounded-t-2xl sm:rounded-2xl pt-3`}
         style={{ paddingLeft: 'max(0.75rem, env(safe-area-inset-left))', paddingRight: 'max(0.75rem, env(safe-area-inset-right))' }}
       >
         <div className="flex items-center gap-2 shrink-0">

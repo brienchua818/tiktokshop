@@ -20,7 +20,8 @@ import { enqueue } from '../offline/queue'
 import { api } from '../lib/api'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
-import CostField, { MixedCurrencyNote, useCost } from './CostField'
+import CostField, { MixedCurrencyNote, useCost, useOfferedCostCurrencies } from './CostField'
+import { costHint, fillPad, offerCostFill, offerFill, PrevFillButton, type PrevDetails } from './PrevFill'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import BulkCamera from './BulkCamera'
@@ -143,6 +144,7 @@ export default function BulkAdd({
   heldSeq,
   onStateChange,
   earlier,
+  previous = null,
   nameMax = VALUE_NAME_PROVEN,
 }: {
   shop: Shop
@@ -180,6 +182,8 @@ export default function BulkAdd({
   onStateChange?: (state: { busy: boolean; photos: number }) => void
   /** This listing's names, oldest first, identifiers off: the word pad's suggestions (Studio). */
   earlier?: readonly EarlierName[]
+  /** The listing's newest variation, for "use previous" on price and cost (Brien, 9 Dec). */
+  previous?: PrevDetails | null
 }) {
   const studio = useSkin() === 'studio'
   const [open, setOpen] = useState(embedded)
@@ -187,6 +191,34 @@ export default function BulkAdd({
   const [name, setName] = useState(initial?.name ?? '')
   const [price, setPrice] = useState(initial?.price ?? '')
   const unitCost = useCost()
+  const offeredCurrencies = useOfferedCostCurrencies()
+  // "Use previous" on price and cost, as on the single form (Brien, 9 Dec).
+  // Stock is each photo's own here, so it has none.
+  const priceInput = useRef<HTMLInputElement | null>(null)
+  const costInput = useRef<HTMLInputElement | null>(null)
+  const tone = studio ? 'studio' : 'classic'
+  const prevPrice =
+    previous && offerFill(previous.price, price) ? (
+      <PrevFillButton
+        hint={previous.price}
+        label={`Use previous price S$${previous.price}`}
+        input={priceInput}
+        onFill={() => setPrice(previous.price)}
+        tone={tone}
+        typed={price}
+      />
+    ) : null
+  const prevCost =
+    costSupported && previous && offerCostFill(previous, unitCost.cost, unitCost.currency, offeredCurrencies) ? (
+      <PrevFillButton
+        hint={costHint(previous)}
+        label={`Use previous cost ${costHint(previous)}`}
+        input={costInput}
+        onFill={() => unitCost.copyCost(previous.cost, previous.currency)}
+        tone={tone}
+        typed={unitCost.cost}
+      />
+    ) : null
   // The old shared stock, carried through for details saved by an older
   // build. Each photo's own quantity starts at 1 (one-piece items, India).
   const [stock] = useState(initial?.stock ?? '1')
@@ -941,13 +973,19 @@ export default function BulkAdd({
       <div className="grid grid-cols-2 gap-2">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-muted">Price (SGD)</label>
-          <input
-            inputMode="decimal"
-            value={price}
-            onChange={(e) => setPrice(e.target.value)}
-            placeholder="18.90"
-            className="w-full bg-sunken border border-line rounded-lg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
-          />
+          <div className="relative">
+            <input
+              ref={priceInput}
+              inputMode="decimal"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="18.90"
+              aria-label="Shared price in Singapore dollars"
+              className={`w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent${prevPrice ? ' placeholder:text-transparent' : ''}`}
+              style={prevPrice && previous ? { paddingRight: fillPad(previous.price, price) } : undefined}
+            />
+            {prevPrice}
+          </div>
         </div>
         {/* No shared stock: each photo asks for its own quantity, beside it. */}
       </div>
@@ -961,6 +999,8 @@ export default function BulkAdd({
             currency={unitCost.currency}
             onCurrency={unitCost.setCurrency}
             label="Cost each"
+            inputRef={costInput}
+            fill={prevCost && previous ? { button: prevCost, pad: fillPad(costHint(previous), unitCost.cost) } : undefined}
           />
           <MixedCurrencyNote
             cost={unitCost.cost}

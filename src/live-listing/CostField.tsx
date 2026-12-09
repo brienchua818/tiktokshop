@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { COST_CURRENCIES, COST_SYMBOL, costCurrencyOf, validateCost, type CostCurrency } from '../lib/tiktok-rules'
 import { useDismiss } from '../ui/useDismiss'
@@ -335,17 +335,31 @@ export function useCost() {
   }
   const { confirm, question } = useCurrencyQuestion()
   /**
+   * A cost copied from the previous variation with its currency ("use
+   * previous", 9 Dec). Its currency was chosen when that variation was
+   * saved, so saving the same figure in it again asks nothing; it is not
+   * this phone's choice, so nothing is remembered and a cost typed later
+   * still gets the question.
+   */
+  const copied = useRef<{ cost: string; currency: CostCurrency } | null>(null)
+  const copyCost = useCallback((amount: string, c: CostCurrency) => {
+    copied.current = { cost: amount.trim(), currency: c }
+    setCost(amount)
+    setCurrencyState(c)
+  }, [])
+  /**
    * The currency to save `cost` in: the one shown when this phone has chosen
    * one, else the answer to the question (also set on the picker). Null when
    * the question was closed unanswered: save nothing.
    */
   const confirmCurrency = useCallback(async (): Promise<CostCurrency | null> => {
     if (!cost.trim()) return currency
+    if (copied.current && copied.current.cost === cost.trim() && copied.current.currency === currency) return currency
     const c = await confirm(currency, cost)
     if (c) setCurrencyState(c)
     return c
   }, [confirm, cost, currency])
-  return { cost, setCost, currency, setCurrency, confirmCurrency, currencyQuestion: question }
+  return { cost, setCost, currency, setCurrency, copyCost, confirmCurrency, currencyQuestion: question }
 }
 
 /**
@@ -361,6 +375,8 @@ export default function CostField({
   onCurrency,
   label = 'Cost (optional)',
   disabled = false,
+  inputRef,
+  fill,
 }: {
   cost: string
   onCost: (v: string) => void
@@ -369,6 +385,10 @@ export default function CostField({
   label?: string
   /** While a sheet is saving or locked: the box must not look editable. */
   disabled?: boolean
+  /** The box, for a "use previous" button to refocus. */
+  inputRef?: Ref<HTMLInputElement>
+  /** "Use previous cost", laid inside the box's right end, and the padding it needs. */
+  fill?: { button: ReactNode; pad: string }
 }) {
   const offered = useOfferedCostCurrencies()
   // A cost on record in a currency no longer offered still shows its button.
@@ -381,22 +401,28 @@ export default function CostField({
   return (
     <div className="space-y-1">
       <div className="flex items-center gap-2">
-        <input
-          inputMode="decimal"
-          value={cost}
-          disabled={disabled}
-          // A decimal comma ("4,50", "4,5") is a decimal point. Any other comma
-          // ("1,500") is a thousands separator, left as typed and refused with
-          // a message that says so, never read as 1.500.
-          onChange={(e) => {
-            const v = e.target.value
-            onCost(/^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v)
-          }}
-          aria-invalid={problem ? true : undefined}
-          placeholder={label}
-          aria-label={`${label}, in ${currency}`}
-          className="flex-1 min-w-0 bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent disabled:opacity-40"
-        />
+        <div className="relative flex-1 min-w-0">
+          <input
+            ref={inputRef}
+            inputMode="decimal"
+            value={cost}
+            disabled={disabled}
+            // A decimal comma ("4,50", "4,5") is a decimal point. Any other comma
+            // ("1,500") is a thousands separator, left as typed and refused with
+            // a message that says so, never read as 1.500.
+            onChange={(e) => {
+              const v = e.target.value
+              onCost(/^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v)
+            }}
+            aria-invalid={problem ? true : undefined}
+            // With "use previous" in the box, a short word leaves its chip room.
+            placeholder={fill && !disabled ? label.replace(/ \(optional\)$/, '') : label}
+            aria-label={`${label}, in ${currency}`}
+            className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent disabled:opacity-40"
+            style={fill && !disabled ? { paddingRight: fill.pad } : undefined}
+          />
+          {!disabled && fill?.button}
+        </div>
         <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-lg border border-line overflow-hidden">
           {shown.map((c) => (
             <button

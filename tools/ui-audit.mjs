@@ -34,6 +34,7 @@
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
  *   AUDIT_ONLY=guard node tools/ui-audit.mjs   only the cost currency question and mixed-currency warning (GUARD_SHOTS=<dir>)
  *   AUDIT_ONLY=paste node tools/ui-audit.mjs   only the paste into text boxes check (PASTE_SHOTS=<dir>)
+ *   AUDIT_ONLY=listing-prevfill node tools/ui-audit.mjs  only "use previous" on price, stock and cost (PREVFILL_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -371,6 +372,22 @@ const DEVICES = [
   { name: 'iPad Pro 11 land', width: 1194, height: 834,  dpr: 2,   touch: true },
 ]
 
+/**
+ * The listing with a newest variation that has all three figures (B16:
+ * S$24.50, 6 in all, a US$3.20 cost), so "use previous" offers price, stock
+ * and cost (Brien, 9 Dec). The shared listing's newest (B15) has no cost.
+ */
+const PREVFILL_REPLIES = {
+  ...REPLIES,
+  listingState: {
+    ...REPLIES.listingState,
+    variants: [
+      ...REPLIES.listingState.variants,
+      variant({ identifier: 'B16', variant: 'B16 Rattan Floor Lamp', tiktok_sku_id: '9007', created_at: '2026-09-09T00:30:00Z', price: '24.50', stock_available: 4, stock_total: 6, sold: 2, cost: '3.20', cost_currency: 'USD' }),
+    ],
+  },
+}
+
 /** Bulk Add's shared name: Studio's label, or Classic's. */
 const BULK_NAME = /^Variant name — (shared by|used for) every photo$/
 
@@ -604,6 +621,19 @@ const SCREENS = [
         await page.waitForFunction(() => !document.querySelector('video'), null, { timeout: 8000 }).catch(() => {})
         await page.waitForTimeout(300)
       }
+    },
+  },
+  {
+    // The single form with "use previous" on price, stock and cost (Brien,
+    // 9 Dec): the listing's newest has all three, so all three chips show.
+    id: 'listing-prevfill',
+    path: '/live-listing',
+    replies: PREVFILL_REPLIES,
+    setup: async (page) => {
+      const row = page.locator('text=I12 Clearance Sale').first()
+      if (await row.count()) await row.click()
+      await page.locator('button[aria-label^="Use previous cost"]').first().waitFor({ timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(300)
     },
   },
   { id: 'orders', path: '/orders', setup: async (page) => page.waitForTimeout(500) },
@@ -1230,7 +1260,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         const url = new URL(route.request().url())
         const action = url.searchParams.get('action') ?? ''
         asked.push(action)
-        const body = REPLIES[action]
+        const body = (screen.replies ?? REPLIES)[action]
         route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -3349,6 +3379,152 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
 }
 
 /**
+ * "Use previous" on price, stock and cost (Brien, 9 Dec): a chip inside each
+ * box fills it with the previous variation's figure. On an iPhone and an
+ * iPad, Classic and Studio, dark and day: each chip sits inside its box, is
+ * a 44 px target, never over typed text, says the figure it will fill; a tap
+ * fills that box only, focuses it, copies the cost's currency, saves nothing
+ * and adds no height. PREVFILL_SHOTS=<dir> writes a screenshot before and
+ * after the taps.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'listing-prevfill')) {
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'day']) {
+      for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+        const label = `prevfill ${look}/${theme}/${device.name}`
+        const issues = []
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          const body = PREVFILL_REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const FIELDS = [
+          ['price', 'input[aria-label="Price in Singapore dollars"]', 'Use previous price S$24.50', '24.50'],
+          ['stock', 'input[aria-label="Stock"]', 'Use previous stock 6', '6'],
+          ['cost', 'input[aria-label^="Cost (optional), in"]', 'Use previous cost US$3.20', '3.20'],
+        ]
+        const measure = () =>
+          page.evaluate((fields) => {
+            const r = (el) => {
+              const x = el.getBoundingClientRect()
+              return { left: x.left, right: x.right, top: x.top, bottom: x.bottom, w: x.width, h: x.height }
+            }
+            const out = {}
+            for (const [what, sel] of fields) {
+              const input = document.querySelector(sel)
+              if (!input) continue
+              const b = document.querySelector(`button[aria-label^="Use previous ${what}"]`)
+              out[what] = {
+                input: r(input),
+                value: input.value,
+                padLeft: parseFloat(getComputedStyle(input).paddingLeft),
+                padRight: parseFloat(getComputedStyle(input).paddingRight),
+                focused: document.activeElement === input,
+                button: b ? { ...r(b), name: b.getAttribute('aria-label'), text: b.textContent.trim(), chip: r(b.firstElementChild) } : null,
+              }
+            }
+            out.currency = document.querySelector('[role="group"][aria-label="Cost currency"] button[aria-pressed="true"]')?.textContent?.trim() ?? null
+            out.question = !!document.querySelector('[data-currency-question]')
+            out.name = document.querySelector('input[aria-label="Variant name"]')?.value ?? null
+            const l = [...document.querySelectorAll('button')].find((x) => /^(List|Add .* to list) [A-Z]+\d+$/.test(x.textContent?.trim() ?? ''))
+            out.listTop = l ? l.getBoundingClientRect().top : null
+            return out
+          }, FIELDS.map(([w, s]) => [w, s]))
+        try {
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          const row = page.locator('text=I12 Clearance Sale').first()
+          if (await row.count()) await row.click()
+          await page.locator('button[aria-label^="Use previous cost"]').first().waitFor({ timeout: 6000 }).catch(() => {})
+          await page.waitForTimeout(400)
+          await page.locator('input[aria-label="Variant name"]').fill('Rattan Floor Lamp Blue')
+          const before = await measure()
+          for (const [what, , name, value] of FIELDS) {
+            const f = before[what]
+            if (!f) { issues.push(`no ${what} box`); continue }
+            if (!f.button) { issues.push(`no "use previous" button in the ${what} box`); continue }
+            if (f.button.name !== name) issues.push(`${what}: says ${JSON.stringify(f.button.name)}, not ${JSON.stringify(name)}`)
+            if (!f.button.text.includes(value)) issues.push(`${what}: the chip shows ${JSON.stringify(f.button.text)}, not the figure ${value}`)
+            const inside = f.button.left >= f.input.left - 0.5 && f.button.right <= f.input.right + 0.5 && f.button.top >= f.input.top - 0.5 && f.button.bottom <= f.input.bottom + 0.5
+            if (!inside) issues.push(`${what}: the button is not inside its box`)
+            if (f.button.w < 43.5 || f.button.h < 43.5) issues.push(`${what}: tap target ${Math.round(f.button.w)}x${Math.round(f.button.h)}, under 44x44`)
+            if (f.button.chip.left < f.input.right - f.padRight - 0.5) issues.push(`${what}: the chip starts over the typing area`)
+            if (f.button.chip.left < 0 || f.button.chip.right > device.width) issues.push(`${what}: the chip is off screen`)
+          }
+          if (SHOTS || process.env.PREVFILL_SHOTS) {
+            const dir = process.env.PREVFILL_SHOTS || OUT
+            fs.mkdirSync(dir, { recursive: true })
+            await page.locator('input[aria-label="Price in Singapore dollars"]').scrollIntoViewIfNeeded()
+            await page.screenshot({ path: `${dir}/prevfill-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png` })
+          }
+          // Typing the start of a figure: the chip is the icon alone, and the
+          // box keeps room for what is typed (Studio's three in a row).
+          for (const [what, sel, , value] of FIELDS) {
+            // A one-character figure typed whole hides the button; nothing to check.
+            if (value.length < 2) continue
+            await page.locator(sel).fill(value.slice(0, 1))
+            await page.waitForTimeout(120)
+            const f = (await measure())[what]
+            if (!f?.button) { issues.push(`${what}: the button went away at the start of its own figure`); continue }
+            const room = f.input.w - f.padLeft - f.padRight
+            if (room < 24) issues.push(`${what}: only ${Math.round(room)}px left to type in beside the chip`)
+            if (f.button.chip.left < f.input.right - f.padRight - 0.5) issues.push(`${what}: the icon chip starts over the typed text`)
+            await page.locator(sel).fill('')
+          }
+          await page.locator('input[aria-label="Variant name"]').focus()
+          for (const [what] of FIELDS) {
+            const b = page.locator(`button[aria-label^="Use previous ${what}"]`)
+            if (await b.count()) await b.tap()
+            await page.waitForTimeout(250)
+            const m = await measure()
+            if (!m[what]?.focused) issues.push(`after the ${what} tap its box does not have the focus`)
+          }
+          const after = await measure()
+          for (const [what, , , value] of FIELDS) {
+            if (after[what]?.value !== value) issues.push(`${what}: a tap left ${JSON.stringify(after[what]?.value)}, not ${value}`)
+            if (after[what]?.button) issues.push(`${what}: the button still shows with the box holding its figure`)
+            if (Math.abs((after[what]?.input.h ?? 0) - (before[what]?.input.h ?? 0)) > 0.5) issues.push(`${what}: the box changed height`)
+          }
+          if (after.currency !== 'USD') issues.push(`the cost's currency is ${after.currency}, not the previous variation's USD`)
+          if (after.name !== 'Rattan Floor Lamp Blue') issues.push(`the taps changed the name to ${JSON.stringify(after.name)}`)
+          if (after.question) issues.push('a tap brought up the currency question')
+          if (before.listTop !== null && after.listTop !== null && Math.abs(before.listTop - after.listTop) > 0.5) {
+            issues.push(`the taps moved List from ${Math.round(before.listTop)}px to ${Math.round(after.listTop)}px`)
+          }
+          if (SHOTS || process.env.PREVFILL_SHOTS) {
+            const dir = process.env.PREVFILL_SHOTS || OUT
+            await page.locator('input[aria-label="Price in Singapore dollars"]').scrollIntoViewIfNeeded()
+            await page.screenshot({ path: `${dir}/prevfill-${look}-${theme}-${device.name.replace(/\s+/g, '-')}-after.png` })
+          }
+          // Editing is the undo: emptied, it is offered again.
+          await page.locator('input[aria-label="Price in Singapore dollars"]').fill('')
+          await page.waitForTimeout(150)
+          if (!(await measure()).price?.button) issues.push('price: emptied, the button does not come back')
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: price, stock and cost chips inside their boxes, 44px, showing the figure; taps fill each, focus it, copy USD, no question, no save, no movement`)
+        }
+        await context.close()
+      }
+    }
+  }
+}
+
+/**
  * Turning the iPad: landscape, then portrait, without a reload (Brien, 4 Dec).
  *
  * "When I rotate from landscape to portrait, the app doesn't snap to its
@@ -3463,7 +3639,7 @@ const ROTATION_INSPECT = (expected) => {
       })
       await context.route('**script.google.com/**', (route) => {
         const action = new URL(route.request().url()).searchParams.get('action') ?? ''
-        const body = REPLIES[action]
+        const body = (screen.replies ?? REPLIES)[action]
         route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
       })
       await context.addInitScript(([tok, look]) => {

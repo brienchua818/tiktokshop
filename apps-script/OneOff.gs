@@ -50,11 +50,13 @@
  * NOT the "(H) INDIA Live Stream | HOUZE Dec 2026" listing
  * (1738010411086743534): that one already has the prefix.
  */
+// Brien, 9 Dec: US$2.00 cost for each of the 85 door knob designs. The
+// codeListing run (code-door-knob-k-2026-12-09-apply-1) confirmed K1-K85 and
+// the (K) title at 16:34; these Seller Center variations have no SKUs rows,
+// so this seeds one per code with the cost (see seedSkuCosts below).
 var ONE_OFF_JOB = {
-  kind: 'findProducts', id: 'find-door-knob-2026-12-09-1', mode: 'preview', shop: 'HZ',
-  keywords: ['door knob', 'doorknob', 'knob', 'door handle'],
-  // Not only live ones: a listing under review or switched off is still the listing.
-  statuses: ['ACTIVATE', 'PENDING', 'SELLER_DEACTIVATED']
+  kind: 'seedSkuCosts', id: 'seed-door-knob-costs-2026-12-09-apply-1', mode: 'apply', shop: 'HZ',
+  listingId: '1738946745075009518', prefix: 'K', cost: '2.00', currency: 'USD', expect: 85
 };
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
 /** The second, longer wait before reading a rename back, when the first read does not show it. */

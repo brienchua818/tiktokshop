@@ -8523,10 +8523,10 @@ const PRICE_CASES = [
     const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
     const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
 
-    check('one-off: the pending job is the read-only door knob finder', () => {
+    check('one-off: the pending job seeds US$2 costs on the K door knobs', () => {
       const job = gs.__lookup('ONE_OFF_JOB')
-      eq([job.kind, job.id, job.mode, job.shop], ['findProducts', 'find-door-knob-2026-12-09-1', 'preview', 'HZ'])
-      eq(job.keywords, ['door knob', 'doorknob', 'knob', 'door handle'])
+      eq([job.kind, job.mode, job.shop, job.listingId, job.prefix, job.cost, job.currency, job.expect],
+        ['seedSkuCosts', 'apply', 'HZ', '1738946745075009518', 'K', '2.00', 'USD', 85])
     })
 
     check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {
@@ -9001,8 +9001,7 @@ const PRICE_CASES = [
     const costLines = () => logRows.filter((r) => r[2] === 'set_cost').map((r) => [r[1], r[3], r[4], r[5]])
     const appendedAs = (i, f) => tt.appended[i][HEAD.indexOf(f)]
 
-    check('seedSkuCosts: kind added, and the pending job is still the door knob finder', () => {
-      eq(gs.__lookup('ONE_OFF_JOB').kind, 'findProducts')
+    check('seedSkuCosts: kind added', () => {
       eq(typeof gs.__lookup('seedSkuCosts_'), 'function')
     })
 

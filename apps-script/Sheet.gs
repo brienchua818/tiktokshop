@@ -18,7 +18,15 @@ HEADERS[TAB_LISTINGS] = ['listing_id', 'shop_id', 'brand', 'product_name', 'supp
    * TikTok: this only tidies the picker, which otherwise grows by one listing
    * per event for good (Brien, 29 Nov). Blank = on the list.
    */
-  'hidden_at', 'hidden_by'];
+  'hidden_at', 'hidden_by',
+  /**
+   * The team's shared order of the Live Listing list (Brien, 9 Dec: "re-order
+   * the listings"). A number per row, smaller is higher; blank = never placed,
+   * which is every listing added since the last arrange, and those go on top,
+   * newest first. Shared, not per phone: everyone on a stream sees one list.
+   * Written only by reorderListings_, read by name (see listingOrder_).
+   */
+  'position'];
 HEADERS[TAB_SKUS] = [
   'sku_id', 'listing_id', 'shop_id', 'brand', 'identifier', 'title', 'variant',
   'price', 'stock', 'weight_kg', 'dims_cm', 'tiktok_image_uri', 'photo_url',
@@ -551,6 +559,242 @@ function setListingHidden_(listingId, hidden, actor) {
   return out;
 }
 
+/** The most listings one hide or put-back may name at once. */
+var HIDE_BATCH_MAX = 300;
+
+/**
+ * Take several listings off the app's list at once, or put them back (Brien,
+ * 9 Dec: "hide multiple listings at once"). The same change as
+ * setListingHidden_, row for row: the two hidden_* cells and nothing else, one
+ * Log line per listing. One read, one flush, under the one write lock the
+ * action already holds (WRITE_ACTIONS), so 30 listings cost one request.
+ *
+ * Idempotent: a listing already in the asked-for state is left exactly as it
+ * is (its hidden_at keeps the original time) and reported `unchanged`, so a
+ * resend after a lost reply changes nothing. A listing that cannot be changed
+ * is reported on its own line; the rest still go through.
+ *
+ * `ids` is an array or a comma-separated string (a GET carries no array).
+ * Returns { results: [{ listing_id, ok, unchanged?, hidden_at, hidden_by,
+ * code?, error? }], changed, failed }.
+ */
+function setListingsHidden_(ids, hidden, actor) {
+  var list = listingIdList_(ids);
+  if (!list.length) throw fail_('TS-SHT-14', 'Which listings? No listing ids were sent.');
+  if (list.length > HIDE_BATCH_MAX) {
+    throw fail_('TS-SHT-15', list.length + ' listings at once is more than ' + HIDE_BATCH_MAX + '. Nothing was changed.');
+  }
+  invalidateRead_(TAB_LISTINGS);
+  var rows = readAll_(TAB_LISTINGS);
+  var at = {};
+  rows.forEach(function (r, i) { if (!(String(r.listing_id) in at)) at[String(r.listing_id)] = i; });
+  var headers = HEADERS[TAB_LISTINGS];
+  var colAt = headers.indexOf('hidden_at') + 1;
+  var colBy = headers.indexOf('hidden_by') + 1;
+  var sh = sheet_(TAB_LISTINGS);
+  var when = hidden ? new Date().toISOString() : '';
+  var who = hidden ? String(actor || '') : '';
+  var results = [];
+  var wrote = [];
+  list.forEach(function (id) {
+    var i = at[id];
+    if (i === undefined) {
+      results.push({ listing_id: id, ok: false, code: 'TS-SHT-20', error: 'Listing ' + id + ' is not on the app\'s list.' });
+      return;
+    }
+    var row = rows[i];
+    var isHidden = Boolean(String(row.hidden_at || ''));
+    if (isHidden === Boolean(hidden)) {
+      results.push({ listing_id: id, ok: true, unchanged: true,
+        hidden_at: isoOf_(row.hidden_at), hidden_by: String(row.hidden_by || '') });
+      return;
+    }
+    try {
+      // hidden_at and hidden_by sit side by side: one write per row.
+      if (colBy === colAt + 1) sh.getRange(i + 2, colAt, 1, 2).setValues([[when, who]]);
+      else {
+        sh.getRange(i + 2, colAt).setValue(when);
+        sh.getRange(i + 2, colBy).setValue(who);
+      }
+      row.hidden_at = when;
+      row.hidden_by = who;
+      wrote.push(row);
+      results.push({ listing_id: id, ok: true, hidden_at: when, hidden_by: who });
+    } catch (e) {
+      var coded = codeOf_(e);
+      results.push({ listing_id: id, ok: false, code: coded && coded !== 'TS-UNC-00' ? coded : 'TS-SHT-16',
+        error: 'Could not change ' + id + ': ' + (e && e.message ? e.message : e) });
+    }
+  });
+  if (wrote.length) {
+    SpreadsheetApp.flush();
+    tabChanged_(TAB_LISTINGS);
+  }
+  wrote.forEach(function (row) {
+    logEvent_(actor, hidden ? 'hide_listing' : 'show_listing', String(row.brand || ''),
+      String(row.listing_id) + (row.product_name ? ' "' + row.product_name + '"' : '') + ' (one of ' + list.length + ')', 'ok');
+  });
+  results.filter(function (r) { return !r.ok; }).forEach(function (r) {
+    logEvent_(actor, hidden ? 'hide_listing' : 'show_listing', '', r.listing_id + ': [' + r.code + '] ' + r.error, 'error');
+  });
+  return {
+    results: results,
+    changed: wrote.length,
+    failed: results.filter(function (r) { return !r.ok; }).length
+  };
+}
+
+/** Listing ids from an array or a comma-separated string: trimmed, unique, in order. */
+function listingIdList_(ids) {
+  var raw = Array.isArray(ids) ? ids : String(ids || '').split(',');
+  var seen = {};
+  var out = [];
+  raw.forEach(function (x) {
+    var id = String(x === null || x === undefined ? '' : x).trim();
+    if (!id || seen[id]) return;
+    seen[id] = true;
+    out.push(id);
+  });
+  return out;
+}
+
+/**
+ * A shop's listings in the team's shared order: listings never placed (blank
+ * position, so added since the last arrange) on top, newest first; then by
+ * position; equal positions newest first. Hidden listings keep their place, so
+ * putting one back returns it to where it was. Returns the rows.
+ *
+ * The phone sorts the same way (src/live-listing/listOrder.ts sharedOrder), so
+ * what it shows before and after a save agree.
+ */
+function listingOrder_(rows) {
+  var when = function (r) {
+    var t = Date.parse(isoOf_(r.created_at));
+    return isNaN(t) ? -Infinity : t;
+  };
+  var pos = function (r) {
+    var v = r.position;
+    if (v === '' || v === null || v === undefined) return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  };
+  return rows.slice().sort(function (a, b) {
+    var pa = pos(a), pb = pos(b);
+    if (pa === null && pb !== null) return -1;
+    if (pb === null && pa !== null) return 1;
+    if (pa !== null && pb !== null && pa !== pb) return pa - pb;
+    var d = when(b) - when(a);
+    if (d) return d > 0 ? 1 : -1;
+    return String(a.listing_id) < String(b.listing_id) ? -1 : String(a.listing_id) > String(b.listing_id) ? 1 : 0;
+  });
+}
+
+/**
+ * Apply moves to an order of ids. Each move is { id, after, before }: put `id`
+ * straight after `after` (blank = at the top), or, if `after` is no longer in
+ * the list, straight before `before`; failing both, where the phone put it is
+ * unknown, so it stays where it is.
+ *
+ * This is the conflict rule (two phones arranging during one stream): a move
+ * is replayed against the CURRENT order by its neighbours, not by an index or
+ * a whole list from the phone. Someone else's move in the meantime is kept,
+ * and this one still lands next to the listing the person dropped it beside.
+ * Ids not in `order` are ignored. Pure; the phone runs the same rule.
+ */
+function applyListingMoves_(order, moves) {
+  var out = order.slice();
+  (moves || []).forEach(function (m) {
+    var id = String((m && m.id) || '');
+    var from = out.indexOf(id);
+    if (!id || from < 0) return;
+    var after = m.after === undefined || m.after === null ? null : String(m.after);
+    var before = m.before === undefined || m.before === null ? null : String(m.before);
+    if (after === id || before === id) return;
+    var rest = out.slice(0, from).concat(out.slice(from + 1));
+    var to = -1;
+    if (after === '') to = 0;
+    else if (after !== null && rest.indexOf(after) >= 0) to = rest.indexOf(after) + 1;
+    else if (before !== null && before !== '' && rest.indexOf(before) >= 0) to = rest.indexOf(before);
+    else if (before === '') to = rest.length;
+    if (to < 0) return;
+    rest.splice(to, 0, id);
+    out = rest;
+  });
+  return out;
+}
+
+/** The most moves one arrange may send. */
+var REORDER_MOVES_MAX = 200;
+
+/**
+ * Save a change to the team's order of a shop's listings (Brien, 9 Dec).
+ *
+ * `moves` as applyListingMoves_ takes them, as an array or a JSON string. Runs
+ * under the write lock (WRITE_ACTIONS): reads the order as it is NOW, applies
+ * the moves by neighbour, renumbers the shop's rows 1..n and writes the
+ * position column in one call. Other shops' rows are written back unchanged.
+ * Sending the same moves twice gives the same order, so a resend after a lost
+ * reply is harmless. One Log line per moved listing.
+ *
+ * Returns { shop_id, order: [listing ids, hidden ones included], moved }.
+ */
+function reorderListings_(shopId, moves, actor) {
+  var shop = shopById_(shopId);
+  if (!shop) throw fail_('TS-SHT-17', 'Unknown shop: ' + shopId);
+  var list = moves;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch (e) {
+      throw fail_('TS-SHT-21', 'The new order could not be read, so nothing was changed.');
+    }
+  }
+  if (!Array.isArray(list) || !list.length) throw fail_('TS-SHT-18', 'No move was sent, so nothing was changed.');
+  if (list.length > REORDER_MOVES_MAX) {
+    throw fail_('TS-SHT-19', list.length + ' moves at once is more than ' + REORDER_MOVES_MAX + '. Nothing was changed.');
+  }
+
+  invalidateRead_(TAB_LISTINGS);
+  var rows = readAll_(TAB_LISTINGS);
+  var mine = rows.filter(function (r) { return String(r.shop_id) === String(shopId); });
+  var before = listingOrder_(mine).map(function (r) { return String(r.listing_id); });
+  var after = applyListingMoves_(before, list);
+
+  // Renumber the whole shop, so the order is total and the next save starts
+  // from a clean 1..n. Only the position column is written, in one call.
+  var rank = {};
+  after.forEach(function (id, i) { rank[id] = i + 1; });
+  var headers = HEADERS[TAB_LISTINGS];
+  var col = headers.indexOf('position') + 1;
+  var changed = false;
+  var column = rows.map(function (r) {
+    if (String(r.shop_id) !== String(shopId)) return [r.position === undefined ? '' : r.position];
+    var want = rank[String(r.listing_id)];
+    if (Number(r.position) !== want || r.position === '' || r.position === null) changed = true;
+    return [want];
+  });
+  if (changed && column.length) {
+    sheet_(TAB_LISTINGS).getRange(2, col, column.length, 1).setValues(column);
+    SpreadsheetApp.flush();
+    tabChanged_(TAB_LISTINGS);
+  }
+
+  var moved = [];
+  list.forEach(function (m) {
+    var id = String((m && m.id) || '');
+    if (!id || before.indexOf(id) < 0 || moved.indexOf(id) >= 0) return;
+    moved.push(id);
+  });
+  var name = {};
+  mine.forEach(function (r) { name[String(r.listing_id)] = String(r.product_name || ''); });
+  moved.forEach(function (id) {
+    var i = after.indexOf(id);
+    var from = before.indexOf(id);
+    if (i === from) return;
+    logEvent_(actor, 'reorder_listing', shop.brand,
+      id + (name[id] ? ' "' + name[id] + '"' : '') + ': ' + (from + 1) + ' -> ' + (i + 1) + ' of ' + after.length, 'ok');
+  });
+  return { shop_id: String(shopId), order: after, moved: moved.length };
+}
+
 /**
  * Keep the app's listing names in step with TikTok.
  *
@@ -613,7 +857,30 @@ function saveListingNames_(names) {
   return changed || 0;
 }
 
-/** Listings whose names are refreshed per call, newest first. */
+/** A variation with this many or fewer left counts as low (0 included). */
+var LOW_STOCK_AT = 2;
+
+/**
+ * A listing's stock from one TikTok product read: units left over every
+ * variation, how many variations, how many are low (LOW_STOCK_AT or fewer),
+ * how many are out. The first warehouse's quantity, as ttProductFrom_ reads
+ * it. Null when the read carried no variations to count.
+ */
+function listingStockFigures_(skus) {
+  if (!Array.isArray(skus) || !skus.length) return null;
+  var left = 0, low = 0, out = 0;
+  skus.forEach(function (raw) {
+    var inventory = ((raw && raw.inventory) || [])[0] || {};
+    var q = Number(inventory.quantity || 0);
+    if (!isFinite(q) || q < 0) q = 0;
+    left += q;
+    if (q <= LOW_STOCK_AT) low++;
+    if (q === 0) out++;
+  });
+  return { left: left, variations: skus.length, low: low, out: out };
+}
+
+/** Listings whose names are refreshed per call, from the top of the list. */
 var LISTING_NAME_REFRESH_MAX = 40;
 /** How long a shop's refreshed names are trusted before TikTok is asked again. */
 var LISTING_NAME_TTL_S = 600;
@@ -636,16 +903,25 @@ function refreshListingNames_(shopId) {
   try {
     cache = CacheService.getScriptCache();
     var hit = cache.get(key);
-    if (hit) return JSON.parse(hit);
+    // An answer saved by a backend from before the stock figures is asked
+    // again rather than served without them for ten minutes.
+    var saved = hit ? JSON.parse(hit) : null;
+    if (saved && saved.stock) return saved;
   } catch (e) {
     // No cache: ask TikTok, as below.
   }
 
-  var ids = listListings_(shopId).slice(0, LISTING_NAME_REFRESH_MAX)
+  // The listings at the top of the list as the team sees it (shared order,
+  // hidden ones left out): those are the names and stock on screen.
+  var ids = listingOrder_(listListings_(shopId).filter(function (r) { return !String(r.hidden_at || ''); }))
+    .slice(0, LISTING_NAME_REFRESH_MAX)
     .map(function (r) { return String(r.listing_id); })
     .filter(function (id) { return /^\d+$/.test(id); });
 
   var names = {};
+  // Stock per listing from the same reads (9 Dec, the list's "Low stock"
+  // sort): no extra TikTok call. Only listings TikTok answered for.
+  var stock = [];
   for (var at = 0; at < ids.length; at += 20) {
     var batch = ids.slice(at, at + 20);
     var answers;
@@ -658,12 +934,16 @@ function refreshListingNames_(shopId) {
     answers.forEach(function (r, i) {
       var title = r && r.code === 0 && r.data ? String(r.data.title || '').trim() : '';
       if (title) names[batch[i]] = title;
+      var figures = r && r.code === 0 && r.data ? listingStockFigures_(r.data.skus) : null;
+      if (figures) { figures.listing_id = batch[i]; stock.push(figures); }
     });
   }
 
   saveListingNames_(names);
   var out = {
     names: Object.keys(names).map(function (id) { return { listing_id: id, product_name: names[id] }; }),
+    stock: stock,
+    stock_low_at: LOW_STOCK_AT,
     checked_at: new Date().toISOString()
   };
   try { if (cache) cache.put(key, JSON.stringify(out), LISTING_NAME_TTL_S); } catch (e) { /* best effort */ }

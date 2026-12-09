@@ -84,6 +84,11 @@ var WRITE_ACTIONS = {
   addListing: 1, saveSku: 1, pushSku: 1, setRole: 1,
   // Writes one row of the Listings tab by position.
   hideListing: 1,
+  // The same, for several rows at once (9 Dec).
+  hideListings: 1,
+  // Read the shared order, apply the moves by neighbour, write the position
+  // column: two phones arranging at once must not interleave.
+  reorderListings: 1,
   // Read-modify-write on TikTok's stock, so it must not interleave with
   // another phone doing the same thing to the same variation.
   setStock: 1,
@@ -376,6 +381,24 @@ function route_(action, params, body, user) {
       return json_(setListingHidden_(
         params.listing_id || body.listing_id,
         String(params.hidden || body.hidden) !== 'false',
+        user.name
+      ));
+
+    // Several at once (9 Dec), one Log line each; per-listing results. The
+    // ids arrive as a comma-separated string, which a query string can carry.
+    case 'hideListings':
+      return json_(setListingsHidden_(
+        params.listing_ids || body.listing_ids,
+        String(params.hidden || body.hidden) !== 'false',
+        user.name
+      ));
+
+    // The team's shared order of the list (9 Dec): moves by neighbour, merged
+    // with whatever anyone else saved meanwhile. See reorderListings_.
+    case 'reorderListings':
+      return json_(reorderListings_(
+        params.shop_id || body.shop_id,
+        params.moves || body.moves,
         user.name
       ));
 

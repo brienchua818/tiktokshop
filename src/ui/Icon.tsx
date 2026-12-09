@@ -39,6 +39,11 @@ export type IconName =
   | 'repeat'
   | 'paste'
   | 'chart'
+  | 'grip'
+  | 'arrow-up'
+  | 'arrow-down'
+  | 'to-top'
+  | 'sort'
 
 const PATHS: Record<IconName, string> = {
   camera: 'M4 8h3l1.5-2h7L17 8h3v11H4z M15.2 13a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0',
@@ -76,6 +81,13 @@ const PATHS: Record<IconName, string> = {
   paste: 'M9 4h6v3H9z M9 5.5H6.5a1 1 0 0 0-1 1V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V6.5a1 1 0 0 0-1-1H15 M9 12h6 M9 16h4',
   // Bars, for the Ads tab.
   chart: 'M4 20h16 M7 16v-5 M12 16V6 M17 16v-8',
+  // The Live Listing list's Arrange (9 Dec): the drag handle,
+  // three lines as on iOS; the move buttons; and the sort control.
+  grip: 'M5 8.5h14 M5 12h14 M5 15.5h14',
+  'arrow-up': 'M12 19V5 M6 11l6-6 6 6',
+  'arrow-down': 'M12 5v14 M6 13l6 6 6-6',
+  'to-top': 'M5 4h14 M12 20V9 M6 15l6-6 6 6',
+  sort: 'M7 4v16 M3.5 16.5L7 20l3.5-3.5 M17 20V4 M13.5 7.5L17 4l3.5 3.5',
 }
 
 export default function Icon({

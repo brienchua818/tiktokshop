@@ -507,6 +507,42 @@ export interface LiveRoom { room_id: string; sales: number; units: number; order
  */
 export interface LiveSales { rooms: LiveRoom[]; room_ids_seen: boolean; listing?: { listing_id: string; sales: number; units: number; orders: number; cancelled: number; first_at: string }; checked_at: string }
 
+/** One listing's stock on TikTok (listingNames, 9 Dec). */
+export interface ListingStock {
+  listing_id: string
+  /** Units left over every variation. */
+  left: number
+  variations: number
+  /** Variations at or under `stock_low_at` (2), sold out included. */
+  low: number
+  out: number
+}
+
+/** One listing's outcome in a hideListings call. */
+export interface HideListingResult {
+  listing_id: string
+  ok: boolean
+  /** Already in the asked-for state: nothing was written. */
+  unchanged?: boolean
+  hidden_at?: string
+  hidden_by?: string
+  code?: string
+  error?: string
+}
+
+export interface HideListingsResult {
+  results: HideListingResult[]
+  changed: number
+  failed: number
+}
+
+/** A move in the shared order: `id` straight after `after` ('' = top), else before `before`. */
+export interface ListingMove {
+  id: string
+  after: string
+  before: string
+}
+
 export interface OrderSummary {
   from: string
   to: string
@@ -1000,7 +1036,17 @@ export const api = {
    * time the list opens, and the names on screen are correct, only older.
    */
   listingNames: (shopId: string) =>
-    call<{ names: { listing_id: string; product_name: string }[]; checked_at: string }>('listingNames', {
+    call<{
+      names: { listing_id: string; product_name: string }[]
+      /**
+       * Stock per listing from the same TikTok reads (9 Dec, the list's "Low
+       * stock" sort), for the listings at the top of the list. Absent from an
+       * older backend.
+       */
+      stock?: ListingStock[]
+      stock_low_at?: number
+      checked_at: string
+    }>('listingNames', {
       body: { shop_id: shopId },
       timeoutMs: 45_000,
     }),
@@ -1345,6 +1391,31 @@ export const api = {
    * its variations and its orders are untouched, on TikTok and in the sheet:
    * this only tidies the list (Brien, 29 Nov). Adding it again also puts it back.
    */
+  /**
+   * Several listings off the list at once, or back on it (9 Dec): one request,
+   * a result per listing. Ids go as one comma-separated string. A listing
+   * already in the asked-for state comes back `unchanged`, so a resend is
+   * harmless. An older backend answers "unknown action"; the caller falls back
+   * to `hideListing` one at a time.
+   */
+  hideListings: (listingIds: string[], hidden: boolean) =>
+    call<HideListingsResult>('hideListings', {
+      body: { listing_ids: listingIds.join(','), hidden: hidden ? 'true' : 'false' },
+      timeoutMs: 60_000,
+    }),
+
+  /**
+   * Save a change to the team's order of the list (9 Dec). Each move names
+   * the listing and its new neighbours, so the backend can apply it to the
+   * order as it is NOW, keeping anyone else's change made meanwhile. Answers
+   * the shop's whole order after the save.
+   */
+  reorderListings: (shopId: string, moves: ListingMove[]) =>
+    call<{ shop_id: string; order: string[]; moved: number }>('reorderListings', {
+      body: { shop_id: shopId, moves: JSON.stringify(moves) },
+      timeoutMs: 45_000,
+    }),
+
   hideListing: (listingId: string, hidden: boolean) =>
     call<{ listing_id: string; hidden_at: string; hidden_by: string }>('hideListing', {
       body: { listing_id: listingId, hidden: hidden ? 'true' : 'false' },

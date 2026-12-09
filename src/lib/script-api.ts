@@ -305,6 +305,9 @@ const WRITE_ACTIONS = new Set([
   // only (never TikTok), and absolute, but still a write and still locked.
   'setCost',
   'hideListing',
+  // Several at once, and the shared order of the list (9 Dec).
+  'hideListings',
+  'reorderListings',
   'reserveIdentifier',
   'removeVariation',
   'restoreVariation',

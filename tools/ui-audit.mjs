@@ -34,6 +34,7 @@
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
  *   AUDIT_ONLY=guard node tools/ui-audit.mjs   only the cost currency question and mixed-currency warning (GUARD_SHOTS=<dir>)
  *   AUDIT_ONLY=paste node tools/ui-audit.mjs   only the paste into text boxes check (PASTE_SHOTS=<dir>)
+ *   AUDIT_ONLY=listorder node tools/ui-audit.mjs  only the list's Select/Undo/Arrange/sort walk (LISTORDER_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -154,7 +155,35 @@ const REPLIES = {
     { listing_id: '1734901671510509550', shop_id: 'HZ', brand: 'HOUZE', product_name: 'Table Matters - Assorted 7-inch Ramen Bowl', supplier: null, created_at: '2026-09-04T02:00:00Z' },
     // Taken off the list (29 Nov), so the Removed section and Put back are audited too.
     { listing_id: '1734900000000000001', shop_id: 'HZ', brand: 'HOUZE', product_name: 'HOUZE @ HomeTeamNS Khatib Live Stream', supplier: null, created_at: '2026-09-01T02:00:00Z', hidden_at: '2026-11-29T02:00:00Z', hidden_by: 'Judy' },
+    // Factory letters (9 Dec), so the sort, the selection and Arrange have a
+    // list worth sorting: (A) < (B2) < (B10) by letter, a shared position on
+    // two of them, and a long name that must wrap rather than spill.
+    { listing_id: '1734900000000000010', shop_id: 'HZ', brand: 'HOUZE', product_name: '(B10) Brass door knobs and cabinet pulls, antique finish, assorted', supplier: 'Arawali', created_at: '2026-08-20T02:00:00Z', position: 2 },
+    { listing_id: '1734900000000000011', shop_id: 'HZ', brand: 'HOUZE', product_name: '(B2) Marble tableware', supplier: null, created_at: '2026-08-21T02:00:00Z', position: 1 },
+    { listing_id: '1734900000000000012', shop_id: 'HZ', brand: 'HOUZE', product_name: '(A) Rattan baskets', supplier: 'Natural Fibres', created_at: '2026-08-22T02:00:00Z' },
   ],
+  // TikTok's current names and stock (9 Dec, "Low stock"): the names as saved.
+  listingNames: {
+    names: [],
+    stock: [
+      { listing_id: '1734903629786286062', left: 120, variations: 12, low: 1, out: 0 },
+      { listing_id: '1734901671510509550', left: 3, variations: 3, low: 2, out: 1 },
+      { listing_id: '1734900000000000010', left: 40, variations: 20, low: 9, out: 4 },
+    ],
+    stock_low_at: 2,
+    checked_at: '2026-09-07T04:00:00Z',
+  },
+  // Hide several (9 Dec): every id asked for, hidden now. See replyFor.
+  hideListings: (body) => ({
+    results: String(body.listing_ids || '').split(',').filter(Boolean).map((id) => ({
+      listing_id: id, ok: true, hidden_at: body.hidden === 'false' ? '' : '2026-12-09T03:00:00Z', hidden_by: body.hidden === 'false' ? '' : 'Brien',
+    })),
+    changed: String(body.listing_ids || '').split(',').filter(Boolean).length,
+    failed: 0,
+  }),
+  // A save of the shared order (9 Dec): the backend's answer is the whole order;
+  // none here, so the phone keeps the order it moved to.
+  reorderListings: { shop_id: 'HZ', order: [], moved: 1 },
   skus: [{ seller_sku: 'A1', title: 'Ceramic Serving Bowl White Glaze' }],
   allowance: { used: 88, cap: 1000, remaining: 912, tracked: true },
   listingState: {
@@ -328,6 +357,85 @@ REPLIES.runNextExportJob = { state: 'empty', batch: AUDIT_BATCH_FINISHED }
 REPLIES.retryExportJobs = AUDIT_BATCH_FINISHED
 
 /**
+ * A mock's answer. Most are fixed; a few (hideListings) answer from what the
+ * request carried, so a test of "these three were hidden" is read off what
+ * the page actually sent.
+ */
+function replyFor(action, request) {
+  const reply = REPLIES[action]
+  if (typeof reply !== 'function') return reply
+  let body = {}
+  try { body = JSON.parse(request.postData() || '{}') } catch { body = {} }
+  const url = new URL(request.url())
+  url.searchParams.forEach((v, k) => { if (body[k] === undefined) body[k] = v })
+  return reply(body)
+}
+
+/**
+ * The Live Listing list's Select, Arrange and sort (9 Dec), each checked to
+ * DO its job, not only to render: three ticked reads "3 selected" in the bar;
+ * the question names the count and says the listings stay on TikTok; every
+ * row in Arrange has a 44px handle and its Move buttons, and a drag of the
+ * first handle by a pointer moves that listing and saves exactly one move;
+ * the sort sheet offers the six sorts with "My order" chosen.
+ */
+async function listOrderCheck(page, id, device, asked, issues) {
+  if (id === 'listing-select') {
+    const bar = await page.locator('[data-testid="selection-bar"]').textContent().catch(() => '')
+    if (!/3 selected/.test(bar || '')) issues.push(`select: the bar reads "${bar}", not "3 selected"`)
+    const ticked = await page.locator('[role="checkbox"][aria-checked="true"]').count()
+    if (ticked !== 3) issues.push(`select: ${ticked} rows ticked, not 3`)
+  }
+  if (id === 'listing-hide-confirm') {
+    const text = await page.locator('[role="dialog"]').textContent().catch(() => '')
+    if (!/Hide 3 listings from this list\? They stay on TikTok\./.test(text || '')) issues.push(`hide: the question reads "${(text || '').slice(0, 80)}"`)
+  }
+  if (id === 'listing-arrange') {
+    const got = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('[data-arrange-id]')]
+      return {
+        rows: rows.length,
+        handles: rows.map((r) => r.querySelector('[data-drag-handle]')?.getBoundingClientRect()).map((b) => (b ? [Math.round(b.width), Math.round(b.height)] : null)),
+        moves: rows.map((r) => r.querySelectorAll('button[aria-label^="Move "]').length),
+        order: rows.map((r) => r.getAttribute('data-arrange-id')),
+      }
+    })
+    if (got.rows < 3) issues.push(`arrange: only ${got.rows} rows`)
+    got.handles.forEach((h, i) => {
+      if (!h) issues.push(`arrange: row ${i + 1} has no drag handle`)
+      else if (device.touch && (h[0] < 44 || h[1] < 44)) issues.push(`arrange: row ${i + 1}'s handle is ${h[0]}x${h[1]}, under 44px`)
+    })
+    got.moves.forEach((n, i) => { if (n !== 3) issues.push(`arrange: row ${i + 1} has ${n} Move buttons, not 3`) })
+    // A real drag: the first row's handle, down past the next two rows.
+    const handle = page.locator('[data-drag-handle]').first()
+    const box = await handle.boundingBox()
+    const rowH = await page.locator('[data-arrange-id]').first().evaluate((r) => r.getBoundingClientRect().height + 8)
+    if (box) {
+      const askedBefore = asked.length
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      for (let k = 1; k <= 8; k++) await page.mouse.move(x, y + (rowH * 2.2 * k) / 8)
+      await page.mouse.up()
+      await page.waitForTimeout(300)
+      const order = await page.evaluate(() => [...document.querySelectorAll('[data-arrange-id]')].map((r) => r.getAttribute('data-arrange-id')))
+      if (order[2] !== got.order[0]) issues.push(`arrange: dragging row 1 down two rows left it at ${order.indexOf(got.order[0]) + 1}`)
+      const saves = asked.slice(askedBefore).filter((a) => a === 'reorderListings').length
+      if (saves !== 1) issues.push(`arrange: a drag saved ${saves} times, not once`)
+      const stuck = await page.evaluate(() => [...document.querySelectorAll('[data-arrange-id]')].filter((r) => r.style.transform).length)
+      if (stuck) issues.push(`arrange: ${stuck} rows still shifted after the drop`)
+    }
+  }
+  if (id === 'listing-sort') {
+    const opts = await page.locator('[role="dialog"] button[aria-pressed]').allTextContents()
+    if (opts.length !== 6) issues.push(`sort: ${opts.length} choices, not 6`)
+    const on = await page.locator('[role="dialog"] button[aria-pressed="true"]').textContent().catch(() => '')
+    if (!/^My order/.test((on || '').trim())) issues.push(`sort: "${on}" is chosen, not My order`)
+  }
+}
+
+/**
  * Controls we look at but never click.
  *
  * Not because they are broken — because clicking them in an audit would push a
@@ -377,6 +485,49 @@ const BULK_NAME = /^Variant name — (shared by|used for) every photo$/
 /** The screens, and how to get to each one. */
 const SCREENS = [
   { id: 'listing-picker', path: '/live-listing', setup: async () => {} },
+  {
+    // Select mode (9 Dec): three listings ticked, the bar up. The sweep then
+    // presses everything, Hide included (it only asks; the question is swept
+    // in listing-hide-confirm).
+    id: 'listing-select',
+    path: '/live-listing',
+    setup: async (page) => {
+      await page.getByRole('button', { name: 'Select', exact: true }).click()
+      const boxes = page.locator('[role="checkbox"][aria-label^="Select "]')
+      for (let i = 0; i < 3; i++) await boxes.nth(i).click()
+      await page.waitForTimeout(150)
+    },
+  },
+  {
+    // The one question before hiding several, over the selection.
+    id: 'listing-hide-confirm',
+    path: '/live-listing',
+    setup: async (page) => {
+      await page.getByRole('button', { name: 'Select', exact: true }).click()
+      const boxes = page.locator('[role="checkbox"][aria-label^="Select "]')
+      for (let i = 0; i < 3; i++) await boxes.nth(i).click()
+      await page.getByRole('button', { name: 'Hide', exact: true }).click()
+      await page.waitForTimeout(150)
+    },
+  },
+  {
+    // Arrange (9 Dec): handles and the Move buttons on every row.
+    id: 'listing-arrange',
+    path: '/live-listing',
+    setup: async (page) => {
+      await page.getByRole('button', { name: 'Arrange', exact: true }).click()
+      await page.waitForTimeout(150)
+    },
+  },
+  {
+    // The sort choices, open.
+    id: 'listing-sort',
+    path: '/live-listing',
+    setup: async (page) => {
+      await page.locator('button[aria-label^="Sort: "]').click()
+      await page.waitForTimeout(150)
+    },
+  },
   {
     id: 'listing-detail',
     path: '/live-listing',
@@ -1230,7 +1381,7 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
         const url = new URL(route.request().url())
         const action = url.searchParams.get('action') ?? ''
         asked.push(action)
-        const body = REPLIES[action]
+        const body = replyFor(action, route.request())
         route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -1410,6 +1561,10 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           // Back to how it loaded, so the sweep below starts from the same page.
           await page.waitForTimeout(1600)
         }
+      }
+
+      if (screen.id.startsWith('listing-') && ['listing-select', 'listing-hide-confirm', 'listing-arrange', 'listing-sort'].includes(screen.id)) {
+        await listOrderCheck(page, screen.id, device, asked, issues)
       }
 
       if (screen.id === 'orders') await skuSummaryCheck(page, device, asked, issues, SHOTS ? `${OUT}/orders-sku-${look}${theme}-${device.name.replace(/\s+/g, '-')}.png` : '')
@@ -3866,6 +4021,117 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'paste')) {
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
           console.log(`ok   ${label}: ${boxes} text boxes keep the long press and 16px type; both Paste buttons paste`)
+        }
+        await context.close()
+      }
+    }
+  }
+}
+
+/**
+ * The Live Listing list's Select, Undo, Arrange and sort, walked through as a
+ * person would (9 Dec), in both looks, day and dark, on an iPhone 15 and an
+ * iPad Pro 11: three ticked and the bar; the question; Hide, then the Undo
+ * toast, and Undo puts the same three back in one call; Arrange with a row
+ * held mid-drag; the sort sheet. LISTORDER_SHOTS=<dir> saves each state at
+ * scale 2, for looking at.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
+  const SHOTS_DIR = process.env.LISTORDER_SHOTS || ''
+  if (SHOTS_DIR) fs.mkdirSync(SHOTS_DIR, { recursive: true })
+  for (const look of ['classic', 'studio']) {
+    for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+      for (const theme of ['day', 'dark']) {
+        const label = `listorder ${look}/${theme}/${device.name}`
+        const issues = []
+        const asked = []
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          let sent = {}
+          try { sent = JSON.parse(route.request().postData() || '{}') } catch { sent = {} }
+          asked.push({ action, sent })
+          const body = replyFor(action, route.request())
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const shot = async (what) => {
+          if (SHOTS_DIR) await page.screenshot({ path: path.join(SHOTS_DIR, `${look}-${theme}-${device.name.replace(/\s+/g, '-')}-${what}.png`) })
+        }
+        try {
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          await page.getByRole('button', { name: 'Select', exact: true }).click()
+          const boxes = page.locator('[role="checkbox"][aria-label^="Select "]')
+          const picked = []
+          for (let i = 0; i < 3; i++) {
+            picked.push(await boxes.nth(i).evaluate((b) => b.closest('[data-arrange-id]').getAttribute('data-arrange-id')))
+            await boxes.nth(i).click()
+          }
+          await page.waitForTimeout(150)
+          await shot('1-selected')
+          const bar = await page.locator('[data-testid="selection-bar"]').textContent()
+          if (!/3 selected/.test(bar)) issues.push(`the bar reads "${bar}"`)
+          await page.getByRole('button', { name: 'Hide', exact: true }).click()
+          await page.waitForTimeout(150)
+          await shot('2-confirm')
+          await page.getByRole('button', { name: 'Hide 3', exact: true }).click()
+          await page.waitForTimeout(400)
+          await shot('3-undo')
+          const hides = asked.filter((a) => a.action === 'hideListings')
+          if (hides.length !== 1) issues.push(`hiding three made ${hides.length} hideListings calls, not 1`)
+          else if (hides[0].sent.listing_ids !== picked.join(',') || hides[0].sent.hidden !== 'true') issues.push(`hideListings sent ${JSON.stringify(hides[0].sent)}, not the three ticked`)
+          const toast = await page.locator('[data-testid="undo-toast"]').textContent().catch(() => '')
+          if (!/3 listings hidden/.test(toast || '')) issues.push(`the toast reads "${toast}"`)
+          const left = await page.locator('[data-arrange-id]').count()
+          await page.getByRole('button', { name: 'Undo', exact: true }).click()
+          await page.waitForTimeout(400)
+          const undo = asked.filter((a) => a.action === 'hideListings')[1]
+          if (!undo || undo.sent.hidden !== 'false' || undo.sent.listing_ids !== picked.join(',')) issues.push(`Undo sent ${JSON.stringify(undo?.sent)}`)
+          if ((await page.locator('[data-arrange-id]').count()) !== left + 3) issues.push('Undo did not bring the three back')
+
+          await page.getByRole('button', { name: 'Arrange', exact: true }).click()
+          await page.waitForTimeout(150)
+          const handle = page.locator('[data-drag-handle]').first()
+          const box = await handle.boundingBox()
+          // Carried just past the middle of the next row, whatever the rows' heights in this look.
+          const past = await page.evaluate(() => {
+            const [a, b] = [...document.querySelectorAll('[data-arrange-id]')].map((r) => r.getBoundingClientRect())
+            return b.top + b.height / 2 - (a.top + a.height / 2) + 14
+          })
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+          await page.mouse.down()
+          for (let k = 1; k <= 6; k++) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + (k * past) / 6)
+          await page.waitForTimeout(200)
+          await shot('4-arrange-drag')
+          const shifted = await page.evaluate(() => [...document.querySelectorAll('[data-arrange-id]')].filter((r) => r.style.transform).length)
+          if (shifted < 2) issues.push(`mid-drag, ${shifted} rows moved (the carried one and the one it passed)`)
+          await page.mouse.up()
+          await page.waitForTimeout(200)
+          await page.getByRole('button', { name: 'Done', exact: true }).click()
+          await page.locator('button[aria-label^="Sort: "]').click()
+          await page.waitForTimeout(150)
+          await shot('5-sort')
+          await page.getByRole('button', { name: /^Title A–Z/ }).click()
+          await page.waitForTimeout(150)
+          const titles = await page.locator('[data-arrange-id]').evaluateAll((rows) => rows.map((r) => r.getAttribute('data-arrange-id')))
+          const want = ['1734900000000000012', '1734900000000000011', '1734900000000000010']
+          if (titles.slice(0, 3).join() !== want.join()) issues.push(`Title A–Z put ${titles.slice(0, 3).join(', ')} first, not (A), (B2), (B10)`)
+          await shot('6-sorted-title')
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: select 3, one hide call, Undo in one call, drag, sort by title`)
         }
         await context.close()
       }

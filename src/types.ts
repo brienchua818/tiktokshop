@@ -43,6 +43,11 @@ export interface Listing {
   /** Taken off the Live Listing list (not off TikTok), and by whom. Blank when shown. */
   hidden_at?: string | null
   hidden_by?: string | null
+  /**
+   * The team's shared order (9 Dec): smaller is higher, blank = never placed
+   * (added since the last arrange, so on top). Absent from an older backend.
+   */
+  position?: number | string | null
 }
 
 export type DraftStatus = 'queued' | 'uploading' | 'pushed' | 'failed'

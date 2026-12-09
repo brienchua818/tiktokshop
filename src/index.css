@@ -975,6 +975,21 @@ html.wp-open .wp-sheet-spacer {
   max-width: min(26rem, max(8rem, 80dvh - 6rem));
 }
 
+/*
+ * The Live Listing list's Arrange (9 Dec). The row being carried rides above
+ * the others with the accent round it; while carrying, nothing on the page
+ * gets text-selected by the finger and the cursor stays a closed hand.
+ */
+[data-arrange-id][data-dragging='true'] {
+  border-color: var(--color-accent);
+  box-shadow: 0 10px 24px -8px rgb(0 0 0 / 0.4);
+}
+:root[data-arranging] {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: grabbing;
+}
+
 /* ===========================================================================
    Studio iPad: the Listing screen on a landscape iPad on a stand beside the
    camera, as in the iPad design (1194 x 834, 30 Nov).
@@ -1067,4 +1082,5 @@ html.wp-open .wp-sheet-spacer {
     overflow: visible;
   }
 }
+
 

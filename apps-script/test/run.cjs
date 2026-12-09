@@ -205,6 +205,7 @@ const sandbox = stubs + src + `
     costIndex_, costTotal_, listingCost_, applyCosts_, summaryCostCurrencies_,
     currentIdentifiers_, withCurrentIdentifier_,
     SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, COST_CURRENCIES, COST_CURRENCY_PROBLEM, costFields_, validateCost_, setListingHidden_, addListing_,
+    setListingsHidden_, listingIdList_, listingOrder_, applyListingMoves_, reorderListings_, listingStockFigures_, LOW_STOCK_AT, HIDE_BATCH_MAX,
     ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
     reserveIdentifier_,
     listingTopRows_, safeName_,
@@ -9750,8 +9751,8 @@ function describe_hideListing() {
     { listing_id: '1002', shop_id: 'HZ', brand: 'HOUZE', product_name: 'Lamps', created_at: '2026-11-02T00:00:00Z' },
   ]
 
-  check('the Listings tab has the two new columns at its end', () => {
-    eq(H.slice(-2), ['hidden_at', 'hidden_by'])
+  check('the Listings tab has the two hidden columns, then position, at its end', () => {
+    eq(H.slice(-3), ['hidden_at', 'hidden_by', 'position'])
   })
 
   check('hiding writes only hidden_at and hidden_by, on the right row', () => {
@@ -9789,6 +9790,209 @@ function describe_hideListing() {
     eq(out.hidden_at, '')
     eq(out.listing_id, '1001')
   })
+}
+
+// ---------------------------------------------------------------------------
+// Several listings off the list at once, and the team's shared order (Brien,
+// 9 Dec). Through route_, against a Listings tab with the real columns, so the
+// cells written and the Log lines are read off what happened.
+// ---------------------------------------------------------------------------
+console.log('\nhiding several listings, and the shared order')
+describe_listingBatch()
+function describe_listingBatch() {
+  const H = gs.__realHeaders['Listings']
+  const savedSheet = gs.__getSheetImpl()
+  let rows, writes, logs, failRow
+  const install = (seed) => {
+    rows = seed.map((r) => H.map((h) => (r[h] === undefined ? '' : r[h])))
+    writes = []
+    logs = []
+    failRow = -1
+    gs.__setHeaders('Listings', H)
+    gs.__setSheetImpl((name) => {
+      if (name === 'Log') return { appendRow: (r) => logs.push(r), getLastRow: () => logs.length + 1 }
+      return {
+        getLastRow: () => rows.length + 1,
+        getRange: (r, c, nr, nc) => ({
+          getValues: () => rows.map((x) => x.slice()),
+          setValue: (v) => { writes.push([r, c, [[v]]]); rows[r - 2][c - 1] = v },
+          setValues: (vs) => {
+            if (r - 2 === failRow) throw new Error('Service Spreadsheets timed out')
+            writes.push([r, c, vs])
+            vs.forEach((line, i) => line.forEach((v, j) => { rows[r - 2 + i][c - 1 + j] = v }))
+          },
+          clearContent: () => {}, setFontWeight() { return this },
+        }),
+      }
+    })
+    gs.invalidateRead_()
+  }
+  const col = (h) => H.indexOf(h) + 1
+  const cell = (id, h) => rows.find((x) => x[0] === id)[col(h) - 1]
+  const user = { name: 'Ela', email: 'ela@example.com', role: 'lister' }
+  const call = (action, params, body) => JSON.parse(gs.route_(action, params, body || {}, user).text)
+  const L = (id, extra) => Object.assign({ listing_id: id, shop_id: 'HZ', brand: 'HOUZE', product_name: 'P' + id }, extra)
+  const seed = [
+    L('1001', { created_at: '2026-11-01T00:00:00Z' }),
+    L('1002', { created_at: '2026-11-02T00:00:00Z' }),
+    L('1003', { created_at: '2026-11-03T00:00:00Z', hidden_at: '2026-11-29T01:00:00Z', hidden_by: 'Judy' }),
+    L('2001', { shop_id: 'TM', brand: 'Table Matters', created_at: '2026-11-04T00:00:00Z' }),
+  ]
+
+  check('hideListings: one request hides each listing, writing only its two hidden cells, one Log line each', () => {
+    install(seed)
+    const out = call('hideListings', { listing_ids: '1001,1002', hidden: 'true' })
+    eq(out.changed, 2)
+    eq(out.failed, 0)
+    eq(out.results.map((r) => [r.listing_id, r.ok, r.hidden_by]), [['1001', true, 'Ela'], ['1002', true, 'Ela']])
+    eq(writes.map((w) => [w[0], w[1], w[2][0].length]), [[2, col('hidden_at'), 2], [3, col('hidden_at'), 2]])
+    eq(isNaN(Date.parse(cell('1001', 'hidden_at'))), false)
+    eq(cell('1001', 'product_name'), 'P1001', 'nothing else on the row')
+    eq(logs.map((l) => [l[2], l[5]]), [['hide_listing', 'ok'], ['hide_listing', 'ok']])
+    eq(/1001 "P1001" \(one of 2\)/.test(logs[0][4]), true)
+  })
+
+  check('hideListings is idempotent: a listing already hidden is left alone and reported unchanged', () => {
+    install(seed)
+    const out = call('hideListings', { listing_ids: '1003' }, { hidden: 'true' })
+    eq(out.changed, 0)
+    eq(out.results[0].unchanged, true)
+    eq(out.results[0].hidden_by, 'Judy')
+    eq(cell('1003', 'hidden_at'), '2026-11-29T01:00:00Z', 'the original time stands')
+    eq(writes.length, 0)
+    eq(logs.length, 0)
+    // The same request twice: the second changes nothing.
+    install(seed)
+    call('hideListings', { listing_ids: '1001' }, { hidden: 'true' })
+    const firstAt = cell('1001', 'hidden_at')
+    const again = call('hideListings', { listing_ids: '1001' }, { hidden: 'true' })
+    eq(again.results[0].unchanged, true)
+    eq(cell('1001', 'hidden_at'), firstAt)
+  })
+
+  check('hideListings with hidden=false puts them back (the Undo), blanking both cells', () => {
+    install(seed)
+    const out = call('hideListings', {}, { listing_ids: ['1003', '1001'], hidden: 'false' })
+    eq(out.results.map((r) => [r.listing_id, r.ok, !!r.unchanged]), [['1003', true, false], ['1001', true, true]])
+    eq([cell('1003', 'hidden_at'), cell('1003', 'hidden_by')], ['', ''])
+    eq(logs.map((l) => l[2]), ['show_listing'])
+  })
+
+  check('hideListings reports a failure per listing and still does the rest', () => {
+    install(seed)
+    failRow = 1 // 1002's row refuses the write
+    const out = call('hideListings', { listing_ids: '9999,1002,1001' }, { hidden: 'true' })
+    eq(out.results.map((r) => [r.listing_id, r.ok, r.code || '']), [['9999', false, 'TS-SHT-20'], ['1002', false, 'TS-SHT-16'], ['1001', true, '']])
+    eq(out.changed, 1)
+    eq(out.failed, 2)
+    eq(cell('1001', 'hidden_by'), 'Ela')
+    eq(cell('1002', 'hidden_at'), '')
+    eq(logs.map((l) => l[5]), ['ok', 'error', 'error'])
+  })
+
+  check('hideListings refuses no ids, and too many, before writing anything', () => {
+    install(seed)
+    let code = ''
+    try { call('hideListings', { listing_ids: ' , ' }, {}) } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-14', 'through route_ too')
+    try { gs.setListingsHidden_('', true, 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-14')
+    try { gs.setListingsHidden_(Array.from({ length: gs.HIDE_BATCH_MAX + 1 }, (_, i) => String(i)), true, 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-15')
+    eq(writes.length, 0)
+    eq(gs.listingIdList_(' 1, 2,1,,3 '), ['1', '2', '3'])
+  })
+
+  check('the shared order: never-placed listings on top, newest first; then by position', () => {
+    const rowsIn = [
+      { listing_id: 'A', created_at: '2026-11-01T00:00:00Z', position: 2 },
+      { listing_id: 'B', created_at: '2026-11-02T00:00:00Z', position: 1 },
+      { listing_id: 'C', created_at: new Date('2026-11-05T00:00:00Z'), position: '' },
+      { listing_id: 'D', created_at: '2026-11-04T00:00:00Z', position: '' },
+      { listing_id: 'E', created_at: '2026-11-03T00:00:00Z', position: 2 },
+    ]
+    eq(gs.listingOrder_(rowsIn).map((r) => r.listing_id), ['C', 'D', 'B', 'E', 'A'])
+  })
+
+  check('moves apply by neighbour: after, then before, then left where it is', () => {
+    const o = ['A', 'B', 'C', 'D', 'E']
+    eq(gs.applyListingMoves_(o, [{ id: 'D', after: '' }]), ['D', 'A', 'B', 'C', 'E'])
+    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'C', before: 'D' }]), ['B', 'C', 'A', 'D', 'E'])
+    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'GONE', before: 'E' }]), ['B', 'C', 'D', 'A', 'E'])
+    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'GONE', before: '' }]), ['B', 'C', 'D', 'E', 'A'])
+    eq(gs.applyListingMoves_(o, [{ id: 'A', after: 'GONE', before: 'GONE' }]), o)
+    eq(gs.applyListingMoves_(o, [{ id: 'ZZ', after: '' }]), o)
+    eq(o, ['A', 'B', 'C', 'D', 'E'], 'the input is not changed')
+  })
+
+  check('two phones arranging at once: the second move merges with the first rather than overwriting it', () => {
+    const start = ['A', 'B', 'C', 'D', 'E']
+    // Phone 1 moved E to the top and saved. Phone 2, still looking at `start`,
+    // moved B to between C and D.
+    const afterPhone1 = gs.applyListingMoves_(start, [{ id: 'E', after: '' }])
+    const merged = gs.applyListingMoves_(afterPhone1, [{ id: 'B', after: 'C', before: 'D' }])
+    eq(merged, ['E', 'A', 'C', 'B', 'D'], 'E stays on top, B lands between C and D')
+    // The neighbours no longer agree (phone 1 moved D away): the one above
+    // wins, so B still lands straight after C.
+    const dMoved = gs.applyListingMoves_(start, [{ id: 'D', after: '' }])
+    eq(gs.applyListingMoves_(dMoved, [{ id: 'B', after: 'C', before: 'D' }]), ['D', 'A', 'C', 'B', 'E'])
+  })
+
+  check('reorderListings: applies the moves to the order as it is now, renumbers the shop 1..n, one write, one Log line per move', () => {
+    install([
+      L('1001', { created_at: '2026-11-01T00:00:00Z', position: 1 }),
+      L('1002', { created_at: '2026-11-02T00:00:00Z', position: 2 }),
+      L('2001', { shop_id: 'TM', brand: 'Table Matters', created_at: '2026-11-04T00:00:00Z', position: 7 }),
+      L('1003', { created_at: '2026-11-03T00:00:00Z', position: 3, hidden_at: '2026-11-29T01:00:00Z' }),
+      // Added since the last arrange: on top.
+      L('1004', { created_at: '2026-12-01T00:00:00Z' }),
+    ])
+    const out = call('reorderListings', { shop_id: 'HZ' }, { moves: JSON.stringify([{ id: '1001', after: '1002', before: '1003' }]) })
+    eq(out.order, ['1004', '1002', '1001', '1003'])
+    eq(out.moved, 1)
+    eq(writes.length, 1, 'the position column in one call')
+    eq([writes[0][0], writes[0][1]], [2, col('position')])
+    eq(['1001', '1002', '2001', '1003', '1004'].map((id) => cell(id, 'position')), [3, 2, 7, 4, 1])
+    eq(logs.map((l) => [l[2], l[3]]), [['reorder_listing', 'HOUZE']])
+    eq(/1001 "P1001": 2 -> 3 of 4/.test(logs[0][4]), true)
+  })
+
+  check('reorderListings sent twice gives the same order and writes nothing the second time', () => {
+    install([L('1001', { created_at: '2026-11-01T00:00:00Z', position: 1 }), L('1002', { created_at: '2026-11-02T00:00:00Z', position: 2 })])
+    const moves = [{ id: '1002', after: '' }]
+    eq(call('reorderListings', { shop_id: 'HZ', moves: JSON.stringify(moves) }).order, ['1002', '1001'])
+    const n = writes.length
+    eq(call('reorderListings', { shop_id: 'HZ', moves: JSON.stringify(moves) }).order, ['1002', '1001'])
+    eq(writes.length, n)
+  })
+
+  check('reorderListings refuses an unknown shop or no moves, writing nothing', () => {
+    install(seed)
+    let code = ''
+    try { gs.reorderListings_('NOPE', [{ id: '1001', after: '' }], 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-17')
+    try { gs.reorderListings_('HZ', '[]', 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-18')
+    try { gs.reorderListings_('HZ', 'not json', 'Ela') } catch (e) { code = gs.codeOf_(e) }
+    eq(code, 'TS-SHT-21')
+    eq(writes.length, 0)
+  })
+
+  check('stock per listing from a product read: units left, variations, low and out', () => {
+    const sku = (q) => ({ inventory: [{ warehouse_id: 'W', quantity: q }] })
+    eq(gs.listingStockFigures_([sku(0), sku(2), sku(3), sku(10)]), { left: 15, variations: 4, low: 2, out: 1 })
+    eq(gs.listingStockFigures_([]), null)
+    eq(gs.listingStockFigures_(undefined), null)
+    eq(gs.LOW_STOCK_AT, 2)
+  })
+
+  check('hideListings and reorderListings are write actions, held under the lock and never replayed', () => {
+    const api = fs.readFileSync(path.join(DIR, 'Api.gs'), 'utf8')
+    eq(/hideListings: 1/.test(api) && /reorderListings: 1/.test(api), true)
+  })
+
+  gs.__setSheetImpl(savedSheet)
+  gs.invalidateRead_()
 }
 
 // ---------------------------------------------------------------------------

@@ -57,14 +57,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:792 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:799 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:816 | No such user: |
+| `TS-API-01` | Api.gs:815 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:822 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:839 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:795 | No email given, so there is nobody to change. |
-| `TS-API-06` | Api.gs:179 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:703 | Client upload trouble: |
-| `TS-API-08` | Api.gs:683 | clientLog needs a list of entries. |
+| `TS-API-05` | Api.gs:818 | No email given, so there is nobody to change. |
+| `TS-API-06` | Api.gs:184 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-API-07` | Api.gs:726 | Client upload trouble: |
+| `TS-API-08` | Api.gs:706 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-CST-01` | Product.gs:3938 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
 | `TS-CST-02` | Product.gs:3944 | Cost not saved: Nothing was changed. |
@@ -238,14 +238,21 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-45` | Product.gs:2602 | TikTok refused SKU on (not recognised as a SKU limit ; a code about the SKU itself, so final ; this listing treated as full at ): / raw |
 | `TS-PRD-46` | Product.gs:2554 | TikTok refused a -character variant name on : / raw |
 | `TS-SEQ-01` | Product.gs:4065 | An identifier has to be reserved against a listing. |
-| `TS-SHT-01` | Sheet.gs:482 | Unknown shop: |
-| `TS-SHT-04` | Sheet.gs:840 | SKU cache unavailable for : |
-| `TS-SHT-05` | Sheet.gs:858 | Could not cache SKUs for : |
-| `TS-SHT-06` | Sheet.gs:952 | No column called on |
-| `TS-SHT-07` | Sheet.gs:632 | Unknown shop: |
-| `TS-SHT-08` | Sheet.gs:655 | : could not read listing names from TikTok: |
-| `TS-SHT-12` | Sheet.gs:528 | Which listing? No listing id was sent. |
-| `TS-SHT-13` | Sheet.gs:535 | Listing is not on the app\'s list. |
+| `TS-SHT-01` | Sheet.gs:490 | Unknown shop: |
+| `TS-SHT-04` | Sheet.gs:1120 | SKU cache unavailable for : |
+| `TS-SHT-05` | Sheet.gs:1138 | Could not cache SKUs for : |
+| `TS-SHT-06` | Sheet.gs:1232 | No column called on |
+| `TS-SHT-07` | Sheet.gs:899 | Unknown shop: |
+| `TS-SHT-08` | Sheet.gs:931 | : could not read listing names from TikTok: |
+| `TS-SHT-12` | Sheet.gs:536 | Which listing? No listing id was sent. |
+| `TS-SHT-13` | Sheet.gs:543 | Listing is not on the app\'s list. |
+| `TS-SHT-14` | Sheet.gs:583 | Which listings? No listing ids were sent. |
+| `TS-SHT-15` | Sheet.gs:585 | listings at once is more than . Nothing was changed. |
+| `TS-SHT-17` | Sheet.gs:743 | Unknown shop: |
+| `TS-SHT-18` | Sheet.gs:750 | No move was sent, so nothing was changed. |
+| `TS-SHT-19` | Sheet.gs:752 | moves at once is more than . Nothing was changed. |
+| `TS-SHT-20` | Sheet.gs:602 | Non-fatal reason attached to a result (see the line). |
+| `TS-SHT-21` | Sheet.gs:747 | The new order could not be read, so nothing was changed. |
 | `TS-SIS-01` | Sister.gs:537 | Script Property is not 64 hex characters, so it is not a sister-deploy key. It is never replaced by itself. To recover: delete that property by hand (Project Settings > Script Properties). The next run makes a new key, w… |
 | `TS-SIS-02` | Sister.gs:648 | Non-fatal reason attached to a result (see the line). |
 | `TS-SIS-03` | Sister.gs:968 | The blob is not base64: |

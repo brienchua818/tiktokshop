@@ -45,7 +45,7 @@ import {
   validatePrice,
   type CostCurrency,
 } from '../lib/tiktok-rules'
-import CostField, { rememberedCostCurrency } from './CostField'
+import CostField, { rememberedCostCurrency, usableCostCurrency } from './CostField'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 import PhotoViewer from '../ui/PhotoViewer'
@@ -1673,7 +1673,7 @@ export function StockSheet({
    */
   const [costText, setCostText] = useState(v.cost ?? '')
   const [costCurrency, setCostCurrency] = useState<CostCurrency>(
-    v.cost ? costCurrencyOf(v.cost_currency) : rememberedCostCurrency(),
+    v.cost ? costCurrencyOf(v.cost_currency) : usableCostCurrency(rememberedCostCurrency()),
   )
   const [confirming, setConfirming] = useState(false)
   /** Between two tries of a busy write: nothing is in flight, so it may be closed. */

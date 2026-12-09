@@ -103,6 +103,8 @@ describe('Bulk Add cost', () => {
 
   it('saves a CNY cost as CNY on every variation (9 Dec), and remembers CNY on the phone', async () => {
     localStorage.clear()
+    // The backend has said it takes CNY (cost_currencies, 9 Dec).
+    localStorage.setItem('tikshop:cost-currencies', 'SGD,USD,CNY')
     const el = await render(true)
     const cny = [...el.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Cost currency"] button')].find(
       (b) => b.textContent === 'CNY',

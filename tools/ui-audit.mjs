@@ -149,7 +149,7 @@ const REPLIES = {
   allowance: { used: 88, cap: 1000, remaining: 912, tracked: true },
   listingState: {
     listing_id: '1734903629786286062', title: 'HOUZE x Table Matters - I12 Clearance Sale',
-    product_status: 'ACTIVATE', audit_reasons: [], variations_on_tiktok: 3, max_skus: 100, removed_count: 1, cost_supported: true,
+    product_status: 'ACTIVATE', audit_reasons: [], variations_on_tiktok: 3, max_skus: 100, removed_count: 1, cost_supported: true, cost_currencies: ['SGD', 'USD', 'CNY'],
     checked_at: new Date().toISOString(),
     variants: [
       variant(),

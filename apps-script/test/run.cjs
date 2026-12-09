@@ -8522,6 +8522,8 @@ const PRICE_CASES = [
     eq(by('9004').price, '30.00', 'Seller Center, in review: the only price there is')
     // The phone shows the cost box only when it sees this (29 Nov).
     eq(st.cost_supported, true)
+    // And which currencies, so the phone offers CNY only to a backend that takes it (9 Dec).
+    eq(JSON.stringify(st.cost_currencies), JSON.stringify(['SGD', 'USD', 'CNY']))
     eq(st.variants.filter((v) => !v.external).every((v) => typeof v.push_key === 'string'), true, 'every row of ours says which push recorded it')
   })
 

@@ -1286,6 +1286,9 @@ function listingState_(listingId) {
     // only when it sees this, so a cost is never typed into a backend that
     // would drop it (the app deploys on push; the backend waits for a paste).
     cost_supported: true,
+    // And in which currencies. The phone offers CNY only when it sees CNY
+    // here, for the same reason (9 Dec): an older backend drops a CNY cost.
+    cost_currencies: Object.keys(COST_CURRENCIES),
     /**
      * What is ON the listing. Removed variations are counted, not carried.
      *

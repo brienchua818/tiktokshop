@@ -362,6 +362,8 @@ export interface ListingState {
    * backend, which would drop a cost without a word, so no cost box then.
    */
   cost_supported?: boolean
+  /** The cost currencies this backend stores (9 Dec, with CNY). Absent from an older one: SGD and USD only. */
+  cost_currencies?: string[]
   /** This shop's variation cap (150 tried, or learned from TikTok's refusal). */
   max_skus: number
   /**

@@ -174,6 +174,8 @@ for (const skin of ['studio', 'classic'] as Skin[]) {
     })
 
     it('a cost in CNY (9 Dec) is sent as CNY and said as CN¥', async () => {
+      // The backend has said it takes CNY (cost_currencies, 9 Dec).
+      localStorage.setItem('tikshop:cost-currencies', 'SGD,USD,CNY')
       ctl.setCost.mockResolvedValue({
         identifier: 'E12', before_cost: '4.20', before_currency: 'SGD', cost: '21.84', cost_currency: 'CNY',
       })

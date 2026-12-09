@@ -14,7 +14,6 @@ import {
   DEFAULT_DIMENSIONS,
   VALUE_NAME_PROVEN,
   PREFIX_MAX,
-  COST_CURRENCIES,
 } from '../lib/tiktok-rules'
 import { toBase64 } from '../lib/bytes'
 import { allDrafts, enqueue, isStuck, removeDraft } from '../offline/queue'
@@ -22,7 +21,7 @@ import type { QueuedDraft } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
-import CostField, { useCost, useCostSupported } from './CostField'
+import CostField, { useCost, useCostCurrenciesFromRead, useCostSupported, useOfferedCostCurrencies } from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { rememberLiveListing } from '../live-sales/liveListing'
@@ -219,6 +218,8 @@ export default function ListingDetail({
   const next = pickNext(claimed, local)
   // A read says so; until one comes back, what the last one said.
   const costSupported = useCostSupported(live ? live.cost_supported === true : undefined)
+  // Which currencies it takes: CNY only once the backend says so (9 Dec).
+  useCostCurrenciesFromRead(live ? (live.cost_currencies ?? []) : undefined)
 
   // One claim per listing and prefix, and a fresh one after each SKU is saved.
   // Not before the prefix is seeded: a claim for the default 'A' on a BRI
@@ -665,6 +666,7 @@ function SkuForm({
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const unitCost = useCost()
+  const costCurrencies = useOfferedCostCurrencies()
   // The photo, base64-encoded once when it is taken. Encoding here rather
   // than at push time means the cost is paid while the operator is still
   // framing the next product, not while they are waiting for a queue to drain.
@@ -1197,7 +1199,7 @@ function SkuForm({
           </p>
           {costSupported && (
             <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-[12px] bg-sunken border border-line p-0.5">
-              {COST_CURRENCIES.map((c) => (
+              {costCurrencies.map((c) => (
                 <button
                   key={c}
                   type="button"

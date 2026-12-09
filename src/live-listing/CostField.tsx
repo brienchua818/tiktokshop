@@ -324,16 +324,19 @@ export function MixedCurrencyNote({
 
 /** The currency picker and the cost, kept together so a figure never loses its currency. */
 export function useCost() {
-  const [cost, setCost] = useState('')
+  const [cost, setCostState] = useState('')
   // Kept as remembered, used only if offered: a read that brings CNY back
   // brings the remembered CNY back with it.
   const [chosen, setCurrencyState] = useState<CostCurrency>(rememberedCostCurrency)
-  const currency = usableCostCurrency(chosen, useOfferedCostCurrencies())
-  const setCurrency = (c: CostCurrency) => {
-    setCurrencyState(c)
-    rememberCostCurrency(c)
-  }
-  const { confirm, question } = useCurrencyQuestion()
+  /**
+   * The currency of a cost copied from the previous variation, shown only
+   * while that box holds a figure. It is not this phone's choice: once the
+   * box is emptied (by hand, or by the save that clears it) the form is back
+   * on `chosen`, so the next variant's cost is never saved in a currency
+   * nobody picked for it (review, 9 Dec).
+   */
+  const [copiedCurrency, setCopiedCurrency] = useState<CostCurrency | null>(null)
+  const currency = usableCostCurrency(copiedCurrency ?? chosen, useOfferedCostCurrencies())
   /**
    * A cost copied from the previous variation with its currency ("use
    * previous", 9 Dec). Its currency was chosen when that variation was
@@ -342,10 +345,23 @@ export function useCost() {
    * still gets the question.
    */
   const copied = useRef<{ cost: string; currency: CostCurrency } | null>(null)
+  const setCost = useCallback((v: string) => {
+    setCostState(v)
+    if (!v.trim()) {
+      copied.current = null
+      setCopiedCurrency(null)
+    }
+  }, [])
+  const setCurrency = (c: CostCurrency) => {
+    setCopiedCurrency(null)
+    setCurrencyState(c)
+    rememberCostCurrency(c)
+  }
+  const { confirm, question } = useCurrencyQuestion()
   const copyCost = useCallback((amount: string, c: CostCurrency) => {
     copied.current = { cost: amount.trim(), currency: c }
-    setCost(amount)
-    setCurrencyState(c)
+    setCostState(amount)
+    setCopiedCurrency(c)
   }, [])
   /**
    * The currency to save `cost` in: the one shown when this phone has chosen
@@ -356,7 +372,11 @@ export function useCost() {
     if (!cost.trim()) return currency
     if (copied.current && copied.current.cost === cost.trim() && copied.current.currency === currency) return currency
     const c = await confirm(currency, cost)
-    if (c) setCurrencyState(c)
+    if (c) {
+      // The question's answer is this phone's choice, and outranks a copied one.
+      setCopiedCurrency(null)
+      setCurrencyState(c)
+    }
     return c
   }, [confirm, cost, currency])
   return { cost, setCost, currency, setCurrency, copyCost, confirmCurrency, currencyQuestion: question }

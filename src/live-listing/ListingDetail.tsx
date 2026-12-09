@@ -39,6 +39,7 @@ import type { EarlierName } from '../wordpad/WordPad'
 import { stripIdentifier } from '../wordpad/identifier'
 import { WORDPAD_ON } from '../wordpad/flag'
 import DraftQueue from './DraftQueue'
+import { showsOriginalTotal } from './reconcile'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
 import BulkAdd, { type BulkDetails } from './BulkAdd'
@@ -49,6 +50,8 @@ import {
   costHint,
   detailsOf,
   fillPad,
+  roomForFigure,
+  useBoxWidth,
   offerCostFill,
   offerFill,
   PrevFillButton,
@@ -270,25 +273,40 @@ export default function ListingDetail({
   }, [drafts, live])
   /**
    * This listing's variations' price, stock and cost, oldest first, for the
-   * forms' "use previous" buttons (Brien, 9 Dec). Ordered as earlierNames,
-   * this phone's drafts first; a live row's stock is what it has had in all
-   * (stock_total: available plus sold), none when TikTok has not said.
+   * forms' "use previous" buttons (Brien, 9 Dec). Ordered as earlierNames.
+   *
+   * For a variation that is both this phone's (pushed) draft and a live row,
+   * the live row's price and cost win: Edit cost and the Stock sheet change
+   * the live row only, and a corrected figure must not be undone by copying
+   * the draft's old one onto the next variant (review, 9 Dec). Stock is the
+   * live row's total (available plus sold) only when TikTok has said one
+   * above 0, as showsOriginalTotal; else the draft's, else none, so the
+   * button never offers a stock the form refuses (STOCK_MIN 1).
    */
   const earlierDetails = useMemo((): PrevDetails[] => {
-    const rows: { d: PrevDetails; at: number; seq: number }[] = []
-    const seen = new Set<string>()
+    const rows = new Map<string, { d: PrevDetails; at: number; seq: number }>()
     const add = (d: PrevDetails, createdAt: string) => {
       const key = d.identifier.trim().toUpperCase()
-      if (!key || seen.has(key)) return
-      seen.add(key)
-      rows.push({ d, at: Date.parse(createdAt) || 0, seq: parseIdentifier(d.identifier)?.seq ?? 0 })
+      if (!key || rows.has(key)) return
+      rows.set(key, { d, at: Date.parse(createdAt) || 0, seq: parseIdentifier(d.identifier)?.seq ?? 0 })
     }
     for (const d of drafts) add(detailsOf(d), d.created_at)
     for (const v of live?.variants ?? []) {
-      if (!v.removed) add(detailsOf({ ...v, stock: v.stock_total }), v.created_at)
+      if (v.removed) continue
+      const fromLive = detailsOf({ ...v, stock: showsOriginalTotal(v) ? v.stock_total : null })
+      const row = rows.get(v.identifier.trim().toUpperCase())
+      if (row) {
+        row.d = {
+          ...fromLive,
+          identifier: row.d.identifier,
+          price: fromLive.price || row.d.price,
+          stock: fromLive.stock || row.d.stock,
+          // A backend that keeps no cost says none: the draft's stands.
+          ...(fromLive.cost ? {} : { cost: row.d.cost, currency: row.d.currency }),
+        }
+      } else add(fromLive, v.created_at)
     }
-    rows.sort((a, b) => a.at - b.at || a.seq - b.seq)
-    return rows.map((r) => r.d)
+    return [...rows.values()].sort((a, b) => a.at - b.at || a.seq - b.seq).map((r) => r.d)
   }, [drafts, live])
   /**
    * The currencies this listing's costs are in, most common first, for the
@@ -736,6 +754,10 @@ function SkuForm({
   const priceInput = useRef<HTMLInputElement | null>(null)
   const stockInput = useRef<HTMLInputElement | null>(null)
   const costInput = useRef<HTMLInputElement | null>(null)
+  // Each box's width, so a box too narrow for a chip's figure gets the icon alone.
+  const priceWidth = useBoxWidth(priceInput)
+  const stockWidth = useBoxWidth(stockInput)
+  const costWidth = useBoxWidth(costInput)
   const showPrevPrice = !!prev && offerFill(prev.price, price)
   const showPrevStock = !!prev && offerFill(prev.stock, stock)
   const showPrevCost = costSupported && offerCostFill(prev, unitCost.cost, unitCost.currency, costCurrencies)
@@ -750,6 +772,7 @@ function SkuForm({
           onFill={() => setPrice(prev.price)}
           tone={tone}
           typed={price}
+          width={priceWidth}
         />
       ) : null,
     stock:
@@ -761,6 +784,7 @@ function SkuForm({
           onFill={() => setStock(prev.stock)}
           tone={tone}
           typed={stock}
+          width={stockWidth}
         />
       ) : null,
     cost:
@@ -776,6 +800,7 @@ function SkuForm({
           }}
           tone={tone}
           typed={unitCost.cost}
+          width={costWidth}
         />
       ) : null,
   })
@@ -1272,7 +1297,7 @@ function SkuForm({
                 placeholder="18.90"
                 aria-label="Price in Singapore dollars"
                 className={fills.price ? `${field} placeholder:text-transparent` : field}
-                style={fills.price && prev ? { paddingRight: fillPad(prev.price, price) } : undefined}
+                style={fills.price && prev ? { paddingRight: fillPad(prev.price, price, priceWidth) } : undefined}
               />
               {fills.price}
             </div>
@@ -1288,7 +1313,7 @@ function SkuForm({
                 placeholder="e.g. 4"
                 aria-label="Stock"
                 className={fills.stock ? `${field} placeholder:text-transparent` : field}
-                style={fills.stock && prev ? { paddingRight: fillPad(prev.stock, stock) } : undefined}
+                style={fills.stock && prev ? { paddingRight: fillPad(prev.stock, stock, stockWidth) } : undefined}
               />
               {fills.stock}
             </div>
@@ -1311,7 +1336,7 @@ function SkuForm({
                   placeholder="optional"
                   aria-label={`Cost (optional), in ${unitCost.currency}`}
                   className={fills.cost ? `${field} placeholder:text-transparent` : field}
-                  style={fills.cost && prev ? { paddingRight: fillPad(costHint(prev), unitCost.cost) } : undefined}
+                  style={fills.cost && prev ? { paddingRight: fillPad(costHint(prev), unitCost.cost, costWidth) } : undefined}
                 />
                 {fills.cost}
               </div>
@@ -1501,8 +1526,12 @@ function SkuForm({
             onChange={(e) => setPrice(e.target.value)}
             placeholder="Price"
             aria-label="Price in Singapore dollars"
-            className="w-full bg-sunken border border-line rounded-lg pl-7 pr-3 h-11 text-sm text-fg outline-none focus:border-accent"
-            style={fills.price && prev ? { paddingRight: fillPad(prev.price, price) } : undefined}
+            // While the chip shows its figure, the figure says what goes here,
+            // as in Studio: a placeholder cut to "Pric" beside it says nothing.
+            className={`w-full bg-sunken border border-line rounded-lg pl-7 pr-3 h-11 text-sm text-fg outline-none focus:border-accent${
+              fills.price && prev && roomForFigure(prev.price, priceWidth) ? ' placeholder:text-transparent' : ''
+            }`}
+            style={fills.price && prev ? { paddingRight: fillPad(prev.price, price, priceWidth) } : undefined}
           />
           {/* "Use previous", inside the box as "Same" is (Brien, 9 Dec). */}
           {fills.price}
@@ -1516,7 +1545,7 @@ function SkuForm({
             placeholder="Stock"
             aria-label="Stock"
             className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
-            style={fills.stock && prev ? { paddingRight: fillPad(prev.stock, stock) } : undefined}
+            style={fills.stock && prev ? { paddingRight: fillPad(prev.stock, stock, stockWidth) } : undefined}
           />
           {fills.stock}
         </div>
@@ -1529,7 +1558,7 @@ function SkuForm({
           currency={unitCost.currency}
           onCurrency={unitCost.setCurrency}
           inputRef={costInput}
-          fill={fills.cost && prev ? { button: fills.cost, pad: fillPad(costHint(prev), unitCost.cost) } : undefined}
+          fill={fills.cost && prev ? { button: fills.cost, pad: fillPad(costHint(prev), unitCost.cost, costWidth) } : undefined}
         />
       )}
       {costSupported && (

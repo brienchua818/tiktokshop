@@ -3390,7 +3390,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'repeat')) {
 if (!ROTATION_ONLY && (!ONLY || ONLY === 'listing-prevfill')) {
   for (const look of ['classic', 'studio']) {
     for (const theme of ['dark', 'day']) {
-      for (const device of [{ name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
+      for (const device of [{ name: 'Phone 320', width: 320, height: 568 }, { name: 'iPhone 15', width: 393, height: 852 }, { name: 'iPad Pro 11', width: 834, height: 1194 }]) {
         const label = `prevfill ${look}/${theme}/${device.name}`
         const issues = []
         const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
@@ -3425,6 +3425,7 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listing-prevfill')) {
               const b = document.querySelector(`button[aria-label^="Use previous ${what}"]`)
               out[what] = {
                 input: r(input),
+                box: r(input.parentElement),
                 value: input.value,
                 padLeft: parseFloat(getComputedStyle(input).paddingLeft),
                 padRight: parseFloat(getComputedStyle(input).paddingRight),
@@ -3452,7 +3453,12 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listing-prevfill')) {
             if (!f) { issues.push(`no ${what} box`); continue }
             if (!f.button) { issues.push(`no "use previous" button in the ${what} box`); continue }
             if (f.button.name !== name) issues.push(`${what}: says ${JSON.stringify(f.button.name)}, not ${JSON.stringify(name)}`)
-            if (!f.button.text.includes(value)) issues.push(`${what}: the chip shows ${JSON.stringify(f.button.text)}, not the figure ${value}`)
+            // A box too narrow for the figure (Classic's cost at 320) gets the
+            // icon alone; its name still says the figure. Anywhere else the chip shows it.
+            const iconOnly = f.button.text === '' && f.padRight <= 44.5
+            if (!f.button.text.includes(value) && !iconOnly) issues.push(`${what}: the chip shows ${JSON.stringify(f.button.text)}, not the figure ${value}`)
+            if (f.input.right > f.box.right + 0.5) issues.push(`${what}: the box runs ${Math.round(f.input.right - f.box.right)}px past its place`)
+            if (f.input.w - f.padLeft - f.padRight < 24) issues.push(`${what}: only ${Math.round(f.input.w - f.padLeft - f.padRight)}px left of the chip`)
             const inside = f.button.left >= f.input.left - 0.5 && f.button.right <= f.input.right + 0.5 && f.button.top >= f.input.top - 0.5 && f.button.bottom <= f.input.bottom + 0.5
             if (!inside) issues.push(`${what}: the button is not inside its box`)
             if (f.button.w < 43.5 || f.button.h < 43.5) issues.push(`${what}: tap target ${Math.round(f.button.w)}x${Math.round(f.button.h)}, under 44x44`)

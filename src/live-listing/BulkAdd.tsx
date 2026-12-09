@@ -21,7 +21,7 @@ import { api } from '../lib/api'
 import type { Draft, Listing, Shop } from '../types'
 import Icon from '../ui/Icon'
 import CostField, { MixedCurrencyNote, useCost, useOfferedCostCurrencies } from './CostField'
-import { costHint, fillPad, offerCostFill, offerFill, PrevFillButton, type PrevDetails } from './PrevFill'
+import { costHint, fillPad, offerCostFill, offerFill, PrevFillButton, useBoxWidth, type PrevDetails } from './PrevFill'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import BulkCamera from './BulkCamera'
@@ -196,6 +196,8 @@ export default function BulkAdd({
   // Stock is each photo's own here, so it has none.
   const priceInput = useRef<HTMLInputElement | null>(null)
   const costInput = useRef<HTMLInputElement | null>(null)
+  const priceWidth = useBoxWidth(priceInput)
+  const costWidth = useBoxWidth(costInput)
   const tone = studio ? 'studio' : 'classic'
   const prevPrice =
     previous && offerFill(previous.price, price) ? (
@@ -206,6 +208,7 @@ export default function BulkAdd({
         onFill={() => setPrice(previous.price)}
         tone={tone}
         typed={price}
+        width={priceWidth}
       />
     ) : null
   const prevCost =
@@ -217,6 +220,7 @@ export default function BulkAdd({
         onFill={() => unitCost.copyCost(previous.cost, previous.currency)}
         tone={tone}
         typed={unitCost.cost}
+        width={costWidth}
       />
     ) : null
   // The old shared stock, carried through for details saved by an older
@@ -982,7 +986,7 @@ export default function BulkAdd({
               placeholder="18.90"
               aria-label="Shared price in Singapore dollars"
               className={`w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent${prevPrice ? ' placeholder:text-transparent' : ''}`}
-              style={prevPrice && previous ? { paddingRight: fillPad(previous.price, price) } : undefined}
+              style={prevPrice && previous ? { paddingRight: fillPad(previous.price, price, priceWidth) } : undefined}
             />
             {prevPrice}
           </div>
@@ -1000,7 +1004,7 @@ export default function BulkAdd({
             onCurrency={unitCost.setCurrency}
             label="Cost each"
             inputRef={costInput}
-            fill={prevCost && previous ? { button: prevCost, pad: fillPad(costHint(previous), unitCost.cost) } : undefined}
+            fill={prevCost && previous ? { button: prevCost, pad: fillPad(costHint(previous), unitCost.cost, costWidth) } : undefined}
           />
           <MixedCurrencyNote
             cost={unitCost.cost}

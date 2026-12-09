@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { setSkin } from '../lib/skin'
-import { detailsOf, offerCostFill, previousDetails, type PrevDetails } from './PrevFill'
+import { detailsOf, fillPad, offerCostFill, previousDetails, roomForFigure, type PrevDetails } from './PrevFill'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -22,6 +22,24 @@ describe('previousDetails', () => {
   })
   it('falls back to the newest on the listing (oldest first)', () => {
     expect(previousDetails(null, [d({ identifier: 'A1', price: '1' }), d({ identifier: 'A2', price: '2' })])?.identifier).toBe('A2')
+  })
+  it('takes the listing\'s own row for the last save once it has one (a corrected price or cost)', () => {
+    const saved = d({ identifier: 'B16', price: '24.50', cost: '3.20' })
+    expect(previousDetails(saved, [d({ identifier: 'b16', price: '26', cost: '2.80' })])).toMatchObject({ price: '26', cost: '2.80' })
+  })
+  it('never offers a stock the form refuses', () => {
+    expect(detailsOf({ identifier: 'B1', price: '1', stock: 0 }).stock).toBe('')
+    expect(detailsOf({ identifier: 'B1', price: '1', stock: 100000 }).stock).toBe('')
+    expect(detailsOf({ identifier: 'B1', price: '1', stock: '2.5' }).stock).toBe('')
+    expect(detailsOf({ identifier: 'B1', price: '1', stock: 1 }).stock).toBe('1')
+  })
+  it('gives a box too narrow for the figure the icon alone (Classic cost at 320px)', () => {
+    expect(roomForFigure('US$3.20', 85)).toBe(false)
+    expect(fillPad('US$3.20', '', 85)).toBe('2.25rem')
+    expect(fillPad('US$3.20', '3', 85)).toBe('2.75rem')
+    expect(roomForFigure('US$3.20', 160)).toBe(true)
+    expect(fillPad('US$3.20', '', 160)).toBe('5.65rem')
+    expect(fillPad('US$3.20')).toBe('5.65rem')
   })
   it('is null with nothing before', () => {
     expect(previousDetails(null, [])).toBeNull()
@@ -58,6 +76,7 @@ describe('offerCostFill', () => {
 const h = vi.hoisted(() => ({
   live: null as unknown,
   enqueue: vi.fn(async (..._a: unknown[]) => {}),
+  drafts: [] as unknown[],
   seq: 2,
 }))
 vi.mock('../lib/api', async (orig) => {
@@ -77,7 +96,7 @@ vi.mock('../lib/api', async (orig) => {
 vi.mock('../offline/queue', async (orig) => ({
   ...(await orig<typeof import('../offline/queue')>()),
   enqueue: h.enqueue,
-  allDrafts: vi.fn(async () => []),
+  allDrafts: vi.fn(async () => h.drafts),
   removeDraft: vi.fn(async () => {}),
 }))
 vi.mock('../offline/runner', () => ({ onQueueChange: () => () => {} }))
@@ -155,6 +174,7 @@ beforeEach(() => {
   document.body.innerHTML = ''
   localStorage.clear()
   h.live = null
+  h.drafts = []
   h.seq = 2
   h.enqueue.mockClear()
   if (!URL.createObjectURL) (URL as { createObjectURL: unknown }).createObjectURL = () => 'blob:x'
@@ -308,6 +328,81 @@ describe.each(['studio', 'classic'] as const)('"Use previous" on the single form
     }
     await tap(fill('stock')!)
     expect(stock().style.paddingRight).toBe('')
+  })
+})
+
+describe('"Use previous" after corrections, and the copied currency', () => {
+  const pushed = (identifier: string, over: Record<string, unknown> = {}) => ({
+    id: identifier, listing_id: 'L1', shop_id: 'HZ', identifier, variant_name: 'Quilt', price: '24.50', stock: 6,
+    cost: '3.20', cost_currency: 'USD', status: 'pushed', created_at: '2026-12-06T02:00:00Z', ...over,
+  })
+
+  it('offers the live price and cost over this phone\'s pushed draft once corrected', async () => {
+    h.drafts = [pushed('B16')]
+    h.live = liveWith([liveVariant('B16', '2026-12-06T02:00:05Z', { price: '26.00', stock_total: 6, cost: '2.80', cost_currency: 'USD' })])
+    await render()
+    expect(fill('price')?.getAttribute('aria-label')).toBe('Use previous price S$26.00')
+    expect(fill('cost')?.getAttribute('aria-label')).toBe('Use previous cost US$2.80')
+    expect(fill('stock')?.getAttribute('aria-label')).toBe('Use previous stock 6')
+  })
+
+  it('keeps the draft\'s stock when the live row has none above 0, and offers no 0', async () => {
+    h.drafts = [pushed('B16', { stock: 4 })]
+    h.live = liveWith([liveVariant('B16', '2026-12-06T02:00:05Z', { stock_total: 0, stock_available: 0 })])
+    await render()
+    expect(fill('stock')?.getAttribute('aria-label')).toBe('Use previous stock 4')
+  })
+
+  it('has no stock button for a live row set to 0 with nothing sold', async () => {
+    h.live = liveWith([liveVariant('B17', '2026-12-06T02:00:05Z', { stock_total: 0, stock_available: 0 })])
+    await render()
+    expect(fill('price')).not.toBeNull()
+    expect(fill('stock')).toBeNull()
+  })
+
+  it('goes back to the phone\'s currency after saving a copied cost', async () => {
+    localStorage.setItem('tikshop:cost-currency-chosen', '1')
+    localStorage.setItem('tikshop:cost-currency', 'SGD')
+    h.live = liveWith([liveVariant('OA7', '2026-12-06T02:00:00Z', { price: '12.00', stock_total: 5, cost: '16', cost_currency: 'CNY' })])
+    await render()
+    await addPhoto()
+    await act(async () => type(nameBox(), 'Blue quilt'))
+    await tap(fill('price')!)
+    await tap(fill('stock')!)
+    await tap(fill('cost')!)
+    expect(pressed()).toBe('CNY')
+    await act(async () => listButton().click())
+    await flush()
+    await flush()
+    expect(h.enqueue).toHaveBeenCalledTimes(1)
+    expect((h.enqueue.mock.calls[0]![0] as { cost_currency?: string }).cost_currency).toBe('CNY')
+    expect(pressed()).toBe('SGD')
+
+    await addPhoto()
+    await act(async () => {
+      type(nameBox(), 'Red quilt')
+      type(price(), '12')
+      type(stock(), '1')
+      type(cost(), '4')
+    })
+    await act(async () => listButton().click())
+    await flush()
+    await flush()
+    expect(document.querySelector('[data-currency-question]')).toBeNull()
+    expect(h.enqueue).toHaveBeenCalledTimes(2)
+    const second = h.enqueue.mock.calls[1]![0] as { cost?: string; cost_currency?: string }
+    expect([second.cost, second.cost_currency]).toEqual(['4', 'SGD'])
+    expect(localStorage.getItem('tikshop:cost-currency')).toBe('SGD')
+  })
+
+  it('goes back to the phone\'s currency when the copied cost is emptied', async () => {
+    localStorage.setItem('tikshop:cost-currency', 'SGD')
+    h.live = liveWith([liveVariant('OA7', '2026-12-06T02:00:00Z', { cost: '16', cost_currency: 'CNY' })])
+    await render()
+    await tap(fill('cost')!)
+    expect(pressed()).toBe('CNY')
+    await act(async () => type(cost(), ''))
+    expect(pressed()).toBe('SGD')
   })
 })
 

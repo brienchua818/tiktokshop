@@ -150,6 +150,16 @@ var SISTER_STOP_BY_MS = 4.5 * 60 * 1000;
 var SISTER_MAX_TIMEOUTS = 6;
 /** The silent returns ('none' on a manifest that vanished, a repository-check retry): at most one row per this long. */
 var SISTER_QUIET_LOG_MS = 60 * 60 * 1000;
+/**
+ * Read-back of a moved deployment (13 Dec 2026): Google's deployment reads are
+ * eventually consistent. Twice the read straight after a PUT that had answered
+ * 200 said "runs v127, not v128" while the deployment WAS on v128 (Brien's
+ * screenshot). So a version mismatch is read again after these waits before it
+ * is called one; each wait only while the time guard leaves it, plus
+ * SISTER_READBACK_SPARE_MS for the rows and the state after the read-back.
+ */
+var SISTER_READBACK_WAITS_MS = [2000, 4000, 8000];
+var SISTER_READBACK_SPARE_MS = 20 * 1000;
 
 /**
  * The run that holds the claim in THIS execution: { t0, phase, phaseStart,
@@ -482,6 +492,17 @@ function sisterTimings_() {
   var now = Date.now();
   var list = r.phases.concat(r.phase ? [[r.phase, now - r.phaseStart]] : []);
   return ' [timings: ' + (sisterPhasesText_(list) || 'none') + '; ' + ((now - r.t0) / 1000).toFixed(1) + ' s since the tick started]';
+}
+
+/** Milliseconds the time guard still allows this run (Infinity outside a claimed run). */
+function sisterTimeLeftMs_() {
+  var r = SISTER_RUN_;
+  return r ? SISTER_STOP_BY_MS - (Date.now() - r.t0) : Infinity;
+}
+
+/** A pause; its own function so a test can stand in for it (and move the clock). */
+function sisterSleep_(ms) {
+  Utilities.sleep(ms);
 }
 
 function sisterIso_(ms) {
@@ -1776,11 +1797,16 @@ function sisterMove_(p, dep, version) {
  * Read the project back: every deployed file's hash, and every deployment's
  * version, that it is still a WEB_APP, and that its /exec URL is the one it
  * had. Logged; a mismatch is an error row, not an undo (the version is
- * already live and verified on the way in).
+ * already live and verified on the way in). A deployment that reads back on
+ * another version is read again after SISTER_READBACK_WAITS_MS (Google's
+ * reads lag a PUT): matching then is "confirmed (after N re-reads)"; still
+ * off after every wait the time guard allows is the TS-SIS-33 error.
  */
 function sisterReadBack_(p, files, webApps, version) {
   var problems = [];
   var notes = [];
+  var rereads = 0;
+  var lagged = [];
   try {
     var now = sisterContent_(p);
     files.forEach(function (f) {
@@ -1795,11 +1821,28 @@ function sisterReadBack_(p, files, webApps, version) {
   } catch (e) {
     problems.push('content not read back: ' + e.message);
   }
+  var readDep = function (d) {
+    var r = sisterApi_(p.scriptId, 'get', '/deployments/' + encodeURIComponent(d.id));
+    return { r: r, v: r.ok && r.body && r.body.deploymentConfig ? Number(r.body.deploymentConfig.versionNumber) : 0 };
+  };
   webApps.forEach(function (d) {
     try {
-      var r = sisterApi_(p.scriptId, 'get', '/deployments/' + encodeURIComponent(d.id));
-      var v = r.ok && r.body && r.body.deploymentConfig ? Number(r.body.deploymentConfig.versionNumber) : 0;
-      if (v !== version) problems.push(d.id + ' runs v' + (v || '?') + ', not v' + version);
+      var x = readDep(d), first = x.v, tries = 0, waited = 0;
+      while (x.v !== version && tries < SISTER_READBACK_WAITS_MS.length &&
+             sisterTimeLeftMs_() > SISTER_READBACK_WAITS_MS[tries] + SISTER_READBACK_SPARE_MS) {
+        sisterSleep_(SISTER_READBACK_WAITS_MS[tries]);
+        waited += SISTER_READBACK_WAITS_MS[tries];
+        tries++;
+        rereads++;
+        x = readDep(d);
+      }
+      if (tries && x.v === version) lagged.push(d.id + ' read v' + (first || '?') + ' first, v' + version + ' after ' + tries + ' re-read' + (tries === 1 ? '' : 's'));
+      if (x.v !== version) {
+        problems.push(d.id + ' runs v' + (x.v || '?') + ', not v' + version +
+          (tries ? ' (read ' + (tries + 1) + ' times over ' + Math.round(waited / 1000) + ' s)' :
+            SISTER_RUN_ && sisterTimeLeftMs_() <= SISTER_READBACK_WAITS_MS[0] + SISTER_READBACK_SPARE_MS ? ' (not read again: out of time)' : ''));
+      }
+      var r = x.r;
       var web = r.ok && r.body ? (r.body.entryPoints || []).filter(function (e) { return e.entryPointType === 'WEB_APP'; })[0] : null;
       if (r.ok && !web) problems.push(d.id + ' is no longer a WEB_APP deployment');
       else if (web && d.url && (web.webApp && web.webApp.url) !== d.url) {
@@ -1809,8 +1852,9 @@ function sisterReadBack_(p, files, webApps, version) {
       problems.push(d.id + ' not read back: ' + String((e && e.message) || e).slice(0, 150));
     }
   });
+  if (lagged.length) notes.push('Google lagged: ' + lagged.join('; '));
   sisterLog_(p, 'readback', problems.length ? '[TS-SIS-33] ' + fail_('TS-SIS-33', 'MISMATCH: ' + problems.join('; ')).message :
-    'confirmed: ' + files.length + ' files hash as published, ' + webApps.length + ' web-app deployments on v' + version +
+    'confirmed' + (rereads ? ' (after ' + rereads + ' re-read' + (rereads === 1 ? '' : 's') + ')' : '') + ': ' + files.length + ' files hash as published, ' + webApps.length + ' web-app deployments on v' + version +
     ' with their /exec URLs unchanged' + (notes.length ? ' (' + notes.join('; ') + ')' : '') + sisterTimings_(), problems.length ? 'error' : 'ok');
   return problems;
 }

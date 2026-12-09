@@ -12347,6 +12347,7 @@ console.log('\nword pad')
       if (key.indexOf('get /deployments?') === 0) return reply(200, { deployments: w.deps })
       if (key.indexOf('get /deployments/') === 0) {
         const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
+        if (d && w.depGetHook) { const h = w.depGetHook(d, w); if (h) return reply(200, h) }
         return d ? reply(200, d) : reply(404, { error: { message: 'no such deployment' } })
       }
       if (key.indexOf('put /deployments/') === 0) {
@@ -13254,6 +13255,94 @@ console.log('\nword pad')
     w2.moveHook = (d) => { if (d.deploymentId === 'STAFF') d.entryPoints = [{ entryPointType: 'EXECUTION_API' }] }
     gs.runSisterDeploy_()
     eq(/STAFF is no longer a WEB_APP/.test(w2.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+  })
+
+  // Live, twice: "[TS-SIS-33] MISMATCH: <deployment> runs v127, not v128" right after a PUT that answered 200, while the
+  // deployment WAS on v128 (Google's reads lag). A mismatch is read again after 2 s, 4 s, 8 s before it is one.
+  function laggingReads(w, id, stale) {
+    // `stale` reads of deployment `id` after its move answer the version it had before (a stale copy, as Google did)
+    let left = 0, before = 0
+    w.moveHook = (d) => { if (d.deploymentId === id) { left = stale; before = before || 40 } }
+    w.depGetHook = (d) => {
+      if (d.deploymentId !== id || left <= 0) return null
+      left--
+      return Object.assign({}, d, { deploymentConfig: Object.assign({}, d.deploymentConfig, { versionNumber: before }) })
+    }
+  }
+  function withSleeps(fn) {
+    const waits = []
+    const prev = gs.__setFn('sisterSleep_', (ms) => { waits.push(ms) })
+    try { return [fn(), waits] } finally { gs.__setFn('sisterSleep_', prev) }
+  }
+  check('sister read-back: a lagging read is read again — "confirmed (after N re-reads)", not TS-SIS-33', () => {
+    const w = sisterWorld()
+    laggingReads(w, 'STAFF', 2)
+    const [r, waits] = withSleeps(() => gs.runSisterDeploy_())
+    eq(r.status, 'applied')
+    eq(waits, [2000, 4000], 'waited 2 s, then 4 s, then it matched')
+    const rb = w.rows().filter((x) => x[2] === 'readback')
+    eq(rb.length, 1)
+    eq(rb[0][5], 'ok', rb[0][4])
+    eq(/^Scheduler .*confirmed \(after 2 re-reads\): 3 files hash as published, 2 web-app deployments on v51 with their \/exec URLs unchanged \(Google lagged: STAFF read v40 first, v51 after 2 re-reads\)/.test(rb[0][4]), true, rb[0][4])
+    eq(/TS-SIS-33|MISMATCH/.test(rb[0][4]), false)
+    eq(w.state().projects[SCHED].done, DONE(w))
+    // one lagging read: "after 1 re-read"
+    const w1 = sisterWorld()
+    laggingReads(w1, 'API', 1)
+    const [, waits1] = withSleeps(() => gs.runSisterDeploy_())
+    eq(waits1, [2000])
+    eq(/confirmed \(after 1 re-read\): .*API read v40 first, v51 after 1 re-read\)/.test(w1.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+    // no lag: no wait, the row as before
+    const w0 = sisterWorld()
+    const [, waits0] = withSleeps(() => gs.runSisterDeploy_())
+    eq(waits0, [])
+    eq(/^Scheduler .*: confirmed: 3 files/.test(w0.rows().filter((x) => x[2] === 'readback')[0][4]), true, w0.rows().filter((x) => x[2] === 'readback')[0][4])
+  })
+
+  check('sister read-back: still on the old version after every re-read is a genuine TS-SIS-33 error', () => {
+    const w = sisterWorld()
+    laggingReads(w, 'STAFF', 99)
+    const [r, waits] = withSleeps(() => gs.runSisterDeploy_())
+    eq(r.status, 'applied', 'every deployment moved: a read-back trouble is reported, not a failed deploy')
+    eq(waits, [2000, 4000, 8000])
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(rb[5], 'error')
+    eq(/\[TS-SIS-33\] .*MISMATCH: STAFF runs v40, not v51 \(read 4 times over 14 s\)/.test(rb[4]), true, rb[4])
+    eq(/API runs/.test(rb[4]), false, 'API is on v51')
+  })
+
+  check('sister read-back: the re-reads stay inside the time guard', () => {
+    // The clock jumps to `left` ms before the guard the moment the read-back phase starts; each wait moves it by its
+    // length plus 5 s (the read itself).
+    function lateRun(left, stale) {
+      const w = sisterWorld()
+      laggingReads(w, 'STAFF', stale)
+      const realNow = Date.now, plain = authState.props
+      let jump = 0, shift = 0, t0 = 0
+      authState.props = new Proxy(plain, { set(t, k, v) {
+        t[k] = v
+        if (!jump && k === gs.SISTER_STATE_KEY) { const run = JSON.parse(v).run; if (run && run.phase === 'readback') jump = gs.SISTER_STOP_BY_MS - left - (realNow() - t0) }
+        return true
+      } })
+      Date.now = () => realNow() + jump + shift
+      const prev = gs.__setFn('sisterSleep_', (ms) => { shift += ms + 5000 })
+      let r
+      try { t0 = realNow(); r = gs.runSisterDeploy_(t0) } finally { authState.props = plain; Date.now = realNow; gs.__setFn('sisterSleep_', prev) }
+      eq(jump > 0, true, 'the clock jumped at the read-back')
+      return { w, r, shift, row: w.rows().filter((x) => x[2] === 'readback')[0][4] }
+    }
+    // 15 s left: no room for a wait and the rows after it — one read, and the row says why
+    const a = lateRun(15000, 1)
+    eq([a.r.status, a.shift], ['applied', 0])
+    eq(/\[TS-SIS-33\] .*STAFF runs v40, not v51 \(not read again: out of time\)/.test(a.row), true, a.row)
+    // 30 s left: the 2 s wait fits (2 + 20 spare); after it (7 s gone) the 4 s one does not
+    const b = lateRun(30000, 2)
+    eq([b.r.status, b.shift], ['applied', 7000])
+    eq(/STAFF runs v40, not v51 \(read 2 times over 2 s\)/.test(b.row), true, b.row)
+    // plenty of time: all it needs
+    const c = lateRun(200000, 2)
+    eq(c.shift, 2000 + 4000 + 10000)
+    eq(/confirmed \(after 2 re-reads\)/.test(c.row), true, c.row)
   })
 
   check('sister #9: while a cut-off run is being put back, no other blob is applied to that project', () => {

@@ -13417,19 +13417,24 @@ function runOneOffJob_(jobOverride) {
   try {
     var props = PropertiesService.getScriptProperties();
     if (props.getProperty(ONE_OFF_PROP) === job.id) return { status: 'done' };
-    return withScriptLock_(30000, function () {
+    var result = withScriptLock_(30000, function () {
       // Re-read under the lock: two ticks must not both run it.
       if (props.getProperty(ONE_OFF_PROP) === job.id) return { status: 'done' };
       props.setProperty(ONE_OFF_PROP, job.id);
       logEvent_('one-off', job.id, shop, 'started, kind ' + (job.kind || '?') + ', mode ' + job.mode, 'start');
+      // Read-only and minutes long (it pages the whole shop): claimed here,
+      // run below WITHOUT the lock, so the phones' writes are not held up
+      // ("BUSY") for the whole search.
+      if (job.kind === 'findProducts') return { status: 'claimed' };
       if (job.kind === 'manuPrices') return manuJob_(job);
       if (job.kind === 'orderLookup') return orderLookup_(job);
       if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
-      if (job.kind === 'findProducts') return findProducts_(job);
       if (job.kind === 'codeListing') return job.mode === 'apply' ? codeApply_(job) : codePreview_(job);
       logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
       return { status: 'refused' };
     });
+    if (result && result.status === 'claimed') return findProducts_(job);
+    return result;
   } catch (e) {
     try { logEvent_('one-off', job.id, shop, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000); } catch (ignored) { /* never throw */ }
     return { status: 'error' };
@@ -13913,6 +13918,8 @@ var FIND_PAUSE_MS = 1000;
 var FIND_MAX_DETAILS = 25;
 /** Stop paging before Apps Script's six minutes run out. */
 var FIND_BUDGET_MS = 240000;
+/** Stop reading matches in full past this, so the run ends well inside six minutes. */
+var FIND_TOTAL_MS = 300000;
 
 /** The first keyword the title contains, ignoring case, or ''. */
 function titleKeyword_(title, keywords) {
@@ -13978,6 +13985,13 @@ function findProducts_(job) {
     var head = 'Product ' + m.id + ' "' + m.title + '" | status ' + m.status + ' | ' + m.skuCount + ' SKUs | matched "' +
       m.keyword + '" | ' + (inApp[m.id] ? 'in the app\'s Listings tab' : 'NOT in the app\'s Listings tab');
     if (i >= FIND_MAX_DETAILS) { log(head + ' | not read in full (over ' + FIND_MAX_DETAILS + ' matches)', 'found'); return; }
+    // Apps Script stops a run at six minutes; the reads stop first, so the
+    // summary row below is always written.
+    if (Date.now() - started > FIND_TOTAL_MS) {
+      gaps.push(m.id + ' not read in full: out of time');
+      log(head + ' | not read in full (out of time)', 'found');
+      return;
+    }
     Utilities.sleep(FIND_PAUSE_MS);
     var v;
     try { v = productVersions_(job.shop, m.id); } catch (e) {
@@ -15181,4 +15195,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'da99f62-dirty 2026-12-09';
+var BACKEND_BUILD = '41f8a31-dirty 2026-12-09';

@@ -8784,6 +8784,31 @@ const PRICE_CASES = [
       eq(oneOffLog().some((r) => /INCOMPLETE: ACTIVATE: page 1 refused/.test(r[4]) && r[5] === 'problems'), true)
     })
 
+    check('findProducts: searches WITHOUT the script lock (phones keep writing), and still runs only once', () => {
+      const held = []
+      kSetup({ search: () => { held.push(gs.__lookup('HELD_')); return { code: 0, data: { products: [
+        { id: 'P1', title: KTITLE, status: 'ACTIVATE', skus: [{}, {}, {}] }] } } } })
+      const job = { kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ', keywords: ['knob'] }
+      eq(run(job).status, 'previewed')
+      eq(held, [false], 'the lock is not held while searching')
+      eq(authState.props.ONE_OFF_DONE, job.id, 'claimed before it ran')
+      eq(run(job).status, 'done')
+      eq(tt.searches.length, 1, 'the second tick searched nothing')
+    })
+
+    check('findProducts: out of time, matches are listed by title only and the summary row is still written', () => {
+      kSetup({ search: () => ({ code: 0, data: { products: [{ id: 'P1', title: KTITLE, status: 'ACTIVATE', skus: [{}] }] } }) })
+      const keep = gs.__lookup('FIND_TOTAL_MS')
+      gs.__lookup('FIND_TOTAL_MS = -1')
+      try {
+        run({ kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ', keywords: ['knob'] })
+      } finally { gs.__lookup('FIND_TOTAL_MS = ' + keep) }
+      const lines = oneOffLog().map((r) => r[4])
+      eq(tt.reads, 0, 'no product read in full')
+      eq(lines.some((l) => /^Product P1 .*not read in full \(out of time\)$/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /^Searched ACTIVATE: 1 products, 1 with .*INCOMPLETE: P1 not read in full: out of time/.test(l)), true, lines.join('\n'))
+    })
+
     check('codeListing names and title: a leading code is replaced, the title prefixed once', () => {
       const name = gs.__lookup('codedName_')
       eq(name('Brass Door Knob Round', 'H', 1), 'H1 Brass Door Knob Round')

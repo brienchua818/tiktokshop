@@ -193,6 +193,7 @@ const sandbox = stubs + src + `
     summaryHeader_, summaryRow_, summaryTotalRow_, summaryOrderCount_,
     itemHeader_, itemRow_, itemTotalRow_, unitPriceOf_, summaryHeadRows_,
     costIndex_, costTotal_, listingCost_, applyCosts_, summaryCostCurrencies_,
+    currentIdentifiers_, withCurrentIdentifier_,
     SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, costFields_, validateCost_, setListingHidden_, addListing_,
     ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
     reserveIdentifier_,
@@ -8987,6 +8988,29 @@ check('a hand-typed other currency gets its own Summary column, not dropped', ()
   eq(gs.summaryHeader_(cols, cur).slice(-4),
     ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (EUR)', 'Sold variations with no cost'])
   eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-4), ['', '', 6, 0])
+})
+
+check('a renamed code (JP6 -> F6) is costed the same on the Summary as on its factory sheet', () => {
+  // The order line still says JP6; the cost is on record under F6, found by
+  // TikTok sku id the way listingOrders_ does it. A removed JP row with an
+  // older, different cost must not show through, on either sheet.
+  const skus = [
+    { identifier: 'JP6', status: 'removed', created_at: '2026-11-01T00:00:00Z', tiktok_sku_id: '9106', cost: '9.99', cost_currency: 'USD' },
+    { identifier: 'F6', status: 'pushed', created_at: '2026-12-07T00:00:00Z', tiktok_sku_id: '9106', cost: '1.25', cost_currency: 'USD' },
+    { identifier: 'F7', status: 'pushed', created_at: '2026-12-07T00:00:00Z', tiktok_sku_id: '9107', cost: '2', cost_currency: 'SGD' },
+  ]
+  const current = gs.currentIdentifiers_(skus.filter((r) => r.status === 'pushed'))
+  const vars = [
+    costVar('JP6', 4, { sku_id: '9106' }), costVar('F7', 3, { sku_id: '9107' }), costVar('X9', 1, { sku_id: '9999' }),
+  ].map((v) => gs.withCurrentIdentifier_(v, current))
+  eq(vars[0].seller_sku, 'F6')
+  gs.applyCosts_(vars, gs.costIndex_('L1', skus))
+  const icols = gs.tallyColumns_(vars)
+  const itot = gs.itemTotalRow_(icols, vars.reduce((t, v) => gs.addTally_(t, v), gs.emptyTally_()), vars)
+  eq(itot.slice(-1)[0], 'SGD 6.00 + USD 5.00')
+  const lc = gs.listingCost_(vars)
+  const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, gs.summaryCostCurrencies_([lc]), lc)
+  eq(row.slice(-3), [6, 5, 1], 'same SGD and USD as the factory TOTAL; X9 sold uncosted')
 })
 
 check('the head block says the Summary carries the cost totals', () => {

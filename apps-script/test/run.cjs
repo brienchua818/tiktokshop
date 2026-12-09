@@ -8976,6 +8976,202 @@ const PRICE_CASES = [
       eq(run(job).status, 'done')
       eq(tt.writes.length, 0)
     })
+
+    // ── one-off: a unit cost on every coded Seller Center variation (door knobs, US$2.00, 9 Dec) ──
+
+    const D1 = { id: '7001', seller: 'K1', name: 'K1 Brass Door Knob Round', price: '25.00', qty: 3 }
+    const D2 = { id: '7002', seller: 'K2', name: 'K2 Black Door Knob', price: '28.00', qty: 0 }
+    const D3 = { id: '7003', seller: 'K3', name: 'K3 Crystal Knob', price: '30.00', qty: 5 }
+    const SJOB = (o = {}) => Object.assign({
+      kind: 'seedSkuCosts', id: 'seed-' + Math.random(), mode: 'apply', shop: 'HZ', listingId: 'P1',
+      prefix: 'K', cost: '2.00', currency: 'USD',
+    }, o)
+    const sSetup = (o = {}) => setup(Object.assign({ v2: [D1, D2, D3], rows: [], title: '(K) ' + KTITLE }, o))
+    // The stub keeps appended rows apart; land them in the tab as the Sheet would.
+    const land = () => {
+      tt.appended.forEach((r) => skuRows.push(r))
+      tt.appended = []
+      gs.invalidateRead_()
+      cacheState.store = {}
+    }
+    const U = gs.__lookup('Utilities')
+    const realUuid = U.getUuid
+    let uuidN = 0
+    const seeded = (fn) => { U.getUuid = () => 'seed-uuid-' + (++uuidN); try { return fn() } finally { U.getUuid = realUuid } }
+    const costLines = () => logRows.filter((r) => r[2] === 'set_cost').map((r) => [r[1], r[3], r[4], r[5]])
+    const appendedAs = (i, f) => tt.appended[i][HEAD.indexOf(f)]
+
+    check('seedSkuCosts: kind added, and the pending job is still the door knob finder', () => {
+      eq(gs.__lookup('ONE_OFF_JOB').kind, 'findProducts')
+      eq(typeof gs.__lookup('seedSkuCosts_'), 'function')
+    })
+
+    check('seedSkuCosts preview: logs each SKU and the cost it would get, and writes NOTHING', () => {
+      sSetup()
+      const out = seeded(() => run(SJOB({ mode: 'preview' })))
+      eq(out, { status: 'previewed', toWrite: 3, existing: 0 })
+      eq([tt.writes.length, tt.appended.length, costLines().length], [0, 0, 0])
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l === 'K1 | sku 7001 | "K1 Brass Door Knob Round" [K1] | 25.00, 3 in stock | no row yet | cost (none) -> US$2.00'), true, lines.join('\n'))
+      eq(lines.some((l) => /3 row\(s\) to write at US\$2\.00, 0 already there \| every check passed$/.test(l)), true, lines.join('\n'))
+    })
+
+    check('seedSkuCosts apply: one confirmed row per coded SKU, at the cost, logged as set_cost; TikTok untouched', () => {
+      sSetup()
+      const out = seeded(() => run(SJOB()))
+      eq(out, { status: 'applied', written: 3, existing: 0 }, JSON.stringify(oneOffLog().map((r) => r[4])))
+      eq(tt.writes.length, 0, 'nothing sent to TikTok')
+      eq(tt.appended.length, 3)
+      eq(tt.appended.map((r, i) => [appendedAs(i, 'identifier'), appendedAs(i, 'tiktok_sku_id'), appendedAs(i, 'variant'),
+        appendedAs(i, 'cost'), appendedAs(i, 'cost_currency'), appendedAs(i, 'status')]),
+      [['K1', '7001', 'K1 Brass Door Knob Round', '2.00', 'USD', 'pushed'], ['K2', '7002', 'K2 Black Door Knob', '2.00', 'USD', 'pushed'],
+        ['K3', '7003', 'K3 Crystal Knob', '2.00', 'USD', 'pushed']])
+      const r0 = (f) => appendedAs(0, f)
+      eq([r0('listing_id'), r0('shop_id'), r0('brand'), r0('tiktok_product_id'), r0('created_by'), r0('price'), r0('stock')],
+        ['P1', 'HZ', 'HOUZE', 'P1', 'one-off', '25.00', 3])
+      eq([r0('pushed_at'), r0('tiktok_image_uri'), r0('photo_url'), r0('photo_thumb_url'), r0('idempotency_key'), r0('removed_at')], ['', '', '', '', '', ''])
+      eq(Boolean(r0('confirmed_at')) && r0('confirmed_at') === r0('created_at'), true, 'confirmed, so never carried')
+      eq(new Set(tt.appended.map((r, i) => appendedAs(i, 'sku_id'))).size, 3, 'each its own sku_id')
+      eq(costLines(), [['one-off', 'P1', 'K1 cost: (none) -> US$2.00', 'ok'], ['one-off', 'P1', 'K2 cost: (none) -> US$2.00', 'ok'],
+        ['one-off', 'P1', 'K3 cost: (none) -> US$2.00', 'ok']])
+    })
+
+    check('seedSkuCosts: TikTok is read without the script lock; the lock is held for the Sheet write', () => {
+      sSetup()
+      const held = []
+      const fetcherNow = gs.__getUrlFetch()
+      gs.__setUrlFetch({ fetch: (u, o) => { held.push(gs.__lookup('HELD_')); return fetcherNow.fetch(u, o) },
+        fetchAll: (b) => { held.push(gs.__lookup('HELD_')); return fetcherNow.fetchAll(b) } })
+      const before = lockState.acquisitions
+      seeded(() => run(SJOB()))
+      eq(held.length > 0 && held.every((h) => h === false), true, JSON.stringify(held))
+      eq(lockState.acquisitions - before, 2, 'one to claim the job, one for the write')
+      eq(tt.appended.length, 3)
+    })
+
+    check('seedSkuCosts: a second run (or a SKU that already has its row) writes nothing more', () => {
+      sSetup()
+      seeded(() => run(SJOB()))
+      land()
+      const out = seeded(() => run(SJOB()))
+      eq(out, { status: 'nothing-to-do', written: 0, existing: 3 })
+      eq(tt.appended.length, 0)
+      eq(skuRows.length, 3)
+      // One already there, at its own cost: kept; the others written.
+      sSetup({ rows: [ours({ sku_id: 'x2', identifier: 'K2', tiktok_sku_id: '7002', variant: 'K2 Black Door Knob', cost: '1.50', cost_currency: 'SGD', confirmed_at: '2026-12-09T01:00:00Z' })] })
+      const part = seeded(() => run(SJOB()))
+      eq(part, { status: 'applied', written: 2, existing: 1 })
+      eq(tt.appended.map((r, i) => appendedAs(i, 'identifier')), ['K1', 'K3'])
+      eq(oneOffLog().some((r) => r[4] === 'K2 | sku 7002 | has row x2 with cost S$1.50: left as it is (change it with Edit cost)'), true)
+    })
+
+    const seedRefused = (o, jobO, re) => {
+      sSetup(o)
+      const out = seeded(() => run(SJOB(jobO)))
+      eq(out.status, 'refused', JSON.stringify(out))
+      eq([tt.writes.length, tt.appended.length, costLines().length], [0, 0, 0], 'nothing written')
+      const last = oneOffLog().map((r) => r[4]).filter((l) => /^NOTHING WRITTEN/.test(l))
+      eq(last.length, 1)
+      eq(re.test(last[0]), true, last[0])
+    }
+
+    check('seedSkuCosts refuses a listing that is not ACTIVATE', () => {
+      seedRefused({ v1status: 'SELLER_DEACTIVATED' }, {}, /The listing is SELLER_DEACTIVATED, not ACTIVATE/)
+      seedRefused({ v1: null }, {}, /No live version on TikTok/)
+    })
+
+    check('seedSkuCosts refuses a SKU with no code, or two that disagree', () => {
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: '', name: 'Crystal Knob' })] }, {},
+        /SKU 7003 "Design=Crystal Knob" \[\] has no single code: no K<n> code in its seller_sku or name/)
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: 'K4' })] }, {}, /SKU 7003 .*seller_sku says K4 but its name says K3/)
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: 'KB3', name: 'KB3 Crystal' })] }, {}, /SKU 7003 .*has no single code/)
+    })
+
+    check('seedSkuCosts refuses codes that are not unique', () => {
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: 'K2', name: 'K2 Crystal Knob' })] }, {}, /K2 is on two SKUs \(7002 and 7003\)/)
+    })
+
+    check('seedSkuCosts refuses rows that disagree with TikTok, a bad cost, or a count not expected', () => {
+      seedRefused({ rows: [ours({ sku_id: 'y1', identifier: 'K1', tiktok_sku_id: '6999', variant: 'K1 old' })] }, {},
+        /K1 \(sku 7001\) has 1 row\(s\) that do not match it: row y1 K1 pushed sku 6999/)
+      seedRefused({ rows: [ours({ sku_id: 'y2', identifier: 'Z9', tiktok_sku_id: '7002', status: 'removed' })] }, {}, /K2 \(sku 7002\) has 1 row/)
+      seedRefused({}, { cost: '2.005' }, /not one the app stores/)
+      seedRefused({}, { currency: 'EUR' }, /the currency must be SGD or USD/)
+      seedRefused({}, { expect: 85 }, /3 live variations, not the 85 expected/)
+      seedRefused({ v2: [D1, D2, D3, { id: '7004', seller: 'K4', name: 'K4 New', price: '9.00', qty: 1 }], v1: [D1, D2, D3] }, {}, /SKU 7004 .*under review and not live/)
+    })
+
+    check('seedSkuCosts: never throws; a run is claimed once', () => {
+      sSetup()
+      tt.sheetFails = true
+      const job = SJOB()
+      const out = seeded(() => run(job))
+      eq(out.status, 'error', JSON.stringify(out))
+      eq(oneOffLog().some((r) => /^failed: .*timed out.*run a new preview with a new id/.test(r[4]) && r[5] === 'error'), true)
+      eq(costLines().length, 0, 'no cost logged as set')
+      tt.sheetFails = false
+      eq(run(job).status, 'done')
+    })
+
+    // What the rows give the app: the readers, against the rows as written.
+    const seedAndLand = () => { sSetup(); seeded(() => run(SJOB())); land() }
+
+    check('seedSkuCosts rows: costIndex_ yields US$2 for each code (factory sheet and Summary)', () => {
+      seedAndLand()
+      eq(gs.costIndex_('P1'), { K1: { cost: 2, currency: 'USD' }, K2: { cost: 2, currency: 'USD' }, K3: { cost: 2, currency: 'USD' } })
+      // The factory sheet: a line sold before the codes (seller_sku blank) is relabelled by id, then costed.
+      const cur = gs.__lookup('currentIdentifiers_')(gs.listSkus_('P1'))
+      const v = gs.__lookup('withCurrentIdentifier_')({ sku_id: '7002', seller_sku: '', sold_units: 3 }, cur)
+      gs.__lookup('applyCosts_')([v], gs.costIndex_('P1'))
+      eq([v.seller_sku, v.cost_each, v.cost_currency], ['K2', 2, 'USD'])
+      eq(gs.__lookup('listingCost_')([v]), { by: { USD: 6 }, uncosted: 0 }, 'the Summary cost columns read this')
+    })
+
+    check('seedSkuCosts rows: pendingToCarry_ never carries them, even when TikTok\'s read omits them', () => {
+      seedAndLand()
+      eq(gs.pendingToCarry_('P1', { skus: [] }, null), [])
+      eq(gs.pendingToCarry_('P1', gs.productVersions_('HZ', 'P1').pending, null), [])
+    })
+
+    check('seedSkuCosts rows: the Orders screen cost total picks them up, by seller_sku or by TikTok id', () => {
+      seedAndLand()
+      const listings = [{ listing_id: 'P1' }]
+      gs.attachCostTotals_(listings, [
+        { order_id: 'o1', listing_id: 'P1', seller_sku: 'K1', sku_id: '7001', sale_price: '25', status: 'DELIVERED', quantity: 2 },
+        { order_id: 'o2', listing_id: 'P1', seller_sku: '', sku_id: '7003', sale_price: '30', status: 'DELIVERED', quantity: 1 },
+      ], {}, (id) => { const rows = gs.listSkus_(id); return { costs: gs.costIndex_(id, rows), rows } })
+      eq(listings[0].cost_total, { amount: 6, currency: 'USD', costed_units: 3, units: 3 })
+    })
+
+    check('seedSkuCosts rows: the phone draws them as ours with the cost, stamps nothing, and Edit cost works', () => {
+      seedAndLand()
+      const st = gs.listingState_('P1')
+      const by = (id) => st.variants.find((v) => v.tiktok_sku_id === id) || {}
+      eq(st.variants.length, 3, 'each SKU drawn once')
+      eq([by('7002').identifier, by('7002').external, by('7002').cost, by('7002').cost_currency, by('7002').state], ['K2', false, '2.00', 'USD', 'live'])
+      eq(gs.__lookup('skuRowUpdates_')(gs.listSkus_('P1'), tt.v2.skus.map((x) => gs.productVersions_('HZ', 'P1').pending.skus.find((y) => y.id === x.id)), new Date().toISOString(), Date.now()), [])
+      const set = call('setCost', { listing_id: 'P1', identifier: 'K2', tiktok_sku_id: '7002', cost: '2.40', cost_currency: 'USD', expected_before: '2.00', expected_currency: 'USD' })
+      eq(set.ok && [set.ok.before_cost, set.ok.cost], ['2', '2.40'], JSON.stringify(set))
+      eq(gs.costIndex_('P1').K2, { cost: 2.4, currency: 'USD' })
+      eq(gs.costIndex_('P1').K1, { cost: 2, currency: 'USD' }, 'only K2 changed')
+    })
+
+    check('seedSkuCosts rows: the next code is K4, and one deleted in Seller Center is marked removed; its restore is refused cleanly', () => {
+      seedAndLand()
+      eq(gs.reserveIdentifier_('P1', 'K').identifier, 'K4')
+      eq(gs.mayBeFull_('P1', 150), false)
+      // Taken off in Seller Center: marked removed after the grace, then a restore is refused for want of a photo.
+      skuRows.forEach((r) => { r[HEAD.indexOf('confirmed_at')] = new Date(Date.now() - 3600 * 1000).toISOString() })
+      gs.invalidateRead_(); cacheState.store = {}
+      const after = gs.__lookup('skuRowUpdates_')(gs.listSkus_('P1'), gs.productVersions_('HZ', 'P1').pending.skus.filter((x) => x.id !== '7003'), new Date().toISOString(), Date.now())
+      eq(after.map((u) => [u.status, skuRows.find((r) => r[HEAD.indexOf('sku_id')] === u.sku_id)[HEAD.indexOf('identifier')]]), [['removed', 'K3']])
+      gs.markSkus_(after)
+      gs.invalidateRead_(); cacheState.store = {}
+      let err = null
+      try { gs.restoreVariation_('P1', 'K3', 1, user) } catch (e) { err = gs.codeOf_(e) }
+      eq(err, 'TS-PRD-36')
+      eq(tt.writes.length, 0)
+    })
   }
 }
 

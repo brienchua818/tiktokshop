@@ -13149,7 +13149,7 @@ function wordPadModel_() {
  * -----
  * - ONE_OFF_JOB names the job, and its `kind` says which: 'manuPrices' (done,
  *   kept dormant below), 'renamePrefix', 'orderLookup', 'findProducts'
- *   (read-only) or 'codeListing'. A run records its id in the one
+ *   (read-only), 'codeListing' or 'seedSkuCosts'. A run records its id in the one
  *   Script Property ONE_OFF_DONE BEFORE doing anything, so a job runs at most
  *   once, even if it dies half way. A fresh id runs it again. Set ONE_OFF_JOB
  *   to null when nothing is pending.
@@ -13426,6 +13426,8 @@ function runOneOffJob_(jobOverride) {
       // run below WITHOUT the lock, so the phones' writes are not held up
       // ("BUSY") for the whole search.
       if (job.kind === 'findProducts') return { status: 'claimed' };
+      // Reads TikTok without the lock too; takes it only for its one Sheet write.
+      if (job.kind === 'seedSkuCosts') return { status: 'claimed' };
       if (job.kind === 'manuPrices') return manuJob_(job);
       if (job.kind === 'orderLookup') return orderLookup_(job);
       if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
@@ -13433,7 +13435,7 @@ function runOneOffJob_(jobOverride) {
       logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
       return { status: 'refused' };
     });
-    if (result && result.status === 'claimed') return findProducts_(job);
+    if (result && result.status === 'claimed') return job.kind === 'seedSkuCosts' ? seedSkuCosts_(job) : findProducts_(job);
     return result;
   } catch (e) {
     try { logEvent_('one-off', job.id, shop, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000); } catch (ignored) { /* never throw */ }
@@ -14414,6 +14416,251 @@ function codeApply_(job) {
   });
 }
 
+// ── kind 'seedSkuCosts' ──────────────────────────────────────────────────
+//
+// Gives the variations of a Seller Center listing a unit cost (the door knob
+// listing, Brien 9 Dec: US$2.00 on each). A cost lives only on a SKUs-tab
+// row (Orders' attachCostTotals_, the factory sheet's applyCosts_ and the
+// Summary all read costIndex_), and a listing made in Seller Center and added
+// with addListing_ / codeListing has none. So this writes ONE row per coded
+// live SKU, shaped exactly as a push of ours already confirmed by TikTok:
+//
+//   status 'pushed', tiktok_sku_id and tiktok_product_id set, identifier the
+//   code (K12), variant TikTok's value_name, confirmed_at now
+//     -> listingState_ pairs it to its SKU by id (pairRows_ step 1) and draws
+//        it as ours, with its cost and Edit cost (setVariationCost_);
+//        skuRowUpdates_ has nothing to stamp; a variation later deleted in
+//        Seller Center is marked removed after the grace, like any other.
+//     -> pendingToCarry_ never carries it (confirmed_at set, and its id is in
+//        every read while it is live), so no edit re-sends it.
+//   pushed_at blank -> pushedToday_ does not count the listing as created today.
+//   price and stock as TikTok has them live: only a fallback for display and
+//     the stock/price writes' record (setStock / setPrice keep them in step).
+//   tiktok_image_uri, photo_url, photo_thumb_url blank -> the export takes
+//     TikTok's own picture of the variation (photoIndex_ skips the row), and a
+//     restore after a removal is refused with "no photo on record"
+//     (TS-PRD-36) rather than re-created by the single-attribute append path.
+//   idempotency_key blank, created_by 'one-off'.
+//
+// Reads TikTok (never writes it), then takes the script lock only for the one
+// appendRows_ of the new rows, re-reading the SKUs tab inside it. Idempotent:
+// a SKU that already has its row is skipped and its cost left as it is; a
+// row that disagrees with TikTok (the code on another SKU id, the id under
+// another code) refuses the whole job. Each cost set is logged as 'set_cost',
+// as the app's Edit cost logs it. Never throws.
+//
+// Job: { kind: 'seedSkuCosts', id, mode: 'preview' | 'apply', shop, listingId,
+//        prefix: 'K', cost: '2.00', currency: 'USD', expect?: 85 }
+
+/**
+ * The code a SKU carries for `prefix`: its seller_sku (K12) and/or the code
+ * at the front of a value name ("K12 Brass knob"). { n, name, why }: n the
+ * number, name the value name that carries it (else the first), why a reason
+ * when there is no single code.
+ */
+function seedCodeOf_(sku, prefix) {
+  var attrs = sku.attributes && sku.attributes.length ? sku.attributes : [{ valueName: sku.valueName }];
+  var fromSeller = seqOf_(String(sku.sellerSku || ''), prefix);
+  var named = {};
+  var name = '';
+  attrs.forEach(function (a) {
+    var n = seqOf_(identifierFromVariation_(a.valueName), prefix);
+    if (!n) return;
+    named[n] = true;
+    if (!name) name = String(a.valueName || '');
+  });
+  var fromNames = Object.keys(named).map(Number);
+  var out = { n: 0, name: name || String(sku.valueName || attrs[0].valueName || ''), why: '' };
+  if (fromNames.length > 1) out.why = 'its names carry ' + fromNames.map(function (n) { return prefix + n; }).join(' and ');
+  else if (fromSeller && fromNames.length && fromNames[0] !== fromSeller) {
+    out.why = 'seller_sku says ' + prefix + fromSeller + ' but its name says ' + prefix + fromNames[0];
+  } else out.n = fromSeller || fromNames[0] || 0;
+  if (!out.n && !out.why) out.why = 'no ' + prefix + '<n> code in its seller_sku or name';
+  return out;
+}
+
+/**
+ * Read the listing and the SKUs tab and work out the rows to write. Writes
+ * nothing. `problems` empty means an apply may write `rows`.
+ */
+function seedPlan_(job) {
+  var listingId = String(job.listingId || '');
+  var prefix = String(job.prefix || '').toUpperCase();
+  var cost = String(job.cost === undefined || job.cost === null ? '' : job.cost).trim();
+  var currency = String(job.currency || '').trim().toUpperCase();
+  var plan = { problems: [], notes: [], rows: [], existing: [], title: '', status: '', skuCount: 0,
+               cost: cost, currency: currency };
+  var problem = function (m) { plan.problems.push(m); };
+  var shop = shopById_(String(job.shop || ''));
+  if (!listingId || !shop || !/^[A-Z]{1,3}$/.test(prefix)) {
+    problem('The job is missing listingId, a known shop or a prefix of 1-3 letters.');
+    return plan;
+  }
+  var bad = !cost ? 'no cost given.' : validateCost_(cost);
+  if (bad || !COST_CURRENCIES[currency]) {
+    problem('The cost "' + cost + '" ' + currency + ' is not one the app stores: ' + (bad || 'the currency must be SGD or USD.'));
+    return plan;
+  }
+
+  var versions;
+  try { versions = productVersions_(job.shop, listingId); } catch (e) {
+    problem('Could not read the listing: ' + (e && e.message ? e.message : e));
+    return plan;
+  }
+  var live = versions.buyable;
+  var pending = versions.pending;
+  plan.title = String((live && live.title) || pending.title || '');
+  if (!live) { problem('No live version on TikTok.'); return plan; }
+  plan.status = String(live.status || '');
+  plan.skuCount = live.skus.length;
+  if (plan.status !== 'ACTIVATE') problem('The listing is ' + plan.status + ', not ACTIVATE.');
+  if (!live.skus.length) problem('The listing has no variations.');
+  if (job.expect && Number(job.expect) !== live.skus.length) {
+    problem('The listing has ' + live.skus.length + ' live variations, not the ' + job.expect + ' expected.');
+  }
+
+  // ── every live SKU carries one code, each code once, the same under review ──
+  var underReview = byTikTokId_(pending.skus);
+  var liveIds = byTikTokId_(live.skus);
+  pending.skus.forEach(function (s) {
+    if (!liveIds[String(s.id)]) problem('SKU ' + s.id + ' "' + attributesText_(s) + '" is under review and not live: an edit is in flight.');
+  });
+  var byCode = {};
+  var targets = [];
+  live.skus.forEach(function (s) {
+    var id = String(s.id || '');
+    var c = seedCodeOf_(s, prefix);
+    if (!id) { problem('TikTok returned a live variation without an id ("' + attributesText_(s) + '").'); return; }
+    if (!c.n) { problem('SKU ' + id + ' "' + attributesText_(s) + '" [' + (s.sellerSku || '') + '] has no single code: ' + c.why + '.'); return; }
+    var code = prefix + c.n;
+    var p = underReview[id];
+    if (p && seedCodeOf_(p, prefix).n !== c.n) problem('SKU ' + id + ' is ' + code + ' live but not under review: an edit is in flight.');
+    if (byCode[code]) { problem(code + ' is on two SKUs (' + byCode[code] + ' and ' + id + ').'); return; }
+    byCode[code] = id;
+    targets.push({ skuId: id, n: c.n, code: code, name: c.name, sellerSku: String(s.sellerSku || ''),
+                   price: priceText_(s.priceAmount), qty: Number(s.quantity || 0) });
+  });
+  targets.sort(function (a, b) { return a.n - b.n; });
+
+  // ── the SKUs tab: a row already there is skipped, a row that disagrees refuses ──
+  var rows;
+  try { rows = listSkus_(listingId); } catch (e) { problem('Could not read the SKUs tab: ' + e); return plan; }
+  var drawn = rows.filter(function (r) { var st = String(r.status); return st === 'pushed' || st === 'removed'; });
+  targets.forEach(function (t) {
+    var holders = drawn.filter(function (r) {
+      return String(r.tiktok_sku_id || '') === t.skuId || String(r.identifier || '').trim().toUpperCase() === t.code;
+    });
+    if (!holders.length) { plan.rows.push(t); return; }
+    var h = holders[0];
+    if (holders.length === 1 && String(h.status) === 'pushed' && String(h.tiktok_sku_id || '') === t.skuId &&
+        String(h.identifier || '') === t.code) {
+      t.row = String(h.sku_id || '');
+      t.had = costLabel_(h.cost, h.cost_currency);
+      plan.existing.push(t);
+      return;
+    }
+    problem(t.code + ' (sku ' + t.skuId + ') has ' + holders.length + ' row(s) that do not match it: ' + holders.map(function (r) {
+      return 'row ' + (r.sku_id || '?') + ' ' + r.identifier + ' ' + r.status + ' sku ' + (r.tiktok_sku_id || '-');
+    }).join('; ') + '.');
+  });
+  rows.forEach(function (r) {
+    var ident = String(r.identifier || '').trim().toUpperCase();
+    if (!seqOf_(ident, prefix)) return;
+    var st = String(r.status);
+    if (st !== 'pushed' && st !== 'removed') plan.notes.push('SKUs tab: ' + ident + ' row ' + r.sku_id + ' (' + st + ') is not a listed variation and is left as it is.');
+    else if (!byCode[ident] && !liveIds[String(r.tiktok_sku_id || '')]) plan.notes.push('SKUs tab: ' + ident + ' (' + st + ', row ' + r.sku_id + ') is not live on TikTok and is left as it is.');
+  });
+  try {
+    if (!listListings_(job.shop).some(function (l) { return String(l.listing_id) === listingId; })) {
+      plan.notes.push('The listing is not on the app\'s Listings tab: the phones will not show it until it is added.');
+    }
+  } catch (e) { /* only a hint */ }
+  return plan;
+}
+
+/** One SKUs-tab row for a coded Seller Center variation (see the section comment). */
+function seedRow_(job, plan, t, nowIso) {
+  var shop = shopById_(String(job.shop));
+  return {
+    sku_id: Utilities.getUuid(),
+    listing_id: String(job.listingId), shop_id: String(job.shop), brand: shop ? shop.brand : '',
+    identifier: t.code, title: plan.title, variant: t.name,
+    price: t.price, stock: t.qty, weight_kg: '', dims_cm: '',
+    tiktok_image_uri: '', photo_url: '', photo_thumb_url: '', category_id: '',
+    status: 'pushed', error: '', tiktok_product_id: String(job.listingId), tiktok_sku_id: t.skuId,
+    confirmed_at: nowIso, idempotency_key: '', created_at: nowIso, pushed_at: '', created_by: 'one-off',
+    removed_at: '', cost: plan.cost, cost_currency: plan.currency
+  };
+}
+
+/** Log rows describing a seed plan: one per SKU, then the verdict. */
+function seedLogPlan_(plan, job) {
+  var log = function (detail, result, max) { logEvent_('one-off', job.id, job.shop, detail, result, max || 1000); };
+  var want = costLabel_(plan.cost, plan.currency);
+  plan.rows.forEach(function (t) {
+    log(t.code + ' | sku ' + t.skuId + ' | "' + t.name + '" [' + t.sellerSku + '] | ' + t.price + ', ' + t.qty +
+      ' in stock | no row yet | cost (none) -> ' + want, 'plan');
+  });
+  plan.existing.forEach(function (t) {
+    log(t.code + ' | sku ' + t.skuId + ' | has row ' + t.row + ' with cost ' + t.had + ': left as it is (change it with Edit cost)', 'skip');
+  });
+  plan.notes.forEach(function (n) { log(n, 'note'); });
+  log(job.listingId + ' "' + plan.title + '" | live ' + (plan.status || '-') + ' | ' + plan.skuCount + ' SKUs | ' +
+    plan.rows.length + ' row(s) to write at ' + want + ', ' + plan.existing.length + ' already there | ' +
+    (plan.problems.length ? 'PROBLEMS: ' + plan.problems.join(' / ') : 'every check passed'),
+    plan.problems.length ? 'problems' : 'ok', 5000);
+}
+
+function seedSkuCosts_(job) {
+  var log = function (detail, result, max) { logEvent_('one-off', job.id, job.shop, detail, result, max || 3000); };
+  try {
+    var plan = seedPlan_(job);
+    seedLogPlan_(plan, job);
+    if (job.mode !== 'apply') return { status: 'previewed', toWrite: plan.rows.length, existing: plan.existing.length };
+    if (plan.problems.length) {
+      log('NOTHING WRITTEN: ' + plan.problems.join(' / '), 'refused');
+      return { status: 'refused' };
+    }
+    if (!plan.rows.length) {
+      log('Nothing to write: every coded SKU already has its row.', 'ok');
+      return { status: 'nothing-to-do', written: 0, existing: plan.existing.length };
+    }
+    var listingId = String(job.listingId);
+    var written = withScriptLock_(30000, function () {
+      // Again under the lock: a row written since the plan (a phone, another
+      // run) is not written a second time.
+      invalidateRead_(TAB_SKUS);
+      var now = listSkus_(listingId).filter(function (r) { var st = String(r.status); return st === 'pushed' || st === 'removed'; });
+      var fresh = plan.rows.filter(function (t) {
+        return !now.some(function (r) {
+          return String(r.tiktok_sku_id || '') === t.skuId || String(r.identifier || '').trim().toUpperCase() === t.code;
+        });
+      });
+      if (fresh.length < plan.rows.length) {
+        log((plan.rows.length - fresh.length) + ' SKU(s) got a row since the plan and are skipped.', 'note');
+      }
+      var at = new Date().toISOString();
+      var values = fresh.map(function (t) {
+        var row = seedRow_(job, plan, t, at);
+        return HEADERS[TAB_SKUS].map(function (h) { return row[h] === undefined ? '' : row[h]; });
+      });
+      if (values.length) appendRows_(TAB_SKUS, values, [listingId]);
+      return fresh;
+    });
+    var change = costLabel_(plan.cost, plan.currency);
+    written.forEach(function (t) {
+      logEvent_('one-off', 'set_cost', listingId, t.code + ' cost: (none) -> ' + change, 'ok');
+    });
+    log('SKUs tab: ' + written.length + ' row(s) written at ' + change + ' (' +
+      written.map(function (t) { return t.code; }).join(', ') + '); ' + plan.existing.length + ' already there.', 'ok', 5000);
+    return { status: 'applied', written: written.length, existing: plan.existing.length };
+  } catch (e) {
+    log('failed: ' + (e && e.message ? e.message : e) + '. Nothing is half-written (one append); ' +
+      'run a new preview with a new id to see where it stands.', 'error');
+    return { status: 'error' };
+  }
+}
+
 
 // ================================================================== Api.gs
 
@@ -15195,4 +15442,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '41f8a31-dirty 2026-12-09';
+var BACKEND_BUILD = 'b42be43-dirty 2026-12-09';

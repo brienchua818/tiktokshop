@@ -325,9 +325,12 @@ function BatchPanel({
           <button
             onClick={onRetryFailed}
             disabled={retrying}
-            className="min-h-11 px-4 rounded-lg bg-accent disabled:opacity-50 text-white text-sm font-semibold"
+            className="min-h-11 px-4 rounded-lg bg-accent disabled:opacity-50 text-white font-semibold"
           >
-            Retry {batch.failed} failed
+            {/* In a span: the global 16px button floor (index.css) outranks a
+                utility on the button itself, so the size is set here to match
+                "Open the folder" beside it. */}
+            <span className="text-sm">Retry {batch.failed} failed</span>
           </button>
         )}
         {batch.folder_url && (
@@ -380,7 +383,7 @@ function JobRow({ job, retrying, onRebuild }: { job: ExportJob; retrying: boolea
         <p className="text-[13px] text-fg font-medium truncate">{job.factory}</p>
         <p className={`text-xs break-words ${job.status === 'failed' ? 'text-bad' : 'text-muted'}`}>{detail}</p>
         {job.status === 'done' && skipped > 0 && (
-          <div className="flex flex-wrap items-center gap-x-2">
+          <div className="flex flex-wrap items-baseline gap-x-2">
             <p className="text-xs text-warn">
               {skipped} photo{skipped === 1 ? '' : 's'} skipped to save in time
             </p>
@@ -388,9 +391,11 @@ function JobRow({ job, retrying, onRebuild }: { job: ExportJob; retrying: boolea
               onClick={onRebuild}
               disabled={retrying}
               aria-label={`Rebuild ${job.factory}`}
-              className="min-h-11 px-1 text-xs font-semibold text-accent disabled:opacity-50"
+              className="min-h-11 -mx-1 px-1 font-semibold text-accent disabled:opacity-50"
             >
-              Rebuild this one
+              {/* In a span so it is the size of the line it belongs to, not
+                  the 16px button floor; -mx-1 keeps its words on the text edge. */}
+              <span className="text-xs">Rebuild this one</span>
             </button>
           </div>
         )}

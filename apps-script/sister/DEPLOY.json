@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "d2b3604399a34597cbd225a9c1a84fabfd5ee0090ec685e802eb52bb146cd07a",
+      "blobSha256": "50f6b60cd8abcbea6d472cfb9ec4a47c89b3afa8bd2b5116b8f9535c67564f71",
       "branch": "awb-tonight",
       "build": "bc74620 2026-12-09",
-      "createdAt": "2026-12-09T15:39:44Z",
+      "createdAt": "2026-12-09T15:46:46Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -45,17 +45,17 @@
       ],
       "force": false,
       "keyFp": "c6d470d1d0a4d505",
-      "mode": "preview",
+      "mode": "apply",
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"
     },
     {
       "blob": "awb.enc",
-      "blobSha256": "1ef94f3844877956b37ca105bf80b05657be16fe8aeff3dacc567eb39ba0db66",
+      "blobSha256": "aded68f6a0497648d9bffd0d89da6fdd249713a8ebdb3ac989e28fb416258cca",
       "branch": "awb-tonight",
       "build": "bc74620 2026-12-09",
-      "createdAt": "2026-12-09T15:39:44Z",
+      "createdAt": "2026-12-09T15:46:46Z",
       "deploymentIds": [
         "AKfycbyFfezAdMG9C0CqeAq6K1oUGtMBDHYAuexcDdYudVZb5kCLY0gybf0pFq5rVkf6LB3-Ig"
       ],
@@ -85,7 +85,7 @@
       ],
       "force": false,
       "keyFp": "c6d470d1d0a4d505",
-      "mode": "preview",
+      "mode": "apply",
       "name": "awb",
       "scriptId": "1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER",
       "title": "AWB Generator"

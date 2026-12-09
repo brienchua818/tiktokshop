@@ -173,6 +173,37 @@ Result shape: `{ listing_id, state: 'locked'|'manual'|'pinned'|'unlocked',
 factory_id, factory, trip_id, trip, letter, source, locked_at, by }`, factory
 `Unassigned` / factory_id `''` when nothing resolves.
 
+### 2.5 "Listing SKUs" — SKU id → listing id (maintained by TikShop)
+
+TikTok's Seller Center order export, which Bulk Upload and Create & Print
+read, has **no "Product ID" column**. Each line carries "SKU ID" (one per
+variation), "Seller SKU", "Product Name" and "Variation". Without the listing
+id the lock index in 2.4 can't be used. The AWB tools would read the title's
+letter through the active trip, so once China is active an India "(A) …"
+listing locked to Malani would read as China's A. TikShop already knows every
+SKU id of every listing (its SKUs tab and every synced order line), so it
+keeps a fifth tab:
+
+| Listing ID | SKU ID | Seller SKU | Title |
+|---|---|---|---|
+
+- One row per SKU id. Ids are plain text, and only 10+ digit TikTok ids are
+  written: a local listing id, or an id Sheets has turned into a number, is
+  left out. Title is the newest order line name, else the Listings title.
+- Sources: the SKUs tab (`tiktok_product_id` / `listing_id`,
+  `tiktok_sku_id`, `identifier`, `title`), then Order Items (`listing_id`,
+  `sku_id`, `seller_sku`, `product_name`). If one SKU id is under two
+  listings, the first is kept and the clash is logged (TS-TRP-50).
+- This is **not** the ledger. TikShop rewrites it whole, with one setValues
+  and only when its rows changed (fingerprint in the tab's developer
+  metadata, no Script Property). That happens with every Factories view
+  rewrite (5.2), and after an order sync that brings a SKU id the tab does
+  not have yet (`ftRefreshListingSkus_`). SKU ids already seen are
+  remembered in CacheService, so a routine sync opens nothing.
+- If the truth can't be read (3.7), the tab isn't written.
+- The AWB tools only read it. If it's missing, they resolve as in 8.1
+  without the SKU step.
+
 ## 3. Rules
 
 ### 3.1 When TikShop locks a listing
@@ -709,6 +740,21 @@ Factories view unchanged and gets the locked answers through Listing IDs
   5. **Unassigned** with the reason (`no_letter`, `letter_not_in_trip`,
      `no_active_trip`). Never the old Factories prefixes once `source` is
      `truth`.
+- **Finding the listing id when the export has no Product ID** (2.5). Before
+  step 1, `fpListingOf_` works out the item's listing in this order:
+  1. the export's Product ID, if it has one;
+  2. the export's **SKU ID**, looked up in "Listing SKUs";
+  3. an exact match of the **title** (case and spacing ignored) against the
+     ledger rows' Title and the Listing SKUs titles, used only when exactly
+     one listing matches. If several listings match and their locks all name
+     one factory, that factory is used. Otherwise the item is **Unassigned**,
+     with reason `ambiguous_title:N`, and flagged. It is never guessed;
+  4. none of these → the letter is read through the trip, as before, and the
+     item is flagged **"unverified listing"** on the page (a badge on the
+     listing and a pill on the review row) so the operator can see it.
+  A listing found by title is resolved, but no `awb` lock is written for it
+  (8.2): only a Product ID or SKU ID is certain enough for that. Legacy
+  (no truth) is unchanged and nothing is flagged.
 - `fpFactoryOfCodes_(picklist, …)` uses the same trip map (the order's trip,
   else the active trip) instead of the Factories prefixes; unchanged contract
   ("every code's letters are one factory, else ''").

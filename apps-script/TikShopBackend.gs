@@ -14044,7 +14044,179 @@ function ftRegenerateView_(ss, ix, opts) {
     sha = ftViewFingerprint_(rows);
     store();
   }
+  ftWriteListingSkusQuietly_(ss);
   return { rows: rows.length, imported: imported, fingerprint: sha, ix: ix };
+}
+
+// ─── The "Listing SKUs" tab: SKU id -> listing id for the AWB tools ──────
+//
+// TikTok's Seller Center order export has no Product ID column, only "SKU ID"
+// (per variation), "Seller SKU", "Product Name" and "Variation". Without the
+// listing id the AWB tools could only read the title's letter through the
+// ACTIVE trip, so with China active an India "(A) …" listing locked to Malani
+// read as China's A. TikShop knows every SKU id of every listing (its SKUs tab
+// and every synced order line), so it keeps this tab in "J&T AWB — Data":
+//
+//   Listing SKUs   Listing ID | SKU ID | Seller SKU | Title
+//
+// one row per SKU id, ids as plain text, the Title as last sold (else the
+// Listings title). A maintained tab, rewritten whole by TikShop (never the
+// ledger, which stays append-only): with every Factories view rewrite, and
+// after an order sync that brings a SKU id the tab does not have yet. The AWB
+// tools only read it (delivery-scheduler shared-ui/factory-picker/table.gs).
+var FT_TAB_SKUS = 'Listing SKUs';
+var FT_SKUS_HEADERS = ['Listing ID', 'SKU ID', 'Seller SKU', 'Title'];
+var FT_SKUS_SHA_KEY = 'tikshop_listing_skus_sha';
+
+/** A TikTok id as stored: digits only, 10 or more; '' for a number Sheets has cut (lost digits) or anything else. */
+function ftIdText_(v) {
+  if (typeof v === 'number') return '';
+  var s = String(v == null ? '' : v).replace(/\s+/g, '');
+  return /^\d{10,}$/.test(s) ? s : '';
+}
+
+/**
+ * The tab's rows, pure: SKUs tab rows (tiktok_product_id or listing_id,
+ * tiktok_sku_id, identifier, title), Order Items rows (listing_id, sku_id,
+ * seller_sku, product_name, created_epoch) and the Listings titles
+ * ({ id: title }). One row per SKU id: our own SKUs row first, else the
+ * order line; a SKU id seen under two listings keeps the first and is
+ * reported. Sorted by listing then SKU id, so an unchanged set writes nothing.
+ * Answers { rows: [[listing, sku, seller sku, title]], warnings }.
+ */
+function ftListingSkuRows_(skuRows, itemRows, currentTitles) {
+  var bySku = {};
+  var ownTitle = {};
+  var soldTitle = {};
+  var soldAt = {};
+  var warnings = [];
+  var put = function (listing, sku, seller, from) {
+    if (!listing || !sku) return;
+    var had = bySku[sku];
+    if (had && had.listing !== listing) {
+      warnings.push('SKU ' + sku + ' is under listings ' + had.listing + ' and ' + listing + ' (' + from + '); ' + had.listing + ' kept.');
+      return;
+    }
+    if (!had) bySku[sku] = { listing: listing, seller: String(seller == null ? '' : seller).trim() };
+    else if (!had.seller && seller) had.seller = String(seller).trim();
+  };
+  (skuRows || []).forEach(function (r) {
+    var listing = ftIdText_(r.tiktok_product_id) || ftIdText_(r.listing_id);
+    put(listing, ftIdText_(r.tiktok_sku_id), r.identifier, 'SKUs');
+    if (listing && !ownTitle[listing] && r.title) ownTitle[listing] = ftText_(r.title);
+  });
+  (itemRows || []).forEach(function (r) {
+    var listing = ftIdText_(r.listing_id);
+    put(listing, ftIdText_(r.sku_id), r.seller_sku, 'Order Items');
+    var at = Number(r.created_epoch || 0);
+    if (listing && r.product_name && !(soldAt[listing] > at)) { soldAt[listing] = at; soldTitle[listing] = ftText_(r.product_name); }
+  });
+  var rows = Object.keys(bySku).map(function (sku) {
+    var x = bySku[sku];
+    var title = soldTitle[x.listing] || ftText_((currentTitles || {})[x.listing]) || ownTitle[x.listing] || '';
+    return [x.listing, sku, x.seller, title.slice(0, 300)];
+  });
+  rows.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0; });
+  return { rows: rows, warnings: warnings };
+}
+
+/**
+ * Rewrite the Listing SKUs tab when its rows changed (fingerprint in the
+ * tab's developer metadata, no Script Property). Under the caller's script
+ * lock. One setValues over the header, the rows and the old rows below them
+ * (blanked), so a reader never sees it empty. Answers { rows, written }.
+ */
+function ftWriteListingSkus_(ss, built) {
+  var rows = built.rows;
+  var sh = ss.getSheetByName(FT_TAB_SKUS);
+  if (!sh) sh = ss.insertSheet(FT_TAB_SKUS);
+  var sha = textSha256_(JSON.stringify(rows));
+  var head = sh.getLastRow() >= 1
+    ? sh.getRange(1, 1, 1, FT_SKUS_HEADERS.length).getValues()[0].map(function (h) { return String(h == null ? '' : h).trim(); })
+    : [];
+  if (ftMetaValue_(sh, FT_SKUS_SHA_KEY) === sha && head.join('|') === FT_SKUS_HEADERS.join('|')) return { rows: rows.length, written: false };
+  var height = Math.max(rows.length, sh.getLastRow() - 1, 0);
+  ftEnsureRows_(sh, height + 1);
+  // Ids as plain text BEFORE they land: a 19-digit id in a number cell keeps 15 digits.
+  try { sh.getRange(1, 1, height + 1, 2).setNumberFormat('@'); } catch (e) { /* the read side rejects a cut id */ }
+  var data = [FT_SKUS_HEADERS.slice()];
+  for (var i = 0; i < height; i++) {
+    var r = rows[i];
+    data.push(r ? [r[0], r[1], ftSheetText_(r[2]), ftSheetText_(r[3])] : ['', '', '', '']);
+  }
+  sh.getRange(1, 1, data.length, FT_SKUS_HEADERS.length).setValues(data);
+  try { sh.setFrozenRows(1); } catch (e) { /* cosmetic */ }
+  ftSetMeta_(sh, FT_SKUS_SHA_KEY, sha);
+  return { rows: rows.length, written: true };
+}
+
+/** A tab grown to at least `n` rows (a new tab has 1000; setValues past them fails). */
+function ftEnsureRows_(sh, n) {
+  try {
+    var max = sh.getMaxRows();
+    if (n > max) sh.insertRowsAfter(max, n - max);
+  } catch (e) { /* the write below reports it */ }
+}
+
+/** The tab from the TikShop Data spreadsheet as it is now. Never fails its caller (a view rewrite or an order sync). */
+function ftWriteListingSkusQuietly_(ss) {
+  try {
+    var built = ftListingSkuRows_(readAll_(TAB_SKUS), readAll_(TAB_ORDER_ITEMS), ftCurrentTitles_());
+    built.warnings.slice(0, 5).forEach(function (w) { warn_('TS-TRP-50', 'Listing SKUs: ' + w); });
+    return ftWriteListingSkus_(ss, built);
+  } catch (e) {
+    warn_('TS-TRP-51', 'Could not write the Listing SKUs tab: ' + e + '. The AWB tools read the listing by title or ' +
+      'letter (and say so) until the next Factories view rewrite.');
+    return null;
+  }
+}
+
+/**
+ * After an order sync: when its lines bring a SKU id the Listing SKUs tab does
+ * not have yet (a variation added mid-stream), the tab is rewritten, if the
+ * lock can be had within two seconds; otherwise the next sync or view rewrite
+ * does it. SKU ids already seen in the tab are remembered in CacheService
+ * (six hours), so a routine sync opens nothing; else one column is read.
+ */
+var FT_SKU_SEEN_PREFIX = 'ftsku:';
+function ftRefreshListingSkus_(itemRows) {
+  var want = {};
+  (itemRows || []).forEach(function (r) { var s = ftIdText_(r.sku_id); if (s && ftIdText_(r.listing_id)) want[s] = 1; });
+  var ids = Object.keys(want);
+  if (!ids.length) return null;
+  var cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    var got = cache.getAll(ids.map(function (id) { return FT_SKU_SEEN_PREFIX + id; })) || {};
+    ids = ids.filter(function (id) { return !got[FT_SKU_SEEN_PREFIX + id]; });
+  } catch (e) { cache = null; }
+  if (!ids.length) return null;
+  var remember = function (list) {
+    if (!cache || !list.length) return;
+    try {
+      var m = {};
+      list.forEach(function (id) { m[FT_SKU_SEEN_PREFIX + id] = '1'; });
+      cache.putAll(m, 21600);
+    } catch (e) { /* asked again next sync */ }
+  };
+  try {
+    if (!ftTruth_().ok) return null;
+    var ss = ftOpen_();
+    var sh = ss.getSheetByName(FT_TAB_SKUS);
+    var have = {};
+    if (sh && sh.getLastRow() >= 2) {
+      sh.getRange(2, 2, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { have[String(r[0] == null ? '' : r[0]).trim()] = 1; });
+    }
+    remember(ids.filter(function (id) { return have[id]; }));
+    var missing = ids.filter(function (id) { return !have[id]; });
+    if (!missing.length) return null;
+    var out = withScriptLockOptional_(2000, function () { return ftWriteListingSkusQuietly_(ss); }) || null;
+    if (out) remember(missing);
+    return out;
+  } catch (e) {
+    warn_('TS-TRP-52', 'Could not refresh the Listing SKUs tab after an order sync: ' + e);
+    return null;
+  }
 }
 
 // ─── Cached read, and the cache bust ──────────────────────────────────────
@@ -14238,7 +14410,10 @@ function lockFromOrderLines_(itemRows, actor) {
   var lines = ftLinesByListing_(itemRows);
   var current = ftCurrentTitles_();
   var entries = Object.keys(lines).map(function (id) { return ftEntryOf_(id, lines[id], current[id]); });
-  return lockListingsQuietly_(entries, 'orders', actor || 'system');
+  var res = lockListingsQuietly_(entries, 'orders', actor || 'system');
+  // A SKU id the AWB tools cannot map yet (a variation added mid-stream): the Listing SKUs tab catches up.
+  ftRefreshListingSkus_(itemRows);
+  return res;
 }
 
 /**
@@ -21930,4 +22105,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '3e28dcb-dirty 2026-12-09';
+var BACKEND_BUILD = '1fe4eca-dirty 2026-12-09';

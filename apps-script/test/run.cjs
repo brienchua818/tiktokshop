@@ -14184,9 +14184,10 @@ console.log('\nword pad')
   let logRows = []
   let listings = []
   let items = []
+  let skus = []
   const fakeData = () => gs.__setSheetImpl((name) => {
     if (name === 'Log') return { appendRow: (r) => logRows.push(r), getLastRow: () => logRows.length + 1 }
-    const src = name === 'Listings' ? listings : name === 'Order Items' ? items : []
+    const src = name === 'Listings' ? listings : name === 'Order Items' ? items : name === 'SKUs' ? skus : []
     const rows = src.map((r) => gs.__realHeaders[name].map((h) => (r[h] === undefined ? '' : r[h])))
     return { getLastRow: () => rows.length + 1, getRange: (r, c, nr) => ({ getValues: () => rows.slice(0, nr) }), appendRow: () => {} }
   })
@@ -14199,6 +14200,7 @@ console.log('\nword pad')
     logRows = []
     listings = []
     items = []
+    skus = []
     gs.invalidateRead_()
     lockState.refused = false
     fakeData()
@@ -14601,6 +14603,81 @@ console.log('\nword pad')
     open(st)
     const out = L('lockListingsFrom_')([{ listing_id: '7000000000000000060', title: '(A) x' }], 'added', 'Ela')
     eq([out.skipped, st.appends.length, st.writes.length], ['legacy', 0, 0])
+  })
+
+  // ── Listing SKUs: SKU id -> listing id for exports without a Product ID (9 Dec) ──
+  // TikTok's Seller Center export has "SKU ID", "Seller SKU", "Product Name", "Variation" and no "Product ID".
+  // TikShop keeps "Listing SKUs" (Listing ID | SKU ID | Seller SKU | Title) so the AWB tools can find the listing.
+  check('Listing SKUs: rows from our SKUs tab and every order line, one per SKU id, ids as text, newest title as sold', () => {
+    const built = L('ftListingSkuRows_')([
+      { listing_id: '7000000000000000010', tiktok_product_id: '7000000000000000010', tiktok_sku_id: '1730000000000000101', identifier: 'A1', title: '(A) INDIA Live Stream' },
+      { listing_id: 'local-1', tiktok_product_id: '', tiktok_sku_id: '1730000000000000999', identifier: 'X1' },
+      { listing_id: '7000000000000000010', tiktok_sku_id: 1730000000000000102, identifier: 'A2' },
+    ], [
+      { listing_id: '7000000000000000010', sku_id: '1730000000000000103', seller_sku: 'A3', product_name: '(A) INDIA Live Stream | HOUZE Dec 2026', created_epoch: 9 },
+      { listing_id: '7000000000000000010', sku_id: '1730000000000000101', seller_sku: '', product_name: '(A) older name', created_epoch: 2 },
+      { listing_id: '7000000000000000020', sku_id: '1730000000000000101', seller_sku: 'G1', product_name: '(G) wrong', created_epoch: 3 },
+    ], { '7000000000000000010': '(A) current Listings title' })
+    eq(built.rows, [
+      ['7000000000000000010', '1730000000000000101', 'A1', '(A) INDIA Live Stream | HOUZE Dec 2026'],
+      ['7000000000000000010', '1730000000000000103', 'A3', '(A) INDIA Live Stream | HOUZE Dec 2026'],
+    ], 'a local listing id and a SKU id Sheets turned into a number are never written')
+    eq(built.warnings.length, 1, 'one SKU id under two listings: the first kept, reported')
+    eq(/1730000000000000101 is under listings 7000000000000000010 and 7000000000000000020/.test(built.warnings[0]), true)
+  })
+
+  check('Listing SKUs: written with the view, ids stay text, unchanged rows write nothing, and China active still finds the India lock', () => {
+    const st = migrated()
+    skus = [{ listing_id: '7000000000000000010', tiktok_product_id: '7000000000000000010', tiktok_sku_id: '1730000000000000101', identifier: 'A1', title: '(A) INDIA Live Stream' }]
+    items = items.concat([{ listing_id: '7000000000000000013', sku_id: '1730000000000000301', seller_sku: 'AA1', product_name: '(AA) INDIA Live Stream', created_epoch: 5 }])
+    gs.invalidateRead_()
+    L('rebuildFactoriesView_')('Brien')
+    const tabRows = st.rows('Listing SKUs')
+    eq(st.tabs['Listing SKUs'][0], ['Listing ID', 'SKU ID', 'Seller SKU', 'Title'])
+    eq(tabRows.map((r) => [r['Listing ID'], r['SKU ID'], r['Seller SKU']]), [
+      ['7000000000000000010', '1730000000000000101', 'A1'], ['7000000000000000013', '1730000000000000301', 'AA1']])
+    eq(tabRows.every((r) => typeof r['Listing ID'] === 'string' && typeof r['SKU ID'] === 'string'), true)
+    eq((st.fmt['Listing SKUs'] || []).some(([c]) => c === 2), true, 'the SKU ID column formatted as text first')
+    const writes = st.writes.filter((w) => w[0] === 'Listing SKUs').length
+    L('rebuildFactoriesView_')('Brien')
+    eq(st.writes.filter((w) => w[0] === 'Listing SKUs').length, writes, 'same rows: nothing written again')
+    // China goes active: the India SKU still maps to its listing, and the listing is still Malani.
+    const jade = L('saveFactory_')({ name: 'Jade Kiln' }, 'Brien')
+    const trip = L('saveTrip_')({ name: 'China Dec 2026', letters: [{ letter: 'A', factory_id: jade.factory_id }] }, 'Brien')
+    L('activateTrip_')({ trip_id: trip.trip_id, expect_active_trip_id: 'T001', dry_run: false }, 'Brien')
+    const lid = st.rows('Listing SKUs').find((r) => r['SKU ID'] === '1730000000000000101')['Listing ID']
+    const i = L('ftIndex_')(L('ftReadTruth_')(st.ss).truth)
+    eq(i.activeTrip.name, 'China Dec 2026')
+    eq([L('ftResolve_')(i, lid, { order: '(A) INDIA Live Stream' }).factory, L('ftResolve_')(i, lid, {}).via !== 'active_trip'], ['Malani', true])
+  })
+
+  check('Listing SKUs: an order sync with a new SKU id rewrites the tab; one already there opens nothing next time', () => {
+    const st = migrated()
+    L('rebuildFactoriesView_')('Brien')
+    const line = { listing_id: '7000000000000000010', sku_id: '1730000000000000777', seller_sku: 'A7', product_name: '(A) INDIA Live Stream', created_epoch: 9 }
+    items = items.concat([line])
+    gs.invalidateRead_()
+    L('lockFromOrderLines_')([line], 'background sync')
+    eq(st.rows('Listing SKUs').some((r) => r['SKU ID'] === '1730000000000000777'), true)
+    gs.__setFn('FT_MEMO_', null)
+    L('ftTruth_')()
+    const opened = st.opened
+    gs.__setFn('FT_MEMO_', null)
+    L('lockFromOrderLines_')([line], 'background sync')
+    eq(st.opened, opened, 'remembered in the cache: the spreadsheet is not opened for a SKU id the tab has')
+    eq(/ftRefreshListingSkus_\(itemRows\)/.test(fs.readFileSync(path.join(DIR, 'FactoryTrips.gs'), 'utf8')), true)
+  })
+
+  check('Listing SKUs: legacy (truth unreadable) writes no tab, and the ledger stays append-only', () => {
+    reset()
+    const st = makeSS({ Factories: LEGACY([['A', 'Malani']]) })
+    open(st)
+    skus = [{ listing_id: '7000000000000000010', tiktok_sku_id: '1730000000000000101', identifier: 'A1' }]
+    L('lockListingsFrom_')([{ listing_id: '7000000000000000060', title: '(A) x' }], 'added', 'Ela')
+    L('ftRefreshListingSkus_')([{ listing_id: '7000000000000000060', sku_id: '1730000000000000555' }])
+    eq(st.tabs['Listing SKUs'], undefined)
+    const src = fs.readFileSync(path.join(DIR, 'FactoryTrips.gs'), 'utf8')
+    eq(/FT_TAB_LEDGER[^\n]*setValues/.test(src), false, 'nothing setValues the ledger')
   })
 
   check('Orders: locked, by hand, provisional, Unassigned and a conflict, from the locks; legacy says so', () => {

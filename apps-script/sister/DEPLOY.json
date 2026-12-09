@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "50f6b60cd8abcbea6d472cfb9ec4a47c89b3afa8bd2b5116b8f9535c67564f71",
+      "blobSha256": "00018cc69a8c2df74d48e79173398f41cc7ad3ac388ef4c9ea35caa96229cc61",
       "branch": "awb-tonight",
-      "build": "bc74620 2026-12-09",
-      "createdAt": "2026-12-09T15:46:46Z",
+      "build": "64dd3a6 2026-12-09",
+      "createdAt": "2026-12-09T16:54:34Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -15,10 +15,10 @@
       "deployments": 2,
       "files": [
         {
-          "bytes": 321445,
+          "bytes": 321659,
           "name": "Code",
           "path": "scheduler-gas/Code.gs",
-          "sha256": "46b06d132dc1bf6bdf70ba665ef1aef729f92e34f34bc0aa631ada3262b4df88",
+          "sha256": "6212a320f2d162858b9ab094345647d863c3e585b6f9269d708bd53a62fc669f",
           "type": "SERVER_JS"
         },
         {
@@ -29,10 +29,10 @@
           "type": "HTML"
         },
         {
-          "bytes": 188314,
+          "bytes": 195131,
           "name": "PageJtWatch",
           "path": "scheduler-gas/PageJtWatch.html",
-          "sha256": "e947a7b222238356895984b06ca70f21a8b968081ef59a347d165dcfbaef7e49",
+          "sha256": "095898e4d3417832ab0da9f30bc217bff59d5778cc49d234ccd8d104f644db24",
           "type": "HTML"
         },
         {
@@ -49,46 +49,6 @@
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"
-    },
-    {
-      "blob": "awb.enc",
-      "blobSha256": "aded68f6a0497648d9bffd0d89da6fdd249713a8ebdb3ac989e28fb416258cca",
-      "branch": "awb-tonight",
-      "build": "bc74620 2026-12-09",
-      "createdAt": "2026-12-09T15:46:46Z",
-      "deploymentIds": [
-        "AKfycbyFfezAdMG9C0CqeAq6K1oUGtMBDHYAuexcDdYudVZb5kCLY0gybf0pFq5rVkf6LB3-Ig"
-      ],
-      "deployments": 1,
-      "files": [
-        {
-          "bytes": 37879,
-          "name": "Code",
-          "path": "awb-generator/Code.gs",
-          "sha256": "20adedf318ad9a0c2d9df01ee1a726d33bc0855a51b4bda1f4657f03fbcef644",
-          "type": "SERVER_JS"
-        },
-        {
-          "bytes": 95408,
-          "name": "AppJs",
-          "path": "awb-generator/AppJs.html",
-          "sha256": "13d30da4b57f2faea19dd5f65b49de805ca77c17bbd66aa311575c73dcd82c96",
-          "type": "HTML"
-        },
-        {
-          "bytes": 63837,
-          "name": "Index",
-          "path": "awb-generator/Index.html",
-          "sha256": "83c4f6ea5c79831775d1928a087e91e315b909117b23450ba8414397e6edab53",
-          "type": "HTML"
-        }
-      ],
-      "force": false,
-      "keyFp": "c6d470d1d0a4d505",
-      "mode": "apply",
-      "name": "awb",
-      "scriptId": "1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER",
-      "title": "AWB Generator"
     }
   ]
 }

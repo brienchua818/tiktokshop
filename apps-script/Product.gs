@@ -179,9 +179,24 @@ function validatePrice_(raw) {
   return '';
 }
 
-/** The largest unit cost accepted, and the currencies it may be in. */
+/**
+ * The largest unit cost accepted, and the currencies it may be in: SGD, USD
+ * and, from 9 Dec, CNY (Brien: "add another currency which would be the
+ * Chinese yuan"). The backend never converts one to another: the purchase
+ * order and the Orders screen keep each apart. The same list as
+ * COST_CURRENCIES in src/lib/tiktok-rules.ts; the CNY rate (1 SGD = 5.2 CNY)
+ * is used only by the app's Profit tab (RATES in src/profit/calc.ts).
+ */
 var COST_MAX = 100000;
-var COST_CURRENCIES = { SGD: 1, USD: 1 };
+var COST_CURRENCIES = { SGD: 1, USD: 1, CNY: 1 };
+var COST_SYMBOLS = { SGD: 'S$', USD: 'US$', CNY: 'CN\u00a5' };
+var COST_CURRENCY_PROBLEM = 'Cost currency must be SGD, USD or CNY.';
+
+/** A recorded currency as one of COST_CURRENCIES: upper-cased, anything else SGD. */
+function costCurrency_(currency) {
+  var c = String(currency || 'SGD').trim().toUpperCase();
+  return COST_CURRENCIES[c] ? c : 'SGD';
+}
 
 /**
  * A unit cost: optional, so blank is fine; else a decimal with at most two
@@ -209,7 +224,7 @@ function costFields_(body) {
   var raw = String(body && body.cost != null ? body.cost : '').trim();
   if (!raw) return { cost: '', cost_currency: '' };
   var currency = String(body.cost_currency || 'SGD').trim().toUpperCase();
-  var problem = validateCost_(raw) || (COST_CURRENCIES[currency] ? '' : 'Cost currency must be SGD or USD.');
+  var problem = validateCost_(raw) || (COST_CURRENCIES[currency] ? '' : COST_CURRENCY_PROBLEM);
   if (problem) {
     warn_('TS-PRD-40', String(body.identifier || '') + ': cost "' + raw + '" ' + currency +
       ' not recorded: ' + problem + ' The variation was listed; add the cost on the SKUs tab.');
@@ -3863,24 +3878,24 @@ function setVariationPrice_(listingId, identifier, tiktokSkuId, price, expectedB
 }
 
 /**
- * A cost as the Log tab and the refusals say it: "S$4.20", "US$3.00", or
- * "(none)". Two places always, whatever was typed.
+ * A cost as the Log tab and the refusals say it: "S$4.20", "US$3.00",
+ * "CN¥21.84", or "(none)". Two places always, whatever was typed.
  */
 function costLabel_(cost, currency) {
   var raw = String(cost === undefined || cost === null ? '' : cost).trim();
   if (!raw || isNaN(Number(raw))) return '(none)';
-  return (String(currency || 'SGD').toUpperCase() === 'USD' ? 'US$' : 'S$') + Number(raw).toFixed(2);
+  return COST_SYMBOLS[costCurrency_(currency)] + Number(raw).toFixed(2);
 }
 
 /**
  * One cost as a comparable key: '' for none, else whole cents and currency,
- * so "4.2" SGD and "4.20" SGD are one cost and 4.20 USD is another. A cell
+ * so "4.2" SGD and "4.20" SGD are one cost and 4.20 USD (or CNY) another. A cell
  * Sheets turned into the number 4.2 compares equal to the "4.20" typed.
  */
 function costKey_(cost, currency) {
   var raw = String(cost === undefined || cost === null ? '' : cost).trim();
   if (!raw || isNaN(Number(raw))) return '';
-  return Math.round(Number(raw) * 100) + ' ' + (String(currency || 'SGD').toUpperCase() === 'USD' ? 'USD' : 'SGD');
+  return Math.round(Number(raw) * 100) + ' ' + costCurrency_(currency);
 }
 
 /**
@@ -3922,7 +3937,7 @@ function setVariationCost_(listingId, identifier, tiktokSkuId, cost, currency, e
   }
   var raw = String(cost).trim();
   var cur = raw ? String(currency || 'SGD').trim().toUpperCase() : '';
-  var problem = validateCost_(raw) || (raw && !COST_CURRENCIES[cur] ? 'Cost currency must be SGD or USD.' : '');
+  var problem = validateCost_(raw) || (raw && !COST_CURRENCIES[cur] ? COST_CURRENCY_PROBLEM : '');
   if (problem) throw fail_('TS-CST-02', 'Cost not saved: ' + problem + ' Nothing was changed.');
 
   var rows = listSkus_(listingId);

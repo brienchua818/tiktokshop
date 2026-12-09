@@ -804,7 +804,7 @@ function exportListing_(listingId, actor) {
  *
  * > [!important] Cost is recorded, not derived
  * > The cost on a factory sheet is the one typed when each variation was
- * > added, in SGD or USD (Brien, 29 Nov). The old "selling price / divisor"
+ * > added, in SGD or USD (Brien, 29 Nov) or CNY (Brien, 9 Dec). The old "selling price / divisor"
  * > estimate is gone: Brien does not use it.
  */
 /**
@@ -913,7 +913,7 @@ function summaryHeadRows_(shop, window, actor, cols, reconciliation) {
     ['Purchase order \u2014 ' + shop.brand],
     [window],
     ['Purchase cost: as typed for each variation, on its factory sheet, with each listing\u2019s total ' +
-     'below (SGD and USD apart, never converted)'],
+     'below (SGD, USD and CNY apart, never converted)'],
     ['Requested by ' + actor + ' on ' + sgtStamp_()],
     [netExplainer_(cols)],
     ['']
@@ -1015,17 +1015,17 @@ function summaryHeader_(cols, currencies) {
 
 /**
  * The Summary's cost columns (Brien, 9 Dec: "the cost of goods columns are not
- * showing in the exported Summary tab"). One column per currency, always SGD
- * and USD — the same always-there rule as the factory sheet's — and never
+ * showing in the exported Summary tab"). One column per currency, always SGD,
+ * USD and CNY (CNY from 9 Dec) — the same always-there rule as the factory sheet's — and never
  * added together. Then how many variations that sold have no cost typed, so a
  * part-costed listing's figure is not read as its whole cost.
  */
-var SUMMARY_COST_CURRENCIES = ['SGD', 'USD'];
+var SUMMARY_COST_CURRENCIES = ['SGD', 'USD', 'CNY'];
 var SUMMARY_UNCOSTED_LABEL = 'Sold variations with no cost';
 
 /**
- * The currencies the Summary shows: SGD and USD always, plus any other one a
- * cost in this export was recorded in. Only SGD and USD can be typed, but the
+ * The currencies the Summary shows: SGD, USD and CNY always, plus any other one a
+ * cost in this export was recorded in. Only those three can be typed, but the
  * SKUs tab can be edited by hand, and the factory sheet shows whatever is
  * there — a currency the Summary had no column for would make the two
  * disagree without saying so.
@@ -1150,7 +1150,7 @@ function costRowIndex_(listingId, rows) {
 
 /**
  * The TOTAL line's cost: one figure when every cost is in one currency, else
- * one per currency in words. USD and SGD are never added together.
+ * one per currency in words. SGD, USD and CNY are never added together.
  */
 function costTotal_(rows) {
   var byCurrency = listingCost_(rows).by;

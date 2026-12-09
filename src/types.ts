@@ -94,7 +94,7 @@ export interface Draft {
    * before it existed.
    */
   cost?: string | null
-  cost_currency?: 'SGD' | 'USD' | null
+  cost_currency?: 'SGD' | 'USD' | 'CNY' | null
   stock: number
   /** Mandatory for TikTok in Singapore, in kilograms. */
   weight_kg: string

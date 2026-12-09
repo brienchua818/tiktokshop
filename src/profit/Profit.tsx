@@ -31,7 +31,7 @@ const KEY = 'tikshop.profit'
 
 type Fields = {
   cost: string
-  currency: 'USD' | 'SGD'
+  currency: 'USD' | 'SGD' | 'CNY'
   cbm: string
   kg: string
   delivery: 'jnt' | 'bulky'
@@ -68,7 +68,12 @@ function load(): Saved {
     if (!raw) return fallback
     const s = JSON.parse(raw) as Partial<Saved>
     return {
-      fields: { ...START, ...(s.fields ?? {}) },
+      fields: {
+        ...START,
+        ...(s.fields ?? {}),
+        // A currency this version does not offer reads as the default, not as S$.
+        currency: ['USD', 'SGD', 'CNY'].includes(String(s.fields?.currency)) ? s.fields!.currency! : START.currency,
+      },
       price: typeof s.price === 'number' && s.price > 0 ? s.price : null,
       endings: s.endings !== false,
       seller: s.seller === 'host' ? 'host' : 'aff',
@@ -389,7 +394,7 @@ function CostCard({
       <Segmented
         label="Currency"
         value={f.currency}
-        options={[['USD', 'USD'], ['SGD', 'SGD']]}
+        options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]}
         onPick={(v) => set('currency', v as Fields['currency'])}
       />
       <div className="grid grid-cols-2 gap-2">
@@ -447,7 +452,10 @@ function CostCard({
       </details>
 
       <div className="border-t border-line pt-2 text-sm">
-        <Row label="Cost + 5% agent" value={costs ? money(costs.base) : '-'} />
+        <Row
+          label={`Cost + 5% agent${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
+          value={costs ? money(costs.base) : '-'}
+        />
         <Row label="Sea freight" value={costs ? money(costs.freight) : '-'} />
         <Row label={f.freeDelivery ? 'Delivery we pay (free delivery)' : 'Delivery we pay'} value={costs ? money(costs.delivery) : '-'} />
         <div className="flex items-baseline justify-between gap-2 pt-2">
@@ -543,7 +551,12 @@ function Segmented({
   return (
     <div>
       <span className="block text-xs text-muted mb-1">{label}</span>
-      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-sunken border border-line2" role="group" aria-label={label}>
+      <div
+        className="grid gap-1 p-1 rounded-xl bg-sunken border border-line2"
+        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+        role="group"
+        aria-label={label}
+      >
         {options.map(([v, text]) => (
           <button
             key={v}

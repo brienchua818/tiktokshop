@@ -288,6 +288,14 @@ describe('cost per variation (29 Nov)', () => {
     expect([body.cost, body.cost_currency]).toEqual(['4.50', 'USD'])
   })
 
+  it('sends a CNY cost as CNY (9 Dec), never as the SGD default', async () => {
+    const q = await enqueue({ ...draft(), cost: '21.84', cost_currency: 'CNY' }, photo())
+    ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1' })
+    await pushOne(await row(q.draft_id))
+    const body = vi.mocked(api.pushDraft).mock.calls[0]?.[0] as Record<string, unknown>
+    expect([body.cost, body.cost_currency]).toEqual(['21.84', 'CNY'])
+  })
+
   it('sends neither when no cost was typed', async () => {
     const q = await enqueue(draft(), photo())
     ctl.push = () => Promise.resolve({ mode: 'variation_added', listing_id: 'L1', product_id: 'L1' })

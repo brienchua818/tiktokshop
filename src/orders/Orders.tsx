@@ -18,6 +18,7 @@ import { useSkin } from '../lib/skin'
 import { money } from '../live-sales/liveSales'
 import { salesBreakdown, type Breakdown } from './breakdown'
 import { SalesTile, StatTile } from './StatTiles'
+import { COST_CURRENCIES, COST_SYMBOL, costCurrencyOf } from '../lib/tiktok-rules'
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -1259,24 +1260,24 @@ const STUDIO_CHIPS: Record<string, string> = {
 
 /**
  * What a listing's sold units cost us (Studio, 29 Nov), from the cost typed
- * on each variation. SGD and USD are never added together: 'mixed' shows the
- * SGD part and says some were in USD. Units with no cost typed are counted
- * aloud in amber, because a purchase order short of a cost is short of money.
+ * on each variation. SGD, USD and CNY are never added together: 'mixed'
+ * shows each currency's part ("cost S$10.00 + CN¥52.00"), or, from an older
+ * backend that sends only the SGD part, that part and "some USD". Units with
+ * no cost typed are counted aloud in amber, because a purchase order short of
+ * a cost is short of money.
  */
 export function costNote(l: ListingTotals): { text: string; cls: string }[] {
   if (!l.units) return []
   const c = l.cost_total
   if (!c || (c.amount === 0 && c.costed_units === 0)) return [{ text: 'no costs typed', cls: 'text-warn' }]
-  const out = [
-    {
-      text: `cost ${c.currency === 'USD' ? 'US$' : 'S$'}${c.amount.toLocaleString('en-SG', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`,
-      cls: 'text-fg',
-    },
-  ]
-  if (c.currency === 'mixed') out.push({ text: 'some USD', cls: 'text-muted' })
+  const fmt = (cur: string, v: number) =>
+    `${COST_SYMBOL[costCurrencyOf(cur)]}${v.toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const parts =
+    c.currency === 'mixed' && c.amounts
+      ? COST_CURRENCIES.filter((k) => c.amounts?.[k] !== undefined).map((k) => fmt(k, c.amounts![k]!))
+      : null
+  const out = [{ text: `cost ${parts && parts.length ? parts.join(' + ') : fmt(c.currency, c.amount)}`, cls: 'text-fg' }]
+  if (c.currency === 'mixed' && !(parts && parts.length)) out.push({ text: 'some USD', cls: 'text-muted' })
   const missing = (c.units || l.units) - c.costed_units
   if (missing > 0) out.push({ text: `${missing} without cost`, cls: 'text-warn' })
   return out

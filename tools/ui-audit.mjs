@@ -30,6 +30,7 @@
  *   node tools/ui-audit.mjs --rotation-only   only the iPad rotation check
  *   AUDIT_PORT=4179 node tools/ui-audit.mjs   serve on another port (default 4178)
  *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
+ *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -1583,6 +1584,7 @@ const REQUIRED = [
   ['input', /^cost/i, 'Cost'],
   ['button', /^sgd$/i, 'Cost currency SGD'],
   ['button', /^usd$/i, 'Cost currency USD'],
+  ['button', /^cny$/i, 'Cost currency CNY'],
 ]
 if (!ROTATION_ONLY) {
   const fieldsBy = {}
@@ -2161,6 +2163,176 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
       }
       await context.close()
+    }
+  }
+}
+
+/**
+ * CNY, the third cost currency (Brien, 9 Dec: "add another currency which
+ * would be the Chinese yuan"). On the add screen in both styles, in both
+ * themes, on the narrowest phone (320 px), a common one and the iPad: the
+ * picker offers SGD, USD and CNY, all three fit beside or under the cost box
+ * with no word spilling and no sideways scroll, the box keeps room to type,
+ * and CNY once picked is what the phone remembers. Then in the stock sheet a
+ * cost corrected in CNY leaves as one setCost carrying CNY and is said as
+ * CN¥. CNY_SHOTS=<dir> saves the two owner screenshots (iPhone 15 Classic
+ * dark, iPad Pro 11 Studio light) at deviceScaleFactor 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'cny')) {
+  const CNY_SHOTS = process.env.CNY_SHOTS || ''
+  if (CNY_SHOTS) fs.mkdirSync(CNY_SHOTS, { recursive: true })
+  const devices = [
+    { name: 'iPhone SE 320', width: 320, height: 640 },
+    { name: 'iPhone 15', width: 393, height: 852 },
+    { name: 'iPad Pro 11', width: 834, height: 1194 },
+  ]
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'light']) {
+      for (const device of devices) {
+        const label = `cny ${look}/${theme}/${device.name}`
+        const issues = []
+        const sent = []
+        const shot =
+          CNY_SHOTS &&
+          ((look === 'classic' && theme === 'dark' && device.name === 'iPhone 15') ||
+            (look === 'studio' && theme === 'light' && device.name === 'iPad Pro 11'))
+        const context = await browser.newContext({
+          viewport: { width: device.width, height: device.height },
+          deviceScaleFactor: shot ? 2 : 1,
+          hasTouch: true,
+          isMobile: true,
+          colorScheme: theme,
+        })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          let body = REPLIES[action]
+          if (action === 'setCost') {
+            try {
+              sent.push(JSON.parse(route.request().postData() || '{}'))
+            } catch {
+              sent.push({ unreadable: route.request().postData() })
+            }
+            body = { identifier: 'A1', before_cost: '4.20', before_currency: 'SGD', cost: '21.84', cost_currency: 'CNY' }
+          }
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, mode]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', mode)
+          // The backend has said it stores costs, so the box is there at once.
+          localStorage.setItem('tikshop:cost-supported', '1')
+        }, [session, look, theme])
+        const page = await context.newPage()
+        try {
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          const row = page.locator('text=I12 Clearance Sale').first()
+          if (await row.count()) await row.click()
+          await page.waitForTimeout(600)
+          const group = page.locator('[role="group"][aria-label="Cost currency"]').first()
+          if (!(await group.count())) {
+            issues.push('no cost currency picker on the add screen')
+          } else {
+            const names = (await group.getByRole('button').allTextContents()).map((t) => t.trim())
+            if (names.join(',') !== 'SGD,USD,CNY') issues.push(`the picker offers ${names.join(', ')}, not SGD, USD, CNY`)
+            const cny = group.getByRole('button', { name: 'CNY', exact: true })
+            await group.scrollIntoViewIfNeeded()
+            await cny.click()
+            await page.waitForTimeout(150)
+            if ((await cny.getAttribute('aria-pressed')) !== 'true') issues.push('CNY is not shown as picked after a tap')
+            const remembered = await page.evaluate(() => localStorage.getItem('tikshop:cost-currency'))
+            if (remembered !== 'CNY') issues.push(`the phone remembers ${JSON.stringify(remembered)}, not CNY`)
+            const box = page.locator('input[aria-label="Cost (optional), in CNY"]').first()
+            if (!(await box.count())) issues.push('the cost box does not say it is in CNY')
+            else await box.fill('21.84')
+            // Geometry, with enough numbers to diagnose without a second run.
+            // The device's own width, not innerWidth: on a phone a row that
+            // overflows widens the layout viewport, and innerWidth with it, so
+            // measured against itself an overflow would always fit.
+            const geo = await group.evaluate((g, vw) => {
+              const r = g.getBoundingClientRect()
+              const buttons = [...g.querySelectorAll('button')].map((b) => {
+                const br = b.getBoundingClientRect()
+                return { text: b.textContent.trim(), left: br.left, right: br.right, width: br.width, height: br.height, spill: b.scrollWidth - b.clientWidth }
+              })
+              const input = document.querySelector('input[aria-label^="Cost (optional)"]')
+              const ir = input ? input.getBoundingClientRect() : null
+              return {
+                left: r.left, right: r.right, vw,
+                pageScroll: document.documentElement.scrollWidth - vw,
+                buttons, input: ir ? { left: ir.left, right: ir.right, width: ir.width } : null,
+              }
+            }, device.width)
+            if (geo.left < 0 || geo.right > geo.vw + 0.5) issues.push(`the picker runs off the screen: ${Math.round(geo.left)}..${Math.round(geo.right)} of ${geo.vw}px`)
+            if (geo.pageScroll > 0) issues.push(`the page scrolls sideways by ${geo.pageScroll}px`)
+            for (const b of geo.buttons) {
+              if (b.spill > 0) issues.push(`${b.text} spills its button by ${b.spill}px (${Math.round(b.width)}px wide)`)
+              if (b.width < 44 || b.height < 44) issues.push(`${b.text} is ${Math.round(b.width)}x${Math.round(b.height)}px, under 44px`)
+            }
+            if (!geo.input) issues.push('no cost box beside the picker')
+            else if (geo.input.width < 72) issues.push(`the cost box is ${Math.round(geo.input.width)}px wide beside the picker, too narrow to type in`)
+            if (shot) {
+              await box.scrollIntoViewIfNeeded()
+              await page.waitForTimeout(200)
+              const file = `${CNY_SHOTS}/cny-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`
+              await page.screenshot({ path: file })
+              console.log(`     screenshot ${file}`)
+            }
+          }
+
+          // The stock sheet, on A1 (S$4.20 on record): corrected in CNY.
+          const a1 = page.getByRole('button', { name: /^Stock and price for A1\b/ }).first()
+          if (await a1.count()) {
+            await a1.click()
+            await page.waitForTimeout(300)
+            const sheet = page.getByRole('dialog')
+            const sbox = sheet.locator('input[aria-label^="Cost each"]')
+            if (!(await sbox.count())) {
+              issues.push('no cost box in the stock sheet')
+            } else {
+              const sgroup = sheet.locator('[role="group"][aria-label="Cost currency"]')
+              const sgeo = await sgroup.evaluate((g, vw) => {
+                const r = g.getBoundingClientRect()
+                return { left: r.left, right: r.right, vw, spill: [...g.querySelectorAll('button')].map((b) => b.scrollWidth - b.clientWidth) }
+              }, device.width)
+              if (sgeo.left < 0 || sgeo.right > sgeo.vw + 0.5) issues.push(`the sheet's picker runs off the screen: ${Math.round(sgeo.left)}..${Math.round(sgeo.right)} of ${sgeo.vw}px`)
+              if (sgeo.spill.some((s) => s > 0)) issues.push(`a currency spills its button in the sheet: ${sgeo.spill.join(',')}`)
+              await sgroup.getByRole('button', { name: 'CNY', exact: true }).click()
+              await sbox.fill('21.84')
+              const save = sheet.getByRole('button', { name: 'Change to CN¥21.84', exact: true })
+              if (!(await save.count())) issues.push('the sheet does not offer "Change to CN¥21.84"')
+              else {
+                await save.click()
+                await page.waitForTimeout(600)
+                const body = sent[0]
+                if (!body) issues.push('Change to CN¥21.84 sent no setCost')
+                else {
+                  const want = { identifier: 'A1', cost: '21.84', cost_currency: 'CNY', expected_before: '4.20', expected_currency: 'SGD' }
+                  for (const [k, v] of Object.entries(want)) {
+                    if (body[k] !== v) issues.push(`setCost sent ${k}=${JSON.stringify(body[k])}, not ${JSON.stringify(v)}`)
+                  }
+                  if (sent.length !== 1) issues.push(`one tap sent ${sent.length} setCost requests`)
+                }
+                if (!(await page.getByText('A1: cost now CN¥21.84, was S$4.20.').count())) issues.push('the CNY change was not reported on screen')
+              }
+            }
+          } else {
+            issues.push('no A1 row to open the stock sheet from')
+          }
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: SGD, USD, CNY fit and CNY is remembered; the sheet sends CNY and says CN¥`)
+        }
+        await context.close()
+      }
     }
   }
 }

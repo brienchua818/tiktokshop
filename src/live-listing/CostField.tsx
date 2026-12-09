@@ -36,11 +36,11 @@ export function useCostSupported(fromRead: boolean | undefined): boolean {
   return fromRead ?? remembered
 }
 
-/** The currency this phone last used for a cost, SGD if none. */
+/** The currency this phone last used for a cost (SGD, USD or CNY), SGD if none. */
 export function rememberedCostCurrency(): CostCurrency {
   try {
     const saved = localStorage.getItem(CURRENCY_KEY)
-    return saved === 'USD' ? 'USD' : 'SGD'
+    return (COST_CURRENCIES as readonly string[]).includes(saved ?? '') ? (saved as CostCurrency) : 'SGD'
   } catch {
     return 'SGD'
   }
@@ -62,8 +62,10 @@ export function useCost() {
 }
 
 /**
- * Optional unit cost, in SGD or USD (Brien, 29 Nov). It goes to the purchase
- * order only, never to TikTok, so leaving it blank never holds up a listing.
+ * Optional unit cost, in SGD or USD (Brien, 29 Nov) or CNY (Brien, 9 Dec). It
+ * goes to the purchase order only, never to TikTok, so leaving it blank never
+ * holds up a listing. The three currency buttons and the box share one row;
+ * at 320px the box keeps about 90px (tools/ui-audit.mjs, AUDIT_ONLY=cny).
  */
 export default function CostField({
   cost,

@@ -264,6 +264,21 @@ describe('costNote', () => {
   it('older backend without cost_total: no costs typed', () => {
     expect(costNote(base).map((p) => p.text)).toEqual(['no costs typed'])
   })
+  it('CNY alone is CN¥, never S$ (9 Dec)', () => {
+    const n = costNote({ ...base, cost_total: { amount: 52, currency: 'CNY', amounts: { CNY: 52 }, costed_units: 4, units: 4 } })
+    expect(n.map((p) => p.text)).toEqual(['cost CN¥52.00'])
+  })
+  it('mixed SGD, USD and CNY: every part, in order, never added', () => {
+    const n = costNote({
+      ...base,
+      cost_total: { amount: 10, currency: 'mixed', amounts: { CNY: 52, SGD: 10, USD: 3 }, costed_units: 3, units: 4 },
+    })
+    expect(n.map((p) => p.text)).toEqual(['cost S$10.00 + US$3.00 + CN¥52.00', '1 without cost'])
+  })
+  it('mixed from an older backend (no parts): the SGD part and "some USD", as before', () => {
+    const n = costNote({ ...base, cost_total: { amount: 4, currency: 'mixed', costed_units: 4, units: 4 } })
+    expect(n.map((p) => p.text)).toEqual(['cost S$4.00', 'some USD'])
+  })
   it('thousands are grouped', () => {
     const n = costNote({ ...base, cost_total: { amount: 1234.5, currency: 'SGD', costed_units: 4, units: 4 } })
     expect(n.map((p) => p.text)).toEqual(['cost S$1,234.50'])

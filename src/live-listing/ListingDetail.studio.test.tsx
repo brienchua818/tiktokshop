@@ -105,6 +105,22 @@ describe('Studio add form', () => {
     expect(labelText(input(/^Cost/))).toMatch(/^Cost · USD/)
   })
 
+  it('offers CNY too (9 Dec), and the phone remembers it for the next variation', async () => {
+    await render()
+    const cny = button('CNY')!
+    expect(cny).toBeDefined()
+    await act(async () => cny.click())
+    expect(cny.getAttribute('aria-pressed')).toBe('true')
+    expect(button('SGD')!.getAttribute('aria-pressed')).toBe('false')
+    expect(labelText(input(/^Cost/))).toMatch(/^Cost · CNY/)
+    expect(localStorage.getItem('tikshop:cost-currency')).toBe('CNY')
+    await act(async () => root?.unmount())
+    root = null
+    document.body.innerHTML = ''
+    await render()
+    expect(button('CNY')!.getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('says what buyers will see, and that the cost stays with us', async () => {
     await render()
     const next = el.querySelector('.aspect-square .text-identifier')!.textContent!

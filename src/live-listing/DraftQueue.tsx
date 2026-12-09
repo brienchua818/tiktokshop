@@ -37,7 +37,14 @@ import {
   soldOut,
   splitRows,
 } from './reconcile'
-import { MAX_SKUS_PROVEN, validateCost, validatePrice, type CostCurrency } from '../lib/tiktok-rules'
+import {
+  COST_SYMBOL,
+  MAX_SKUS_PROVEN,
+  costCurrencyOf,
+  validateCost,
+  validatePrice,
+  type CostCurrency,
+} from '../lib/tiktok-rules'
 import CostField, { rememberedCostCurrency } from './CostField'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
@@ -1589,18 +1596,13 @@ export function costKeyOf(cost: string | null | undefined, currency: string | nu
   return cents === null ? '' : `${cents} ${costCurrencyOf(currency)}`
 }
 
-/**
- * SGD or USD, read as the backend reads it: "usd" typed by hand in the Sheet
- * is US dollars (costIndex_ upper-cases), and anything else is SGD.
- */
-export function costCurrencyOf(currency: string | null | undefined): CostCurrency {
-  return String(currency ?? '').trim().toUpperCase() === 'USD' ? 'USD' : 'SGD'
-}
+/** SGD, USD or CNY, read as the backend reads it (see tiktok-rules). */
+export { costCurrencyOf }
 
-/** "S$4.20", "US$3.00", or "no cost": what a cost change says it went from and to. */
+/** "S$4.20", "US$3.00", "CN¥21.84", or "no cost": what a cost change says it went from and to. */
 export function costSaid(cost: string | null | undefined, currency: string | null | undefined): string {
   const cents = centsOf(String(cost ?? ''))
-  return cents === null ? 'no cost' : `${costCurrencyOf(currency) === 'USD' ? 'US$' : 'S$'}${(cents / 100).toFixed(2)}`
+  return cents === null ? 'no cost' : `${COST_SYMBOL[costCurrencyOf(currency)]}${(cents / 100).toFixed(2)}`
 }
 
 /**
@@ -2751,9 +2753,9 @@ function StateWord({ v }: { v: LiveVariant }) {
   return <span className={badge.cls}>{v.state === 'reviewing' ? 'In review' : badge.text}</span>
 }
 
-/** A cost with its currency, as the row shows it: S$9.50, US$12.00. */
+/** A cost with its currency, as the row shows it: S$9.50, US$12.00, CN¥49.40. */
 function costLabel(cost: string, currency?: string | null): string {
-  return `${currency === 'USD' ? 'US$' : 'S$'}${cost}`
+  return `${COST_SYMBOL[costCurrencyOf(currency)]}${cost}`
 }
 
 /**

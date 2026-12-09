@@ -454,12 +454,14 @@ function summariseItems_(items, refunds) {
  * each attributed listing that has any cost on record:
  *
  *   amount        the cost, in `currency`
- *   currency      'SGD' or 'USD', or 'mixed' when the listing's costs are in
- *                 both — then `amount` is the SGD part ONLY. USD and SGD are
- *                 never added together (there is no rate on record), and the
- *                 USD part is not dropped silently: `costed_units` still counts
- *                 its units, so costed_units > what the SGD amount covers says
- *                 there is more.
+ *   currency      'SGD', 'USD' or 'CNY', or 'mixed' when the listing's costs
+ *                 are in more than one — then `amount` is the SGD part ONLY.
+ *                 The currencies are never added together, and no part is
+ *                 dropped silently: `costed_units` still counts its units, and
+ *                 `amounts` carries every part.
+ *   amounts       { SGD: n, USD: n, CNY: n }, each currency that sold (9 Dec,
+ *                 when CNY was added: a CNY cost was counted as SGD before,
+ *                 since anything not USD was). Only the currencies present.
  *   costed_units  sold units whose variation has a cost
  *   units         sold units in the window
  *
@@ -504,7 +506,7 @@ function attachCostTotals_(listings, items, refunds, costsFor) {
       var c = costs[sku] || costs[bySkuId[String(r.sku_id || '')] || ''];
       if (!c) return;
       costed += t.sold_units;
-      var cur = c.currency === 'USD' ? 'USD' : 'SGD';
+      var cur = costCurrency_(c.currency);
       amounts[cur] = (amounts[cur] || 0) + c.cost * t.sold_units;
     });
 
@@ -515,13 +517,16 @@ function attachCostTotals_(listings, items, refunds, costsFor) {
     else {
       // Nothing costed sold yet: name the currency the costs on record are in.
       var typed = {};
-      Object.keys(costs).forEach(function (k) { typed[costs[k].currency === 'USD' ? 'USD' : 'SGD'] = 1; });
+      Object.keys(costs).forEach(function (k) { typed[costCurrency_(costs[k].currency)] = 1; });
       currency = Object.keys(typed).length > 1 ? 'mixed' : (Object.keys(typed)[0] || 'SGD');
     }
+    var parts = {};
+    have.forEach(function (k) { parts[k] = round2_(amounts[k]); });
     l.cost_total = {
       // 'mixed' carries the SGD part only — see above.
       amount: round2_(currency === 'mixed' ? (amounts.SGD || 0) : (amounts[currency] || 0)),
       currency: currency,
+      amounts: parts,
       costed_units: costed,
       units: units
     };

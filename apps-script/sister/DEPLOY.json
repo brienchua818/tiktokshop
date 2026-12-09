@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "2877712b182eb652366517c84c5efc8b8d8e11c9280d1a740c705651871b0067",
+      "blobSha256": "8958b5925c8d2aec5709c88dfb6458f3f04a3681ab5bb2dcb8ab79a836998960",
       "branch": "awb-tonight",
       "build": "901fe24 2026-12-09",
-      "createdAt": "2026-12-09T18:07:41Z",
+      "createdAt": "2026-12-09T18:07:55Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -49,6 +49,46 @@
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"
+    },
+    {
+      "blob": "awb.enc",
+      "blobSha256": "e89bd08384fce54471cafe1ee43c2db3c9ab2e1be68447c1ad1cd9b7950cd320",
+      "branch": "awb-tonight",
+      "build": "901fe24 2026-12-09",
+      "createdAt": "2026-12-09T18:07:55Z",
+      "deploymentIds": [
+        "AKfycbyFfezAdMG9C0CqeAq6K1oUGtMBDHYAuexcDdYudVZb5kCLY0gybf0pFq5rVkf6LB3-Ig"
+      ],
+      "deployments": 1,
+      "files": [
+        {
+          "bytes": 38475,
+          "name": "Code",
+          "path": "awb-generator/Code.gs",
+          "sha256": "f6f4da2c6984f18278dd7d24e75455cbbea3c07bcf0b17e25a2ad70dc6b20021",
+          "type": "SERVER_JS"
+        },
+        {
+          "bytes": 95969,
+          "name": "AppJs",
+          "path": "awb-generator/AppJs.html",
+          "sha256": "a547681663abc99aa9a5459906818a34cbfd4f033e6150c156eed4ffb8148dd6",
+          "type": "HTML"
+        },
+        {
+          "bytes": 63837,
+          "name": "Index",
+          "path": "awb-generator/Index.html",
+          "sha256": "83c4f6ea5c79831775d1928a087e91e315b909117b23450ba8414397e6edab53",
+          "type": "HTML"
+        }
+      ],
+      "force": false,
+      "keyFp": "c6d470d1d0a4d505",
+      "mode": "apply",
+      "name": "awb",
+      "scriptId": "1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER",
+      "title": "AWB Generator"
     }
   ]
 }

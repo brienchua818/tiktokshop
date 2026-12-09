@@ -215,14 +215,27 @@ export interface PushResult {
   deduplicated?: boolean
   /** Where the photo was filed in Drive, under the creator's name. */
   photo_url?: string
+  /**
+   * True when `variant_name` (what buyers see) is shorter than what was typed:
+   * past the shop's limit, or TikTok refused the longer name and the backend
+   * retried at 50 (6 Dec). Absent from an older backend.
+   */
+  name_truncated?: boolean
+  /** The name length the backend sent at for this push. */
+  name_max?: number
 }
 
 /** One product on TikTok, as the stream picker shows it. */
 export interface TikTokProduct {
   listing_id: string
   product_name: string
-  /** Variations already on it — how full it is against Singapore's cap of 100. */
+  /** Variations already on it — how full it is against the shop's cap. */
   sku_count: number
+  /**
+   * This shop's cap: 150 tried, or what TikTok taught the backend (6 Dec).
+   * Absent from an older backend: MAX_SKUS_PROVEN then, as it was.
+   */
+  max_skus?: number
   status: string
   image: string
 }
@@ -349,7 +362,15 @@ export interface ListingState {
    * backend, which would drop a cost without a word, so no cost box then.
    */
   cost_supported?: boolean
+  /** The cost currencies this backend stores (9 Dec, with CNY). Absent from an older one: SGD and USD only. */
+  cost_currencies?: string[]
+  /** This shop's variation cap (150 tried, or learned from TikTok's refusal). */
   max_skus: number
+  /**
+   * This shop's value-name length (80 tried, 50 once TikTok refused longer).
+   * Absent from an older backend, which clips at 50.
+   */
+  value_name_max?: number
   variants: LiveVariant[]
   checked_at: string
   /**
@@ -434,11 +455,36 @@ export interface ListingTotals extends Partial<Tally> {
   /**
    * What the units sold in the window cost us, from the cost typed on each
    * variation (29 Nov). Absent from an older backend, and for a listing with
-   * no cost typed on any variation. `currency` 'mixed' means costs in both
-   * SGD and USD: `amount` is then the SGD part ONLY — the two are never added.
+   * no cost typed on any variation. `currency` 'mixed' means costs in more
+   * than one of SGD, USD and CNY: `amount` is then the SGD part ONLY — they
+   * are never added — and `amounts` (9 Dec; absent from an older backend)
+   * carries every currency's part.
    * `units` = sold units in the window; `costed_units` = those with a cost.
    */
-  cost_total?: { amount: number; currency: 'SGD' | 'USD' | 'mixed'; costed_units: number; units: number }
+  cost_total?: {
+    amount: number
+    currency: 'SGD' | 'USD' | 'CNY' | 'mixed'
+    amounts?: Partial<Record<'SGD' | 'USD' | 'CNY', number>>
+    costed_units: number
+    units: number
+  }
+  /**
+   * Which factory the listing is for (9 Dec), from the shared Factories table:
+   * its id listed there, else the "(X)" at the start of its title; otherwise
+   * "Unassigned". Absent from a backend older than the factory export.
+   */
+  factory?: string
+  factory_via?: 'listing_id' | 'prefix' | ''
+}
+
+/** Where the factory names came from, on an orderSummary answer. */
+export interface FactorySource {
+  /** Active factories in the table's order. */
+  names: string[]
+  /** 'defaults' when the shared table could not be read; `error` says why. */
+  source: 'sheet' | 'defaults'
+  error?: string
+  sheet_url?: string
 }
 
 /**
@@ -470,6 +516,8 @@ export interface OrderSummary {
    * send it. Read through `tallyOf` rather than dereferenced.
    */
   totals?: Partial<Tally>
+  /** Present when each listing carries `factory` (backend of 9 Dec or later). */
+  factories?: FactorySource
 }
 
 export interface VariationTotals extends Partial<Tally> {
@@ -479,6 +527,48 @@ export interface VariationTotals extends Partial<Tally> {
   unsold_units: number
   revenue: number
   price: string
+  /** The key the backend grouped this row on; what skuOrders is asked for. Backend of 9 Dec. */
+  key?: string
+  /** Net-sold units by the price each sold at, [[price, units], ...]. Backend of 9 Dec. */
+  sold_prices?: [number, number][]
+  /** The unit cost as typed, unconverted, or null when none. Backend of 9 Dec. */
+  unit_cost?: number | null
+  unit_cost_currency?: string
+}
+
+/** A buyer as TikTok's Get Order Detail returns them; masked fields arrive masked. Admins only. */
+export interface OrderBuyer {
+  name: string
+  /**
+   * TikTok display nickname (buyer_nickname): '' when TikTok sent it blank
+   * (hidden), null when its reply had no such field at all (not sent).
+   */
+  username: string | null
+  phone: string
+}
+
+/** One order behind a variation (skuOrders). */
+export interface SkuOrder {
+  order_id: string
+  created_at_sgt: string
+  created_epoch: number
+  qty: number
+  value: number
+  /** TikTok's own status(es) on these lines. */
+  status: string
+  /** Units by where they ended up: sold, cancelled, awaiting payment, refunded, returning, on hold, unconfirmed. */
+  outcomes: Record<string, number>
+  buyer?: OrderBuyer
+  /** Why there is no buyer for an admin: not looked up, or TikTok refused. */
+  buyer_missing?: string
+}
+
+export interface SkuOrders {
+  listing_id: string
+  key: string
+  orders: SkuOrder[]
+  /** 'shown' for an admin; 'admins only' for anyone else (no buyer fields at all). */
+  buyers: 'shown' | 'admins only'
 }
 
 export interface ListingOrders {
@@ -513,6 +603,67 @@ export interface ExportResult {
   listings: number
   units: number
   revenue: number
+}
+
+/** One factory's file in an export batch (Factories.gs). */
+export interface ExportJob {
+  index: number
+  factory: string
+  listing_ids: string[]
+  status: 'queued' | 'running' | 'done' | 'failed'
+  attempts: number
+  /** "Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx" */
+  name: string
+  /** The saved file, once done. */
+  url: string
+  error: string
+  code: string
+  elapsed_s: number | null
+  photos_placed: number | null
+  photos_missing: number | null
+  photos_skipped: number | null
+  listings: number | null
+  units: number | null
+  /** Listings first ordered after the press, put in this file when it was built. */
+  listings_added?: number
+  started_at: string
+  finished_at: string
+}
+
+/** One "Export by factory" press: a job per factory, built one at a time on the backend. */
+export interface ExportBatch {
+  batch_id: string
+  shop_id: string
+  window: DateWindow
+  requester: string
+  created_at: string
+  folder_url: string
+  folder: string
+  /** The batch's one check against TikTok, which every file's Summary carries. */
+  reconciliation: { checked: number; missing: string[]; missing_count: number; units: number; error?: string } | null
+  total: number
+  done: number
+  failed: number
+  queued: number
+  running: number
+  finished: boolean
+  jobs: ExportJob[]
+  /** On queueing: factories asked for that had no listing in the window. */
+  skipped?: string[]
+  /** On a retry: the factories put back in the queue. */
+  requeued?: string[]
+}
+
+/**
+ * runNextExportJob's answer: 'ran' one job (`ok` says how it went), 'busy'
+ * while another job is being built (by the backend's timer, or another
+ * phone), 'empty' when nothing of this batch is left to build.
+ */
+export interface ExportStep {
+  state: 'ran' | 'busy' | 'empty'
+  batch: ExportBatch | null
+  factory?: string
+  ok?: boolean
 }
 
 /** Identity plus what the allowlist says this person may do. */
@@ -996,6 +1147,14 @@ export const api = {
     call<ListingOrders>('listingOrders', { body: { listing_id: listingId, ...w }, timeoutMs: 60_000 }),
 
   /**
+   * The orders behind one variation, read when its row is opened (9 Dec).
+   * Buyer name, nickname and phone come back for admins only, fetched from
+   * TikTok on this call and kept nowhere: not in storage, not in a log.
+   */
+  skuOrders: (listingId: string, skuKey: string, w: DateWindow) =>
+    call<SkuOrders>('skuOrders', { body: { listing_id: listingId, sku_key: skuKey, ...w }, timeoutMs: 60_000 }),
+
+  /**
    * Build the purchase order for a window and file it in Drive.
    *
    * Each factory sheet carries the cost typed for each variation, where one
@@ -1007,6 +1166,31 @@ export const api = {
     // a subtype adding an incompatible field. Spreading produces the plain
     // object the call actually sends.
     call<ExportResult>('exportOrders', { body: { ...body }, timeoutMs: LONGEST_RUN_MS }),
+
+  /**
+   * One purchase order per factory (9 Dec). Queues a job per factory; the
+   * backend checks the window against TikTok once for all of them. Slow
+   * (that check pages TikTok), and a write: a timeout is an unknown outcome,
+   * so the screen asks exportBatchStatus rather than queueing twice — and the
+   * backend refuses a second batch for the same factory and window anyway.
+   */
+  queueFactoryExports: (body: DateWindow & { shop_id: string; factories: string[] }) =>
+    call<ExportBatch>('queueFactoryExports', { body: { ...body }, timeoutMs: LONGEST_RUN_MS }),
+
+  /** Build the next factory's file of the batch: one Apps Script run, up to six minutes. */
+  runNextExportJob: (batchId: string) =>
+    call<ExportStep>('runNextExportJob', { body: { batch_id: batchId }, timeoutMs: LONGEST_RUN_MS }),
+
+  /** One batch, or the shop's latest worth showing. A read of one Script Property. */
+  exportBatchStatus: (q: { batch_id?: string; shop_id?: string }) =>
+    call<{ batch: ExportBatch | null }>('exportBatchStatus', { body: { ...q }, timeoutMs: 30_000 }),
+
+  /** Failed jobs back in the queue; with `factories`, those named ("rebuild this one"). */
+  retryExportJobs: (batchId: string, factories?: string[]) =>
+    call<ExportBatch>('retryExportJobs', {
+      body: { batch_id: batchId, ...(factories && factories.length ? { factories } : {}) },
+      timeoutMs: 60_000,
+    }),
 
   /**
    * Remove one variation from TikTok. Confirmed by the person first — this is
@@ -1112,6 +1296,42 @@ export const api = {
     }>('setPrice', {
       body,
       timeoutMs: 90_000,
+    }),
+
+  /**
+   * Set, change or clear the unit cost of a variation already listed (Brien,
+   * 6 Dec). The cost is ours, for Orders and the purchase order: it is never
+   * sent to TikTok, so this touches the SKUs tab and the Log and nothing else.
+   *
+   * Absolute, with the cost the screen showed: if another phone changed it
+   * since, nothing is written (TS-CST-04). The same request again answers
+   * `unchanged`, so a repeat is harmless. Every change is logged with who,
+   * the variation, and old -> new with its currency.
+   */
+  setCost: (body: {
+    listing_id: string
+    identifier: string
+    tiktok_sku_id?: string
+    /** Blank clears it. Two decimals at most, 0 to 100,000. */
+    cost: string
+    /** Ignored when `cost` is blank. */
+    cost_currency: 'SGD' | 'USD' | 'CNY'
+    /** The cost the screen showed, '' for none. */
+    expected_before?: string
+    expected_currency?: string
+  }) =>
+    call<{
+      identifier: string
+      before_cost: string
+      before_currency: string
+      /** What is on record now, as typed; '' when cleared. */
+      cost: string
+      cost_currency: string
+      /** It already had this cost, so nothing was written. */
+      unchanged?: boolean
+    }>('setCost', {
+      body,
+      timeoutMs: 45_000,
     }),
 
   /**

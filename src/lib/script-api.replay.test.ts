@@ -118,8 +118,9 @@ describe('the write list mirrors the backend', () => {
     const api = await loadApi()
     // apps-script/Api.gs WRITE_ACTIONS, verbatim.
     for (const a of [
-      'addListing', 'saveSku', 'pushSku', 'setRole',
-      'setStock', 'setPrice', 'reserveIdentifier', 'removeVariation', 'restoreVariation',
+      'addListing', 'saveSku', 'pushSku', 'setRole', 'hideListing',
+      'setStock', 'setPrice', 'setCost', 'reserveIdentifier', 'removeVariation', 'restoreVariation',
+      'wordPadEdit',
     ]) {
       const err = await api
         .call(a, { body: {}, timeoutMs: 1 })
@@ -130,6 +131,30 @@ describe('the write list mirrors the backend', () => {
       expect(err, a).not.toBeNull()
       expect(err!.message, a).toMatch(/may still have gone through/)
     }
+  })
+
+  it('treats the factory export queue as writes too: a lost reply may have queued or built a file', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_i: unknown, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          }),
+      ),
+    )
+    const api = await loadApi()
+    for (const a of ['queueFactoryExports', 'runNextExportJob', 'retryExportJobs']) {
+      const err = await api
+        .call(a, { body: {}, timeoutMs: 1 })
+        .then(() => null, (e: unknown) => e as { message: string })
+      expect(err!.message, a).toMatch(/may still have gone through/)
+    }
+    // And the status read is a read: safe to ask again.
+    const read = await api
+      .call('exportBatchStatus', { body: {}, timeoutMs: 1 })
+      .then(() => null, (e: unknown) => e as { message: string })
+    expect(read!.message).toMatch(/safe to try again/)
   })
 })
 

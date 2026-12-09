@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, type TikTokProduct } from '../lib/api'
 import type { Listing, Shop } from '../types'
+import { MAX_SKUS_PROVEN } from '../lib/tiktok-rules'
 import ListingDetail from './ListingDetail'
 import { useDismiss } from '../ui/useDismiss'
 import Icon from '../ui/Icon'
+import PasteButton, { listingIdFrom } from '../ui/PasteButton'
+import CopyId from '../ui/CopyId'
 import { useSkin } from '../lib/skin'
+import { leaveCameraScreens } from '../capture/warmCamera'
 
 /**
  * Pick the factory livestream to list against, or add a new one.
@@ -117,6 +121,10 @@ export default function LiveListing({
       current = false
     }
   }, [shop.shop_id])
+
+  // Leaving the listing screens: a camera kept warm between shots
+  // (capture/warmCamera.ts) is switched off rather than left to time out.
+  useEffect(() => leaveCameraScreens, [])
 
   // The load in progress, whichever started it. "Try again" goes through here
   // too: it used to drop the cancel, so a slow retry for one brand could land
@@ -503,12 +511,25 @@ function AddListing({
 
         {!byHand && (
           <>
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Search your products"
-              className="w-full bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg outline-none focus:border-accent"
-            />
+            <div className="flex gap-2">
+              <input
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Search your products"
+                aria-label="Search your products"
+                className="min-w-0 flex-1 bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg outline-none focus:border-accent"
+              />
+              {/* Brien, 9 Dec: the phone's long-press Paste did not work here. */}
+              <PasteButton
+                label="Paste into search"
+                onPaste={(text) => {
+                  setError('')
+                  // A copied product link searches by its listing ID.
+                  setFilter(/^\s*https?:\/\//i.test(text) ? listingIdFrom(text) : text.trim())
+                }}
+                onError={setError}
+              />
+            </div>
 
             <div className="overflow-y-auto -mx-1 px-1 flex-1 min-h-0">
               {loading ? (
@@ -539,12 +560,12 @@ function AddListing({
                           <span className="block text-sm text-fg truncate">
                             {p.product_name || p.listing_id}
                           </span>
-                          {/* Singapore caps a product at 100 variations, so how
-                              full it already is decides whether this stream can
-                              use it at all. */}
+                          {/* A product caps out (the shop's max_skus: 150 tried,
+                              or learned), so how full it already is decides
+                              whether this stream can use it at all. */}
                           <span className="block text-xs text-faint">
                             {p.sku_count} variation{p.sku_count === 1 ? '' : 's'}
-                            {p.sku_count >= 100 && ' — full'}
+                            {p.sku_count >= (p.max_skus ?? MAX_SKUS_PROVEN) && ' — full'}
                           </span>
                         </span>
                         {busyId === p.listing_id && (
@@ -564,19 +585,30 @@ function AddListing({
             <label htmlFor="listing-id" className="text-xs text-muted">
               TikTok listing ID
             </label>
-            <input
-              id="listing-id"
-              autoFocus
-              inputMode="numeric"
-              value={listingId}
-              onChange={(e) => {
-                setListingId(e.target.value)
-                setError('')
-              }}
-              onKeyDown={(e) => e.key === 'Enter' && submitTyped()}
-              placeholder="e.g. 1734906684322056174"
-              className="w-full bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg font-mono outline-none focus:border-accent"
-            />
+            <div className="flex gap-2">
+              <input
+                id="listing-id"
+                autoFocus
+                inputMode="numeric"
+                value={listingId}
+                onChange={(e) => {
+                  setListingId(e.target.value)
+                  setError('')
+                }}
+                onKeyDown={(e) => e.key === 'Enter' && submitTyped()}
+                placeholder="e.g. 1734906684322056174"
+                className="min-w-0 flex-1 bg-sunken border border-line rounded-lg px-3 py-2.5 text-sm text-fg font-mono outline-none focus:border-accent"
+              />
+              <PasteButton
+                label="Paste a listing ID"
+                onPaste={(text) => {
+                  setError('')
+                  // A copied product link or Seller Center page gives its number.
+                  setListingId(listingIdFrom(text))
+                }}
+                onError={setError}
+              />
+            </div>
             <button
               onClick={submitTyped}
               disabled={Boolean(busyId)}
@@ -598,53 +630,5 @@ function AddListing({
         </button>
       </div>
     </div>
-  )
-}
-
-/**
- * Copies a TikTok listing ID (Brien, 29 Nov). For pasting into Seller Center
- * or a message without selecting a long number by hand. Says "Copied" for a
- * moment so a tap is seen to have worked.
- */
-function CopyId({ id }: { id: string }) {
-  const [done, setDone] = useState(false)
-  async function copy() {
-    let ok = false
-    try {
-      await navigator.clipboard.writeText(id)
-      ok = true
-    } catch {
-      // Older browsers, or no clipboard permission: the old way.
-      try {
-        const t = document.createElement('textarea')
-        t.value = id
-        t.setAttribute('readonly', '')
-        t.style.position = 'fixed'
-        t.style.opacity = '0'
-        document.body.appendChild(t)
-        t.select()
-        ok = document.execCommand('copy')
-        t.remove()
-      } catch {
-        ok = false
-      }
-    }
-    if (ok) {
-      setDone(true)
-      setTimeout(() => setDone(false), 1500)
-    }
-  }
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation()
-        void copy()
-      }}
-      aria-label={done ? `Copied TikTok ID ${id}` : `Copy TikTok ID ${id}`}
-      className="shrink-0 min-h-11 min-w-11 px-2.5 rounded-lg text-[11px] font-medium text-muted hover:text-fg hover:bg-chip2 inline-flex items-center justify-center"
-    >
-      {done ? 'Copied' : 'Copy'}
-    </button>
   )
 }

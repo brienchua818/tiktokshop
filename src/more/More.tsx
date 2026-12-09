@@ -7,6 +7,7 @@ import type { SignedInUser } from '../types'
 import Icon, { type IconName } from '../ui/Icon'
 import type { ThemeChoice } from '../lib/theme'
 import { setSkin, useSkin, type Skin } from '../lib/skin'
+import { setAutoEnhance, useAutoEnhance, useEnhancePaused } from '../capture/autoEnhance'
 
 /**
  * Everything that is not listing or orders.
@@ -73,6 +74,8 @@ export default function More({
       </section>
 
       <DisplayStyle />
+
+      <AutoEnhance />
 
       <section className="bg-raised border border-line2 rounded-xl overflow-hidden divide-y divide-hair">
         {user.admin && (
@@ -243,6 +246,43 @@ function DisplayStyle() {
         Classic is the app as you know it. Studio is the new look: the photo first, labelled fields,
         clearer stock and sales. Same features either way. Remembered on this device.
       </p>
+    </section>
+  )
+}
+
+/**
+ * Auto-enhance, per device, on unless turned off (Brien, 6 Dec: photos
+ * brighter and cleaner without slowing a listing). It applies to photos taken
+ * or picked from now on; one already taken stays as it was.
+ */
+function AutoEnhance() {
+  const on = useAutoEnhance()
+  const paused = useEnhancePaused()
+  const style = (selected: boolean) =>
+    `flex-1 min-h-10 rounded-lg flex items-center justify-center px-2 py-1.5 text-sm ${
+      selected ? 'bg-raised border border-line text-fg font-semibold' : 'text-faint'
+    }`
+  return (
+    <section className="bg-raised border border-line2 rounded-xl p-3 space-y-2.5">
+      <p className="text-xs font-semibold tracking-wide text-muted uppercase">Auto-enhance photos</p>
+      <div className="flex gap-1 p-1 rounded-xl bg-sunken border border-line2" role="group" aria-label="Auto-enhance photos">
+        <button onClick={() => setAutoEnhance(true)} aria-pressed={on} className={style(on)}>
+          On
+        </button>
+        <button onClick={() => setAutoEnhance(false)} aria-pressed={!on} className={style(!on)}>
+          Off
+        </button>
+      </div>
+      <p className="text-xs text-faint">
+        Brighter whites, truer colour and a little more depth, done on this device before upload, so
+        listing is no slower. Photos taken from now on. Remembered on this device.
+      </p>
+      {on && paused && (
+        <p className="text-xs text-warn" role="status">
+          Paused for now: this phone took too long to enhance. Photos are saved as taken until the app is
+          opened again.
+        </p>
+      )}
     </section>
   )
 }

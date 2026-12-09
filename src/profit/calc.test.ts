@@ -8,6 +8,7 @@ import {
   netProfit,
   roundUpToEnding,
   stepEnding,
+  toSgd,
   unitCosts,
   verdict,
   type CostInput,
@@ -111,6 +112,19 @@ describe('profit maths matches the QUICK PRICE sheet', () => {
     expect(cents(free.total)).toBe(cents(paid.total - 60))
     // Same as typing delivery S$0 in the sheet (case 6 above).
     expect(listPrice(free.total, RATES.target, false)).toBe(listPrice(unitCosts({ ...base, deliveryOverride: 0 })!.total, RATES.target, false))
+  })
+
+  it('converts a CNY cost to S$ at 1 SGD = 5.2 CNY (Brien, 9 Dec)', () => {
+    expect(RATES.cnyPerSgd).toBe(5.2)
+    expect(toSgd('CNY')).toBeCloseTo(1 / 5.2, 12)
+    expect(toSgd('USD')).toBe(RATES.fx)
+    expect(toSgd('SGD')).toBe(1)
+    // CN¥52 = S$10, plus 5% agent = S$10.50; freight and delivery are S$ either way.
+    const cny = unitCosts({ cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt' })!
+    const sgd = unitCosts({ cost: 10, currency: 'SGD', cbm: 0.02, kg: 5, delivery: 'jnt' })!
+    expect(cents(cny.base)).toBe(10.5)
+    expect(cents(cny.total)).toBe(cents(sgd.total))
+    expect(listPrice(cny.total, RATES.target, false)).toBe(listPrice(sgd.total, RATES.target, false))
   })
 
   it('gives no cost until there is a cost and a size', () => {

@@ -49,7 +49,14 @@
  * An AI answer takes a light pass of the same (`light`): see snapSpoken.
  */
 
-import { VALUE_NAME_MAX } from '../lib/tiktok-rules'
+import { VALUE_NAME_PROVEN } from '../lib/tiktok-rules'
+
+/**
+ * The snapper's and the AI's fit budget: the 50 characters TikTok has always
+ * taken, not the 80 the app now tries (6 Dec), so a suggestion is certain to
+ * go through whole.
+ */
+const NAME_FIT_BUDGET = VALUE_NAME_PROVEN
 import type { VariantStyle } from '../lib/api'
 import { stripIdentifier } from './identifier'
 import {
@@ -1501,7 +1508,7 @@ export function snapSpoken(
   // real word ("… small medium large white 8 sets" keeps "large").
   if (heard) name = withoutPriceAndStock(name, heard)
 
-  const budget = opts.max ?? VALUE_NAME_MAX - (opts.identifier ? opts.identifier.trim().length + 1 : 0)
+  const budget = opts.max ?? NAME_FIT_BUDGET - (opts.identifier ? opts.identifier.trim().length + 1 : 0)
   if (name.length > budget) name = fitName(name, config, budget)
   return { name, snapped, unknown }
 }
@@ -1926,7 +1933,7 @@ export function teamStyle(opts: {
   const typed = cleanLine(opts.typed, 60)
   return {
     identifier,
-    max_len: Math.max(10, VALUE_NAME_MAX - (identifier ? identifier.length + 1 : 0)),
+    max_len: Math.max(10, NAME_FIT_BUDGET - (identifier ? identifier.length + 1 : 0)),
     examples,
     team_examples: team,
     vocab: {

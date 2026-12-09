@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * Studio Bulk Add's camera, review fixes (5 Dec): Done while "Starting…"
+ * Bulk Add's camera (Studio 5 Dec, Classic 7 Dec), review fixes: Done while "Starting…"
  * leaves no camera running, a double tap on Take is one photo, "Next" and the
  * count move on at the tap, and the viewfinder has one set of controls.
  */
@@ -25,7 +25,13 @@ vi.mock('../capture/camera', async (orig) => ({
   grabSquare: () => ({ width: 1200, height: 1200 }),
   toSquareJpeg: () => new Promise<Blob>((res) => h.encodes.push(res)),
 }))
+const blur = vi.hoisted(() => ({ next: null as null | { blur: number; activity: number } }))
+vi.mock('../capture/sharpness', async (orig) => ({
+  ...(await orig<typeof import('../capture/sharpness')>()),
+  blurOfBlob: async () => blur.next,
+}))
 import BulkCamera from './BulkCamera'
+import { setSkin } from '../lib/skin'
 
 function stream() {
   const track = { stop: vi.fn() }
@@ -41,6 +47,7 @@ const button = (text: string) =>
   [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement | undefined
 
 beforeEach(async () => {
+  blur.next = null
   h.resolveOpen = null
   h.tracks = []
   h.encodes = []
@@ -82,7 +89,11 @@ async function openLive() {
   expect(button('Take')!.disabled).toBe(false)
 }
 
-describe('BulkCamera', () => {
+// The same camera in both styles (Classic since 7 Dec), drawn in each one's look.
+describe.each(['studio', 'classic'] as const)('BulkCamera (%s)', (look) => {
+  beforeEach(() => setSkin(look))
+  afterEach(() => setSkin('classic'))
+
   it('Done while the camera is starting: the stream that arrives later is stopped', async () => {
     await act(async () => button('Take photo')!.click())
     expect(el.textContent).toContain('Starting')
@@ -129,9 +140,42 @@ describe('BulkCamera', () => {
     expect(button('Close camera')).toBeUndefined()
     expect(button('Take photo')).toBeUndefined()
     expect(button('Done')).toBeDefined()
-    expect(el.querySelector('[data-testid="bulk-viewfinder"] .bulk-camera-square')).not.toBeNull()
+    // Capped by height in either look: Studio's square, Classic's beside its column.
+    expect(el.querySelector(`[data-testid="bulk-viewfinder"] .${look === 'studio' ? 'bulk-camera-square' : 'bulk-camera-classic'}`)).not.toBeNull()
     await act(async () => button('Done')!.click())
     expect(button('Take photo')).toBeDefined()
     expect(h.tracks[0]!.stop).toHaveBeenCalled()
+  })
+
+  it('a blurry shot: the hint offers to take that photo out, and its thumbnail is marked (review, 6 Dec)', async () => {
+    const onRemove = vi.fn()
+    const draw = (thumbs: { id: number; url: string }[]) =>
+      act(async () =>
+        root.render(
+          <BulkCamera
+            onShot={onShot as never}
+            onChoose={() => {}}
+            onFallback={() => {}}
+            count={thumbs.length}
+            thumbs={thumbs}
+            identifierAt={(i) => `BRI${5 + i}`}
+            disabled={false}
+            onRemove={onRemove}
+          />,
+        ),
+      )
+    await draw([])
+    onShot.mockImplementation(async () => 7)
+    blur.next = { blur: 0.8, activity: 6 }
+    await openLive()
+    await act(async () => button('Take')!.click())
+    await act(async () => h.encodes[0]!(new Blob(['b'])))
+    await flush()
+    await draw([{ id: 7, url: 'blob:7' }])
+    expect(el.textContent).toContain('Last photo looks blurry')
+    expect(el.querySelector('img[data-blurry="true"]')?.className).toContain('ring-warn')
+    await act(async () => button('Remove it')!.click())
+    expect(onRemove).toHaveBeenCalledWith(7)
+    expect(el.textContent).not.toContain('looks blurry')
   })
 })

@@ -78,7 +78,7 @@ function ttImageFrom_(r) {
  * Leads with the identifier on purpose: in a factory livestream the host says
  * "A7 is the blue one" and the buyer looks for A7 in the variant picker, so the
  * identifier is the shared vocabulary of the whole broadcast. Capped at
- * TikTok's 50 characters, at a word boundary where one is available.
+ * the shop's limit (80 tried, 50 proven), at a word boundary where one is available.
  */
 /**
  * The stored variant name with its identifier taken back off the front.
@@ -98,13 +98,28 @@ function strippedVariantName_(stored, identifier) {
   return name;
 }
 
-function variantValueName_(identifier, variantName) {
+/**
+ * The buyer-visible value name: "<identifier> <name>", clipped to `max`
+ * (default VALUE_NAME_MAX; a shop that TikTok refused at that length passes
+ * its learned figure, see valueNameMaxFor_) at a word boundary when one is
+ * past 60% of it. A clip is never silent: the push answers `name_truncated`
+ * and the Log row says so, and the phone shows "Buyers will see: …" before
+ * anything is sent.
+ */
+function variantValueName_(identifier, variantName, max) {
+  var limit = Number(max) > 0 ? Number(max) : VALUE_NAME_MAX;
   var name = String(variantName || '').trim().replace(/\s+/g, ' ');
   var combined = name ? identifier + ' ' + name : String(identifier);
-  if (combined.length <= VALUE_NAME_MAX) return combined;
-  var clipped = combined.slice(0, VALUE_NAME_MAX);
+  if (combined.length <= limit) return combined;
+  var clipped = combined.slice(0, limit);
   var lastSpace = clipped.lastIndexOf(' ');
-  return lastSpace > VALUE_NAME_MAX * 0.6 ? clipped.slice(0, lastSpace) : clipped.replace(/\s+$/, '');
+  return lastSpace > limit * 0.6 ? clipped.slice(0, lastSpace) : clipped.replace(/\s+$/, '');
+}
+
+/** The full value name, before any clip: what the person typed, identifier first. */
+function fullValueName_(identifier, variantName) {
+  var name = String(variantName || '').trim().replace(/\s+/g, ' ');
+  return name ? identifier + ' ' + name : String(identifier);
 }
 
 /**
@@ -113,18 +128,19 @@ function variantValueName_(identifier, variantName) {
  * Deliberately NOT validateTitle_. A product title and a variant name are
  * different fields with different rules, and conflating them was a real bug:
  * a title floors at 25 characters and caps at 255, a variant name has no
- * minimum and caps at 50. So "Blue Mug" is perfectly valid here and was being
- * rejected.
+ * minimum and caps at VALUE_NAME_MAX (80 since 6 Dec; 50 before). So "Blue
+ * Mug" is perfectly valid here and was being rejected.
  *
  * The character rules are shared, because TikTok polices them identically in
  * both places — 12052243 rejects Chinese in a sales-attribute name just as
  * 12052262 rejects it in a product name.
  */
-function validateVariantName_(name) {
+function validateVariantName_(name, max) {
+  var limit = Number(max) > 0 ? Number(max) : VALUE_NAME_MAX;
   var n = String(name || '').trim();
   if (!n) return 'Variant name is required.';
-  if (n.length > VALUE_NAME_MAX) {
-    return 'Variant name must be at most ' + VALUE_NAME_MAX + ' characters — this is ' +
+  if (n.length > limit) {
+    return 'Variant name must be at most ' + limit + ' characters — this is ' +
       n.length + '.';
   }
   if (/[\u0000-\u001F\u007F]/.test(n)) return 'Variant name contains control characters.';
@@ -163,9 +179,24 @@ function validatePrice_(raw) {
   return '';
 }
 
-/** The largest unit cost accepted, and the currencies it may be in. */
+/**
+ * The largest unit cost accepted, and the currencies it may be in: SGD, USD
+ * and, from 9 Dec, CNY (Brien: "add another currency which would be the
+ * Chinese yuan"). The backend never converts one to another: the purchase
+ * order and the Orders screen keep each apart. The same list as
+ * COST_CURRENCIES in src/lib/tiktok-rules.ts; the CNY rate (1 SGD = 5.2 CNY)
+ * is used only by the app's Profit tab (RATES in src/profit/calc.ts).
+ */
 var COST_MAX = 100000;
-var COST_CURRENCIES = { SGD: 1, USD: 1 };
+var COST_CURRENCIES = { SGD: 1, USD: 1, CNY: 1 };
+var COST_SYMBOLS = { SGD: 'S$', USD: 'US$', CNY: 'CN\u00a5' };
+var COST_CURRENCY_PROBLEM = 'Cost currency must be SGD, USD or CNY.';
+
+/** A recorded currency as one of COST_CURRENCIES: upper-cased, anything else SGD. */
+function costCurrency_(currency) {
+  var c = String(currency || 'SGD').trim().toUpperCase();
+  return COST_CURRENCIES[c] ? c : 'SGD';
+}
 
 /**
  * A unit cost: optional, so blank is fine; else a decimal with at most two
@@ -175,6 +206,7 @@ var COST_CURRENCIES = { SGD: 1, USD: 1 };
 function validateCost_(raw) {
   var cost = String(raw === undefined || raw === null ? '' : raw).trim();
   if (!cost) return '';
+  if (/^-\s*\d/.test(cost)) return 'Cost cannot be negative.';
   if (!/^\d+(\.\d{1,2})?$/.test(cost)) return 'Cost must be a number with at most two decimal places.';
   if (Number(cost) > COST_MAX) return 'Cost must be at most ' + String(COST_MAX).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + '.';
   return '';
@@ -192,7 +224,7 @@ function costFields_(body) {
   var raw = String(body && body.cost != null ? body.cost : '').trim();
   if (!raw) return { cost: '', cost_currency: '' };
   var currency = String(body.cost_currency || 'SGD').trim().toUpperCase();
-  var problem = validateCost_(raw) || (COST_CURRENCIES[currency] ? '' : 'Cost currency must be SGD or USD.');
+  var problem = validateCost_(raw) || (COST_CURRENCIES[currency] ? '' : COST_CURRENCY_PROBLEM);
   if (problem) {
     warn_('TS-PRD-40', String(body.identifier || '') + ': cost "' + raw + '" ' + currency +
       ' not recorded: ' + problem + ' The variation was listed; add the cost on the SKUs tab.');
@@ -223,7 +255,7 @@ function priceText_(value) {
 /**
  * The title for a continuation listing.
  *
- * Singapore caps a product at 100 variations, so a long factory run spills
+ * A listing caps out (maxSkusFor_: 150 tried, 100 documented for Singapore), so a long factory run spills
  * into a second listing. That listing needs a product title, and the one thing
  * it must not need is for someone to invent one mid-broadcast — so it is
  * derived from the listing it continues.
@@ -1070,7 +1102,9 @@ function listingState_(listingId) {
       // The cost typed for it, if any, so the list can say "no cost" while
       // the factory is still there to ask (29 Nov).
       cost: String(r.cost === undefined || r.cost === null ? '' : r.cost),
-      cost_currency: String(r.cost_currency || ''),
+      // Upper-cased as costIndex_ reads it: "usd" typed by hand in the Sheet
+      // is US dollars there, and the phone compares it as typed.
+      cost_currency: String(r.cost_currency || '').trim().toUpperCase(),
       tiktok_sku_id: String((match && match.id) || r.tiktok_sku_id || ''),
       image_url: String((match && match.skuImgUrl) || ''),
       created_at: isoOf_(r.created_at),
@@ -1228,6 +1262,9 @@ function listingState_(listingId) {
    * a line in the log naming the listing, so the next one is found by reading
    * the log rather than by someone noticing two screens disagree.
    */
+  // The owner's 150 test, confirmed only here: more than 100 buyable.
+  probeLive_(shopId, String(listingId), buyable ? buyable.skus.length : 0);
+
   var shownLive = variants.filter(function (v) { return !v.removed && v.on_tiktok; }).length;
   if (shownLive !== live.skus.length) {
     warn_('TS-PRD-31', listingId + ': TikTok shows ' + live.skus.length +
@@ -1240,11 +1277,18 @@ function listingState_(listingId) {
     product_status: live.status,
     audit_reasons: live.auditReasons,
     variations_on_tiktok: live.skus.length,
-    max_skus: MAX_SKUS_PER_PRODUCT,
+    // This shop's cap: 150 tried, or what TikTok taught us (LEARNED_LIMITS).
+    // The phone's counters, Bulk Add's room and the full banner all read it.
+    max_skus: maxSkusForListing_(shopId, listingId),
+    // The same for the buyer-visible name: 80 tried, 50 once TikTok refused.
+    value_name_max: valueNameMaxFor_(shopId),
     // This backend stores a cost per variation. The phone shows the cost box
     // only when it sees this, so a cost is never typed into a backend that
     // would drop it (the app deploys on push; the backend waits for a paste).
     cost_supported: true,
+    // And in which currencies. The phone offers CNY only when it sees CNY
+    // here, for the same reason (9 Dec): an older backend drops a CNY cost.
+    cost_currencies: Object.keys(COST_CURRENCIES),
     /**
      * What is ON the listing. Removed variations are counted, not carried.
      *
@@ -1444,8 +1488,14 @@ function removedVariations_(listingId, limit) {
         created_at: isoOf_(r.created_at),
         created_by: String(r.created_by || ''),
         removed_at: isoOf_(r.removed_at),
-        /** Enough recorded to put it back. See restoreVariation_. */
-        restorable: Boolean(String(r.price || '') && String(r.identifier || '')),
+        /**
+         * Enough recorded to put it back. See restoreVariation_, which refuses
+         * a row with no photo uri (TS-PRD-36): such a row (a Seller Center
+         * variation given a row by the seedSkuCosts one-off) offers no Restore
+         * the backend would only turn down.
+         */
+        restorable: Boolean(String(r.price || '') && String(r.identifier || '') &&
+          String(r.tiktok_image_uri || '')),
         state: 'removed',
         buyable: false,
         on_tiktok: false,
@@ -1569,6 +1619,44 @@ function assertUniqueCombos_(skus) {
 }
 
 /**
+ * One SKU TikTok returned, restated for a partial_edit exactly as it is: its
+ * id, seller_sku, price, stock in its warehouse, and every sales attribute
+ * (the value by id when it has one, its photo). Shared by a removal and the
+ * one-off rename (OneOff.gs), so both send every SKU they keep the same way.
+ */
+function restatedSku_(sku, multi) {
+  var attribute = sku.attributeId ? { id: sku.attributeId }
+                                  : { name: sku.attributeName || VARIANT_ATTRIBUTE_NAME };
+  if (sku.valueId) attribute.value_id = sku.valueId; else attribute.value_name = sku.valueName;
+  if (sku.skuImgUri) attribute.sku_img = { uri: sku.skuImgUri };
+  return {
+    id: sku.id,
+    seller_sku: sku.sellerSku || undefined,
+    price: { amount: sku.priceAmount, currency: CURRENCY },
+    inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
+    sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
+  };
+}
+
+/**
+ * A variation of ours TikTok did not return (pendingToCarry_), restated by id
+ * and by name in the first SKU's attribute and warehouse.
+ */
+function restatedKept_(keep, first, multi) {
+  var attribute = first.attributeId ? { id: first.attributeId }
+                                    : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
+  attribute.value_name = keep.valueName;
+  if (keep.skuImgUri) attribute.sku_img = { uri: keep.skuImgUri };
+  return {
+    id: keep.id, seller_sku: keep.sellerSku || undefined,
+    price: { amount: keep.priceAmount, currency: CURRENCY },
+    inventory: [{ warehouse_id: first.warehouseId, quantity: keep.quantity }],
+    // Pushed by this app, so given the first SKU's other values then too.
+    sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
+  };
+}
+
+/**
  * The payload that removes exactly one variation.
  *
  * TikTok deletes any SKU absent from a partial_edit payload. That is the
@@ -1604,34 +1692,11 @@ function buildRemovePayload_(snapshot, alsoKeep, removeId) {
   var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'remove a variation from');
 
   var first = remaining[0] || snapshot.skus[0];
-  var warehouseId = first.warehouseId;
-  var skus = remaining.map(function (sku) {
-    var attribute = sku.attributeId ? { id: sku.attributeId }
-                                    : { name: sku.attributeName || VARIANT_ATTRIBUTE_NAME };
-    if (sku.valueId) attribute.value_id = sku.valueId; else attribute.value_name = sku.valueName;
-    if (sku.skuImgUri) attribute.sku_img = { uri: sku.skuImgUri };
-    return {
-      id: sku.id,
-      seller_sku: sku.sellerSku || undefined,
-      price: { amount: sku.priceAmount, currency: CURRENCY },
-      inventory: [{ warehouse_id: sku.warehouseId, quantity: sku.quantity }],
-      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(sku) : [])
-    };
-  });
+  var skus = remaining.map(function (sku) { return restatedSku_(sku, multi); });
 
   (alsoKeep || []).forEach(function (keep) {
     if (!keep.id || String(keep.id) === String(removeId)) return;
-    var attribute = first.attributeId ? { id: first.attributeId }
-                                      : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
-    attribute.value_name = keep.valueName;
-    if (keep.skuImgUri) attribute.sku_img = { uri: keep.skuImgUri };
-    skus.push({
-      id: keep.id, seller_sku: keep.sellerSku || undefined,
-      price: { amount: keep.priceAmount, currency: CURRENCY },
-      inventory: [{ warehouse_id: warehouseId, quantity: keep.quantity }],
-      // Pushed by this app, so given the first SKU's other values then too.
-      sales_attributes: [attribute].concat(multi ? extraSalesAttributes_(first) : [])
-    });
+    skus.push(restatedKept_(keep, first, multi));
   });
   if (multi) assertUniqueCombos_(skus);
 
@@ -1715,7 +1780,9 @@ function removeVariation_(listingId, tiktokSkuId, user) {
   };
 }
 
-function buildAppendPayload_(snapshot, addition, alsoKeep) {
+function buildAppendPayload_(snapshot, addition, alsoKeep, opts) {
+  // This shop's cap (maxSkusFor_), or the constant for a caller that has none.
+  var maxSkus = (opts && Number(opts.maxSkus) > 0) ? Number(opts.maxSkus) : MAX_SKUS_PER_PRODUCT;
   if (!snapshot.skus.length) {
     throw fail_('TS-PRD-11', 'This listing has no variations to extend. TikTok requires at least one ' +
       'sales attribute on a product, so the first variation has to be created with the product.');
@@ -1738,7 +1805,7 @@ function buildAppendPayload_(snapshot, addition, alsoKeep) {
   var multi = salesShape_(snapshot.skus, String(snapshot.productId || ''), 'add a variation to');
 
   // Counts what will actually be on the product, restored ones included.
-  if (snapshot.skus.length + (alsoKeep || []).length + 1 > MAX_SKUS_PER_PRODUCT) {
+  if (snapshot.skus.length + (alsoKeep || []).length + 1 > maxSkus) {
     throw new Error('LISTING_FULL');
   }
 
@@ -1751,7 +1818,7 @@ function buildAppendPayload_(snapshot, addition, alsoKeep) {
     : { name: first.attributeName || VARIANT_ATTRIBUTE_NAME };
   var warehouseId = first.warehouseId;
 
-  var valueName = variantValueName_(addition.identifier, addition.variantName);
+  var valueName = variantValueName_(addition.identifier, addition.variantName, addition.nameMax);
   var taken = {};
   var skus = snapshot.skus.map(function (sku) {
     if (sku.valueName) taken[String(sku.valueName).toLowerCase()] = true;
@@ -1965,7 +2032,7 @@ function buildPayload_(input, categoryId, warehouseId, attributes) {
       // retain at least 1 sales attribute" cuts both ways.
       sales_attributes: [{
         name: VARIANT_ATTRIBUTE_NAME,
-        value_name: variantValueName_(input.identifier, input.variantName),
+        value_name: variantValueName_(input.identifier, input.variantName, input.nameMax),
         sku_img: { uri: input.attributeImageUri || input.imageUri }
       }]
     }],
@@ -1984,7 +2051,7 @@ function buildPayload_(input, categoryId, warehouseId, attributes) {
  * *variation* of it. So the normal path is not "create a product", it is "add a
  * variation to the product this stream lists against". Creating a product
  * happens twice in a stream at most: once at the start, and again if the run
- * outgrows Singapore's 100-variation ceiling.
+ * outgrows the listing's variation cap (maxSkusFor_: 150 tried, 100 documented).
  *
  * Everything runs under the script lock. Adding a variation is a
  * read-modify-write of the product's whole SKU list, and two of those at once
@@ -2013,7 +2080,8 @@ function pushSku_(body, user) {
   // belongs to the listing and is set once, so it is validated only on the
   // path that creates one — holding a variation to a product title's
   // 25-character floor rejected every short variant name.
-  var variantProblem = validateVariantName_(variantValueName_(body.identifier, body.variant_name));
+  var nameMax = valueNameMaxFor_(prefix);
+  var variantProblem = validateVariantName_(variantValueName_(body.identifier, body.variant_name, nameMax), nameMax);
   if (variantProblem) throw fail_('TS-PRD-24', variantProblem);
 
   if (!body.listing_id) {
@@ -2099,9 +2167,10 @@ function pushSku_(body, user) {
        * Only the SKU that creates a listing needs a MAIN_IMAGE; every other
        * one is a variation and needs only the attribute image.
        */
-      if (body.listing_id && mayBeFull_(String(body.listing_id))) {
+      var maxSkus = maxSkusForListing_(prefix, body.listing_id);
+      if (body.listing_id && mayBeFull_(String(body.listing_id), maxSkus)) {
         /**
-         * A listing that was at or near 100 last time it was seen is read
+         * A listing that was at or near its cap last time it was seen is read
          * BEFORE the photo goes up (29 Nov). Batched as below, a full listing
          * paid for an upload it could not use and only then said LISTING_FULL
          * — on a Bulk Add crossing 100 in India, once per draft. One round
@@ -2110,7 +2179,7 @@ function pushSku_(body, user) {
          * passed on so it is not read again.
          */
         prefetched = productVersions_(prefix, String(body.listing_id));
-        refuseIfFull_(String(body.listing_id), prefetched.pending, body.identifier);
+        refuseIfFull_(String(body.listing_id), prefetched.pending, body.identifier, maxSkus);
         attributeImageUri = ttUploadImage_(prefix, blob, 'ATTRIBUTE_IMAGE');
         if (!imageUri) imageUri = attributeImageUri;
       } else if (body.listing_id) {
@@ -2130,7 +2199,10 @@ function pushSku_(body, user) {
       variantName: body.variant_name || '',
       price: body.price,
       stock: stock,
-      imageUri: attributeImageUri || imageUri
+      imageUri: attributeImageUri || imageUri,
+      // Clip length for the value name; lowered to VALUE_NAME_PROVEN for one
+      // retry if TikTok refuses the longer one (see sendAppend_).
+      nameMax: nameMax
     };
 
     return body.listing_id
@@ -2198,7 +2270,7 @@ function rememberListingCount_(listingId, count) {
 }
 
 /**
- * Might one more variation be refused as over 100?
+ * Might one more variation be refused as over the cap (maxSkusFor_)?
  *
  * The larger of the remembered count and our own pushed rows on the listing.
  * The rows count can run high (a variation removed in Seller Center is still
@@ -2206,13 +2278,388 @@ function rememberListingCount_(listingId, count) {
  * except for variations added in Seller Center, and those fall back to the
  * batched path, which still answers LISTING_FULL — just after the upload.
  */
-function mayBeFull_(listingId) {
+function mayBeFull_(listingId, maxSkus) {
+  var cap = Number(maxSkus) > 0 ? Number(maxSkus) : MAX_SKUS_PER_PRODUCT;
   var remembered = 0;
   try {
     remembered = Number(CacheService.getScriptCache().get(listingCountKey_(listingId))) || 0;
   } catch (e) { remembered = 0; }
   var ours = listSkus_(listingId).filter(function (r) { return String(r.status) === 'pushed'; }).length;
-  return Math.max(remembered, ours) + 1 > MAX_SKUS_PER_PRODUCT;
+  return Math.max(remembered, ours) + 1 > cap;
+}
+
+/**
+ * Limits TikTok has taught us, per shop (6 Dec, owner's 150 / 80 test).
+ *
+ * ONE Script Property, LEARNED_LIMITS, JSON keyed by shop prefix:
+ *   { "HZ": { "max_skus": 100, "max_skus_code": 12052999, "max_skus_msg": "...",
+ *             "max_skus_at": "...", "accepted_skus": 101, "value_name_max": 50, ... } }
+ * A property, not the cache, because a learned cap must outlast six hours; not
+ * a Sheet row, because it is per shop rather than per listing, and the push
+ * already holds the lock and a Properties read is the cheapest read there is.
+ * One key for every shop, as LIMITS.md asks (the editor went read-only at 50+
+ * keys). A few hundred characters at most. To try the higher figures again,
+ * delete the property (Brien or the assistant, in Project Settings).
+ *
+ * Reading never throws and a broken value reads as nothing learned; writing
+ * never fails a push.
+ */
+var LEARNED_LIMITS_KEY = 'LEARNED_LIMITS';
+var LEARNED_LIMITS_MAX_CHARS = 4000;
+
+function learnedLimits_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(LEARNED_LIMITS_KEY);
+    var parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function learnedFor_(shopId) {
+  var mine = learnedLimits_()[String(shopId || '').toUpperCase()];
+  return mine && typeof mine === 'object' ? mine : {};
+}
+
+function rememberLimit_(shopId, patch) {
+  try {
+    var all = learnedLimits_();
+    var key = String(shopId || '').toUpperCase();
+    var mine = all[key] && typeof all[key] === 'object' ? all[key] : {};
+    Object.keys(patch).forEach(function (k) { mine[k] = patch[k]; });
+    all[key] = mine;
+    var text = JSON.stringify(all);
+    if (text.length > LEARNED_LIMITS_MAX_CHARS) {
+      console.warn('LEARNED_LIMITS would be ' + text.length + ' chars; not saved');
+      return false;
+    }
+    PropertiesService.getScriptProperties().setProperty(LEARNED_LIMITS_KEY, text);
+    return true;
+  } catch (e) {
+    console.warn('LEARNED_LIMITS not saved: ' + e);
+    return false;
+  }
+}
+
+/** This shop's variation cap: what TikTok refused above, else what we try. */
+function maxSkusFor_(shopId) {
+  var learned = Number(learnedFor_(shopId).max_skus);
+  return learned >= 1 && learned < MAX_SKUS_PER_PRODUCT ? Math.floor(learned) : MAX_SKUS_PER_PRODUCT;
+}
+
+/**
+ * A cap for ONE listing, never the shop: where TikTok refused a SKU past 100
+ * in words we could not read as the cap (TS-PRD-45). Held in the cache for six
+ * hours, so the rest of a Bulk Add parks as full on that listing at once and
+ * moves to its "(2)" in one tap, instead of each draft uploading its photo
+ * and being refused the same way. Nothing is written to LEARNED_LIMITS for a
+ * guess.
+ */
+function listingCapKey_(listingId) {
+  return 'listing_cap:' + String(listingId);
+}
+
+function rememberListingCap_(listingId, cap) {
+  try {
+    CacheService.getScriptCache().put(listingCapKey_(listingId), String(Number(cap) || 0), LISTING_COUNT_TTL_S);
+  } catch (e) { /* a hint; without it the next push is refused the same way */ }
+}
+
+/** The cap for this listing: the shop's, or lower where TikTok refused unclearly. */
+function maxSkusForListing_(shopId, listingId) {
+  var cap = maxSkusFor_(shopId);
+  if (!listingId) return cap;
+  var held = 0;
+  try {
+    held = Number(CacheService.getScriptCache().get(listingCapKey_(listingId))) || 0;
+  } catch (e) { held = 0; }
+  return held >= 1 && held < cap ? Math.floor(held) : cap;
+}
+
+/** This shop's value-name length: VALUE_NAME_PROVEN once refused, else VALUE_NAME_MAX. */
+function valueNameMaxFor_(shopId) {
+  var learned = Number(learnedFor_(shopId).value_name_max);
+  return learned >= 1 && learned < VALUE_NAME_MAX ? Math.floor(learned) : VALUE_NAME_MAX;
+}
+
+/** TikTok's whole answer, short enough for a Log cell. */
+function rawSlice_(r) {
+  try { return JSON.stringify(r).slice(0, 400); } catch (e) { return String(r); }
+}
+
+/**
+ * TikTok codes that are known NOT to be a SKU-count or name-length limit, so
+ * limit-sounding wording on them is never mistaken for one: title (12052262,
+ * 12052266), Chinese in an attribute (12052243), collapsed attributes
+ * (12052251), warehouses (12052533, 12052233), stock quantity (12052055,
+ * 12052073), promotion lock (12052393), price (12052038, 12019045, 12052570,
+ * 12052557, 12019113, 12052901). A refusal with one of these is about the
+ * SKU's own data, so it stays a final failure whatever the count.
+ */
+var NOT_A_LIMIT_CODES = [12052262, 12052266, 12052243, 12052251, 12052533, 12052233,
+  12052055, 12052073, 12052393, 12052038, 12019045, 12052570, 12052557, 12019113, 12052901];
+/** Filled in once TikTok's real code is seen in the Log (TS-PRD-44 / -46). */
+var KNOWN_SKU_CAP_CODES = [];
+var KNOWN_NAME_LENGTH_CODES = [];
+
+/**
+ * Wording about one SKU's own data rather than how many there are: a refusal
+ * that says this is about the SKU itself, so a continuation listing would be
+ * refused the same way. "Quantity" is how TikTok words stock, so it counts as
+ * data unless it is "the quantity of SKUs" (plural: how many there are).
+ */
+var SKU_OWN_DATA_RE = /\b(price|prices|stock|inventory|image|images|img|picture|photo|weight|dimensions?|length|width|height|warehouse|seller[ _]?sku|identifier|names?|title|description|long|characters?|chars?)\b/i;
+var SKU_COUNTED_RE = /\b(number|count|amount|total|quantity) of (the )?(skus|variations|variants|(sales[ _])?attribute[ _]values|values of (the )?(sales[ _])?attributes?)\b/i;
+
+function skuDataProblem_(msg) {
+  var m = String(msg || '');
+  return SKU_OWN_DATA_RE.test(m) || (/\bquantity\b/i.test(m) && !SKU_COUNTED_RE.test(m));
+}
+
+function isCode_(list, r) {
+  return list.indexOf(Number(r && r.code)) >= 0;
+}
+
+/**
+ * Is this refusal, in so many words, TikTok saying "too many SKUs"?
+ *
+ * No such code or message has ever been seen here (no listing went past
+ * 100), so it is matched on wording, and strictly, because a yes is STORED for
+ * the whole shop (LEARNED_LIMITS): past MAX_SKUS_PROVEN only; not "not now";
+ * not a code known to mean something else; a count word next to a SKU word
+ * ("the number of SKUs", "too many variants", "SKUs exceed the limit",
+ * "up to 100 variants"); and nothing about a SKU's own data (price, stock,
+ * image, weight, identifier, name, length). A bare "quantity", "max" or
+ * "more than" is not enough: those are how TikTok words stock and price
+ * errors. Anything unclear past 100 is left to the caller's listing-only
+ * fallback (maxSkusForListing_), which is never stored.
+ */
+function ttSkuCapRefusal_(r, skuCountSent) {
+  if (!r || r.code === 0 || ttTransient_(r)) return false;
+  if (!(Number(skuCountSent) > MAX_SKUS_PROVEN)) return false;
+  if (isCode_(KNOWN_SKU_CAP_CODES, r)) return true;
+  if (isCode_(NOT_A_LIMIT_CODES, r)) return false;
+  var msg = String(r.message || '').trim();
+  if (!msg) return false;
+  if (skuDataProblem_(msg)) return false;
+  var thing = '(skus?|variations?|variants?|(sales[ _])?attribute[ _]values?|values? of (the )?(sales[ _])?attributes?)';
+  var tooMany = new RegExp('\\btoo many ' + thing + '\\b', 'i');
+  var overLimit = new RegExp('\\b' + thing + '\\b[^.]{0,40}\\b(exceed\\w*|over|more than|reach\\w*)\\b[^.]{0,30}\\b(limit|limits|maximum|max|\\d+)\\b', 'i');
+  var upTo = new RegExp('\\b(up to|at most|maximum( of)?|max( of)?) \\d+ ' + thing + '\\b', 'i');
+  if (SKU_COUNTED_RE.test(msg)) {
+    // "the number of SKUs" needs a limit beside it to be the cap.
+    return /\b(exceed\w*|limit\w*|maximum|max|too many|more than|over|at most|up to|\d+)\b/i.test(msg);
+  }
+  return tooMany.test(msg) || overLimit.test(msg) || upTo.test(msg);
+}
+
+/**
+ * Is this refusal, in so many words, TikTok saying the sales-attribute VALUE
+ * name we sent is too long?
+ *
+ * Used where a retry is not possible (create, after the dry run passed), so
+ * it is strict: the message names the value (value_name, "attribute value",
+ * "sales attribute") with a length word, and is not about the product name,
+ * title or description. Where a retry IS possible (partial_edit, the dry run)
+ * the wording does not matter: see nameRetryWorthIt_.
+ */
+function ttNameLengthRefusal_(r, sentName) {
+  if (!r || r.code === 0 || ttTransient_(r)) return false;
+  if (!(String(sentName || '').length > VALUE_NAME_PROVEN)) return false;
+  if (isCode_(KNOWN_NAME_LENGTH_CODES, r)) return true;
+  if (isCode_(NOT_A_LIMIT_CODES, r)) return false;
+  var msg = String(r.message || '');
+  if (/\b(product[ _]name|title|description)\b/i.test(msg)) return false;
+  var value = /\b(value[ _]?names?|attribute[ _]values?|sales[ _]attributes?|values? of (the )?(sales[ _])?attributes?)\b/i;
+  var length = /\b(length|too long|longer|characters?|chars?)\b/i;
+  return value.test(msg) && length.test(msg);
+}
+
+/**
+ * Worth one retry at VALUE_NAME_PROVEN? Any final refusal of a push whose
+ * name went out longer than 50, unless its code is known to be about
+ * something else. TikTok's wording for a long value name is unknown ("exceeds
+ * the limit", "invalid sales attribute value"…), and partial_edit and the dry
+ * run carry no idempotency key, so a second try costs one call and is safe.
+ * The 50 is learned only if TikTok then takes it.
+ */
+function nameRetryWorthIt_(r, sentName) {
+  if (!r || r.code === 0 || ttTransient_(r)) return false;
+  if (!(String(sentName || '').length > VALUE_NAME_PROVEN)) return false;
+  if (isCode_(KNOWN_NAME_LENGTH_CODES, r)) return true;
+  return !isCode_(NOT_A_LIMIT_CODES, r);
+}
+
+/**
+ * One push, with at most one retry: the append sent with the name at
+ * addition.nameMax and, if TikTok refuses it for anything that could be the
+ * name (nameRetryWorthIt_) and it is not plainly the SKU cap, once more at
+ * VALUE_NAME_PROVEN (word-boundary clip). The shop learns 50 only when that
+ * second try is taken. The payload is rebuilt for the retry, so the
+ * duplicate-name check (TS-PRD-14) runs on the shorter name too. Returns
+ * TikTok's answer and the SKU count sent.
+ */
+function sendAppend_(prefix, user, shop, listingId, priced, addition, alsoKeep, maxSkus) {
+  var build = function () {
+    try {
+      return buildAppendPayload_(priced, addition, alsoKeep, { maxSkus: maxSkus });
+    } catch (e) {
+      if (String(e.message) === 'LISTING_FULL') {
+        // Not a failure — the run has outgrown one product. See listingFull_.
+        throw listingFull_(listingId, priced.skus.length, (alsoKeep || []).length, maxSkus);
+      }
+      throw e;
+    }
+  };
+  var send = function (payload) {
+    return ttFetch_(prefix, 'post', '/product/202509/products/' + listingId + '/partial_edit', {}, payload);
+  };
+  var payload = build();
+  var edited = send(payload);
+  if (edited.code !== 0 && Number(addition.nameMax) > VALUE_NAME_PROVEN) {
+    var sentName = variantValueName_(addition.identifier, addition.variantName, addition.nameMax);
+    if (nameRetryWorthIt_(edited, sentName) && !ttSkuCapRefusal_(edited, payload.skus.length)) {
+      var first = edited;
+      var wasMax = addition.nameMax;
+      addition.nameMax = VALUE_NAME_PROVEN;
+      try {
+        payload = build();
+      } catch (e) {
+        addition.nameMax = wasMax;
+        throw e;
+      }
+      edited = send(payload);
+      if (edited.code === 0) {
+        nameLengthLearned_(prefix, user, shop, listingId, first, sentName, true);
+      } else {
+        // Not the name after all: nothing learned, and the record keeps the
+        // name as typed. The second answer is the one that stands.
+        addition.nameMax = wasMax;
+      }
+    }
+  }
+  return { edited: edited, count: payload.skus.length };
+}
+
+/**
+ * TikTok refused a value name at its full length: log the refusal's code and
+ * message, and remember VALUE_NAME_PROVEN for this shop. `retried` says the
+ * same push was then taken at 50 (the usual case); without it, the refusal
+ * named the length in so many words on create, which cannot be retried.
+ */
+function nameLengthLearned_(prefix, user, shop, where, r, sentName, retried) {
+  var how = retried ? '; retried at ' + VALUE_NAME_PROVEN + ' and TikTok took it'
+    : '; the next try goes out at ' + VALUE_NAME_PROVEN;
+  warn_('TS-PRD-46', 'TikTok refused a ' + sentName.length + '-character variant name on ' + where +
+    ': ' + r.code + ' ' + String(r.message || '') + how + ' | raw ' + rawSlice_(r), prefix, 900);
+  logEvent_(user.name, 'limit_probe', shop.brand, 'TikTok refused a ' + sentName.length +
+    '-character variant name on ' + where + ' (' + r.code + ')' +
+    (retried ? ' and took it at ' + VALUE_NAME_PROVEN : '') +
+    '; this shop now sends at most ' + VALUE_NAME_PROVEN, 'limit_learned');
+  rememberLimit_(prefix, {
+    value_name_max: VALUE_NAME_PROVEN, value_name_code: r.code,
+    value_name_msg: String(r.message || '').slice(0, 200), value_name_refused_len: sentName.length,
+    value_name_at: new Date().toISOString()
+  });
+}
+
+/**
+ * If this refusal is TikTok's SKU cap, log it (TikTok's code, message and
+ * whole answer), learn the cap for this shop, and say so. The caller then
+ * answers LISTING_FULL at count - 1.
+ */
+function skuCapLearned_(prefix, user, shop, listingId, r, count) {
+  if (!ttSkuCapRefusal_(r, count)) return false;
+  warn_('TS-PRD-44', 'TikTok refused SKU ' + count + ' on ' + listingId + ': ' + r.code + ' ' +
+    String(r.message || '') + ' | raw ' + rawSlice_(r), prefix, 900);
+  logEvent_(user.name, 'limit_probe', shop.brand, 'TikTok refused SKU ' + count + ' on ' + listingId +
+    ' (' + r.code + '); this shop now stops at ' + (count - 1) + ' and starts a continuation listing',
+    'limit_learned');
+  rememberLimit_(prefix, {
+    max_skus: count - 1, max_skus_code: r.code, max_skus_msg: String(r.message || '').slice(0, 200),
+    max_skus_on: String(listingId), max_skus_at: new Date().toISOString()
+  });
+  return true;
+}
+
+/**
+ * A refusal past 100 that is not, in so many words, the SKU cap (TS-PRD-45),
+ * and whose code is not known to be about the SKU's own data: treated as this
+ * LISTING being full at count - 1, for six hours, and never stored for the
+ * shop. The stream is never stranded on a guess: the draft keeps its photo,
+ * the rest of a Bulk Add parks with it, and "Start continuation listing"
+ * moves them all, exactly as at 100. A code known to be a price, stock or
+ * warehouse problem, or a message about the SKU's own data (skuDataProblem_),
+ * stays a final failure (the "(2)" would fail the same way).
+ */
+function skuCapUnclear_(prefix, user, shop, listingId, r, count) {
+  if (!r || r.code === 0 || ttTransient_(r)) return false;
+  if (!(Number(count) > MAX_SKUS_PROVEN)) return false;
+  // A code known to be about something else, or words about this SKU's own
+  // data (price, stock, image…): final, as at any count.
+  var knownOther = isCode_(NOT_A_LIMIT_CODES, r) || skuDataProblem_(r.message);
+  warn_('TS-PRD-45', 'TikTok refused SKU ' + count + ' on ' + listingId + ' (not recognised as a SKU limit' +
+    (knownOther ? '; a code about the SKU itself, so final' : '; this listing treated as full at ' + (count - 1)) +
+    '): ' + r.code + ' ' + String(r.message || '') + ' | raw ' + rawSlice_(r), prefix, 900);
+  if (knownOther) return false;
+  logEvent_(user.name, 'limit_probe', shop.brand, 'TikTok refused SKU ' + count + ' on ' + listingId + ' (' +
+    r.code + ', unclear wording); this listing stops at ' + (count - 1) +
+    ' for now and the shop is not capped', 'limit_unclear');
+  rememberListingCap_(listingId, count - 1);
+  return true;
+}
+
+/**
+ * The answer to the owner's test, logged once per new high-water mark: the
+ * first time TikTok takes the edit carrying SKU 101 on this shop, then 102,
+ * and so on — and the first name longer than VALUE_NAME_PROVEN, then each
+ * longer one. "Taken" is not "live": the edit goes to review, and only
+ * listingState_ seeing it buyable (probeLive_) confirms it. When TikTok's
+ * answer leaves the new SKU out (the B1 case), that is said instead, and
+ * nothing is stored as accepted.
+ */
+function probeAccepted_(prefix, user, shop, listingId, variationsNow, shownName, skuMissing) {
+  try {
+    var learned = learnedFor_(prefix);
+    var patch = null;
+    if (variationsNow > MAX_SKUS_PROVEN && skuMissing) {
+      logEvent_(user.name, 'limit_probe', shop.brand, 'TikTok took the edit for SKU ' + variationsNow + ' on ' +
+        listingId + ' but its answer leaves the new SKU out; not counted as accepted', 'limit_unclear');
+    } else if (variationsNow > MAX_SKUS_PROVEN && !(Number(learned.accepted_skus) >= variationsNow)) {
+      logEvent_(user.name, 'limit_probe', shop.brand, 'TikTok took the edit for SKU ' + variationsNow + ' on ' +
+        listingId + ' (awaiting TikTok review; not yet confirmed live)', 'ok');
+      patch = { accepted_skus: variationsNow, accepted_skus_on: String(listingId),
+                accepted_skus_at: new Date().toISOString() };
+    }
+    var len = String(shownName || '').length;
+    if (len > VALUE_NAME_PROVEN && !skuMissing && !(Number(learned.accepted_name_len) >= len)) {
+      logEvent_(user.name, 'limit_probe', shop.brand, 'TikTok accepted a ' + len +
+        '-character variant name on ' + listingId + ': "' + shownName + '"', 'ok');
+      patch = patch || {};
+      patch.accepted_name_len = len;
+      patch.accepted_name_at = new Date().toISOString();
+    }
+    if (patch) rememberLimit_(prefix, patch);
+  } catch (e) { /* a log line; never stands between TikTok's yes and the reply */ }
+}
+
+/**
+ * The confirmation: TikTok SERVING more than 100 variations on a listing to
+ * buyers, i.e. past review. Logged once per new high-water mark, from the
+ * listing read the phone makes anyway.
+ */
+function probeLive_(shopId, listingId, buyableCount) {
+  try {
+    if (!(buyableCount > MAX_SKUS_PROVEN)) return;
+    var learned = learnedFor_(shopId);
+    if (Number(learned.live_skus) >= buyableCount) return;
+    var shop = shopById_(shopId);
+    logEvent_('', 'limit_probe', shop ? shop.brand : shopId, 'TikTok shows ' + buyableCount +
+      ' variations live on ' + listingId + ': past review, buyers can buy past 100', 'ok');
+    rememberLimit_(shopId, { live_skus: buyableCount, live_skus_on: String(listingId),
+                             live_skus_at: new Date().toISOString() });
+  } catch (e) { /* a log line; never fails the screen */ }
 }
 
 /**
@@ -2221,16 +2668,17 @@ function mayBeFull_(listingId) {
  * way the client can act on, with nothing recorded: the SKU is still to be
  * listed.
  */
-function listingFull_(listingId, skuCount, carried) {
-  // Remembered with the carried ones, which count against the 100 too, so the
+function listingFull_(listingId, skuCount, carried, maxSkus) {
+  var cap = Number(maxSkus) > 0 ? Number(maxSkus) : MAX_SKUS_PER_PRODUCT;
+  // Remembered with the carried ones, which count against the cap too, so the
   // next push to this listing reads before it uploads.
   rememberListingCount_(listingId, Number(skuCount) + (Number(carried) || 0));
-  var full = new Error('This listing is full at ' + MAX_SKUS_PER_PRODUCT +
-    ' variations, which is TikTok\'s limit for Singapore. Start a continuation ' +
-    'listing to carry on.');
+  var full = new Error('This listing is full at ' + cap +
+    ' variations. Start a continuation listing to carry on.');
   full.code = 'LISTING_FULL';
   full.listingId = listingId;
   full.skuCount = skuCount;
+  full.maxSkus = cap;
   return full;
 }
 
@@ -2240,10 +2688,11 @@ function listingFull_(listingId, skuCount, carried) {
  * forward, plus this one.
  *
  * A push whose identifier is already on the listing is a retry, and is left
- * for addVariation_ to answer as one — a retry of the 100th must not be told
- * the listing is full.
+ * for addVariation_ to answer as one — a retry of the last one that fits must
+ * not be told the listing is full.
  */
-function refuseIfFull_(listingId, snapshot, identifier) {
+function refuseIfFull_(listingId, snapshot, identifier, maxSkus) {
+  var cap = Number(maxSkus) > 0 ? Number(maxSkus) : MAX_SKUS_PER_PRODUCT;
   for (var i = 0; i < snapshot.skus.length; i++) {
     if (snapshot.skus[i].sellerSku === identifier) return;
   }
@@ -2253,8 +2702,8 @@ function refuseIfFull_(listingId, snapshot, identifier) {
   });
   if (ours) return;
   var carried = pendingToCarry_(listingId, snapshot, identifier).length;
-  if (snapshot.skus.length + carried + 1 > MAX_SKUS_PER_PRODUCT) {
-    throw listingFull_(listingId, snapshot.skus.length, carried);
+  if (snapshot.skus.length + carried + 1 > cap) {
+    throw listingFull_(listingId, snapshot.skus.length, carried, cap);
   }
 }
 
@@ -2316,6 +2765,8 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
   // under review to rebuild from, the live one for its prices.
   var versions = prefetched || productVersions_(prefix, listingId);
   var snapshot = versions.pending;
+  var maxSkus = maxSkusForListing_(prefix, listingId);
+  if (!(Number(addition.nameMax) > 0)) addition.nameMax = valueNameMaxFor_(prefix);
 
   /**
    * Has this identifier already been added?
@@ -2366,7 +2817,7 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
         listing_id: listingId, product_id: snapshot.productId,
         sku_id: snapshot.skus[i].id,
         variations_now: snapshot.skus.length,
-        remaining: MAX_SKUS_PER_PRODUCT - snapshot.skus.length
+        remaining: Math.max(0, maxSkus - snapshot.skus.length)
       };
     }
   }
@@ -2381,7 +2832,7 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
       listing_id: listingId, product_id: snapshot.productId,
       sku_id: String(alreadyOurs.tiktok_sku_id),
       variations_now: snapshot.skus.length,
-      remaining: MAX_SKUS_PER_PRODUCT - snapshot.skus.length
+      remaining: Math.max(0, maxSkus - snapshot.skus.length)
     };
   }
 
@@ -2414,21 +2865,27 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
       alsoKeep.map(function (k) { return k.sellerSku; }).join(', '), 'ok');
   }
 
-  var payload;
-  try {
-    payload = buildAppendPayload_(pricedFromLive_(snapshot, versions.buyable), addition, alsoKeep);
-  } catch (e) {
-    if (String(e.message) === 'LISTING_FULL') {
-      // Not a failure — the run has outgrown one product. See listingFull_.
-      throw listingFull_(listingId, snapshot.skus.length, alsoKeep.length);
-    }
-    throw e;
-  }
-
-  var edited = ttFetch_(prefix, 'post',
-    '/product/202509/products/' + listingId + '/partial_edit', {}, payload);
+  var sent = sendAppend_(prefix, user, shop, listingId, pricedFromLive_(snapshot, versions.buyable),
+    addition, alsoKeep, maxSkus);
+  var edited = sent.edited;
   var skuId = '';
   if (edited.code !== 0) {
+    /**
+     * A SKU-count refusal past the proven 100 (6 Dec, owner's 150 test).
+     *
+     * Not a failure of this variation: the listing has met TikTok's real cap.
+     * Logged with TikTok's code and message, learned for the shop, and
+     * answered LISTING_FULL — nothing recorded, nothing archived — so the
+     * phone keeps the draft and its photo and offers the continuation
+     * listing, as it always has at 100.
+     */
+    if (skuCapLearned_(prefix, user, shop, listingId, edited, sent.count) ||
+        // Refused past 100 in words we cannot read as the cap: this listing
+        // only, never stored for the shop, and still logged raw (TS-PRD-45).
+        // A code known to be about the SKU itself stays final, below.
+        skuCapUnclear_(prefix, user, shop, listingId, edited, sent.count)) {
+      throw listingFull_(listingId, snapshot.skus.length, alsoKeep.length, sent.count - 1);
+    }
     /**
      * "Not now" is not "no" (29 Nov, ahead of India).
      *
@@ -2495,16 +2952,23 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
   // Only now, with the variation on TikTok: see archivePhotos_.
   var photoUrl = archivePhotos_(prefix, body, user);
   recordSku_(skuRow_(body, user, prefix, shop, addition, photoUrl, '', snapshot.productId, skuId));
+  var shown = variantValueName_(addition.identifier, addition.variantName, addition.nameMax);
+  var truncated = shown !== fullValueName_(addition.identifier, addition.variantName);
   logEvent_(user.name, 'add_variation', shop.brand,
-    addition.identifier + ' -> ' + listingId + ' (' + variationsNow + '/' +
-    MAX_SKUS_PER_PRODUCT + ')', 'ok');
+    addition.identifier + ' -> ' + listingId + ' (' + variationsNow + '/' + maxSkus + ')' +
+    (truncated ? ' (name shortened to ' + shown.length + ': "' + shown + '")' : ''), 'ok');
+  // A SKU TikTok's answer leaves out is not an accepted one (B1 case).
+  probeAccepted_(prefix, user, shop, listingId, variationsNow, shown, edited.code === 0 && !skuId);
 
   return {
     mode: 'variation_added',
     listing_id: listingId, product_id: snapshot.productId, sku_id: skuId,
-    variant_name: variantValueName_(addition.identifier, addition.variantName),
+    variant_name: shown,
+    // Never a silent clip: the phone says what buyers will see.
+    name_truncated: truncated,
+    name_max: addition.nameMax,
     variations_now: variationsNow,
-    remaining: MAX_SKUS_PER_PRODUCT - variationsNow,
+    remaining: Math.max(0, maxSkus - variationsNow),
     // Adding a variation resends the product for review. The existing
     // variations stay live and buyable throughout — "If the audit passes, v2 is
     // published to the shop, otherwise the existing product stays live and
@@ -2512,6 +2976,19 @@ function addVariation_(body, user, prefix, shop, addition, prefetched) {
     // Saying so is the difference between a confusing wait and an expected one.
     audit: 'pending'
   };
+}
+
+/**
+ * The idempotency key sent to TikTok's create: the phone's, plus "-n50" when
+ * the name goes out shorter than it would at VALUE_NAME_MAX. One key, one
+ * body: a phone retrying a create after TikTok refused the long name (and the
+ * shop learned 50) sends a different body, so it must not reuse the key the
+ * long one went out under. A name that fits either way keeps the phone's key.
+ */
+function createKey_(baseKey, input) {
+  var shown = variantValueName_(input.identifier, input.variantName, input.nameMax);
+  var whole = variantValueName_(input.identifier, input.variantName, VALUE_NAME_MAX);
+  return shown === whole ? String(baseKey) : String(baseKey) + '-n' + input.nameMax;
 }
 
 /**
@@ -2549,8 +3026,10 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
     weightKg: body.weight_kg || DEFAULT_WEIGHT_KG,
     imageUri: imageUri,
     attributeImageUri: attributeImageUri,
-    idempotencyKey: body.idempotency_key || Utilities.getUuid()
+    nameMax: Number(addition.nameMax) > 0 ? Number(addition.nameMax) : valueNameMaxFor_(prefix)
   };
+  var baseKey = body.idempotency_key || Utilities.getUuid();
+  input.idempotencyKey = createKey_(baseKey, input);
 
   var categoryId = ttRecommendCategory_(prefix, input.title, input.imageUri);
   var attributes = ttRequiredAttributes_(prefix, categoryId);
@@ -2560,12 +3039,44 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
   // Dry run first: a rejection at create time still counts against the daily
   // allowance, and during a livestream that allowance is the scarce resource.
   var check = ttFetch_(prefix, 'post', '/product/202309/products/listing_check', {}, payload);
+  // A long name refused at the dry run, in any words that could be the name
+  // (nameRetryWorthIt_), is checked once more at VALUE_NAME_PROVEN before
+  // create is ever sent; the shop learns 50 only if that check passes.
+  if (check.code !== 0 && input.nameMax > VALUE_NAME_PROVEN) {
+    var checkedName = variantValueName_(input.identifier, input.variantName, input.nameMax);
+    if (nameRetryWorthIt_(check, checkedName)) {
+      var firstCheck = check;
+      var wasMax = input.nameMax;
+      input.nameMax = VALUE_NAME_PROVEN;
+      input.idempotencyKey = createKey_(baseKey, input);
+      var shorter = buildPayload_(input, categoryId, warehouseId, attributes);
+      check = ttFetch_(prefix, 'post', '/product/202309/products/listing_check', {}, shorter);
+      if (check.code === 0) {
+        nameLengthLearned_(prefix, user, shop, 'a new listing', firstCheck, checkedName, true);
+        addition.nameMax = VALUE_NAME_PROVEN;
+        payload = shorter;
+      } else {
+        input.nameMax = wasMax;
+        input.idempotencyKey = createKey_(baseKey, input);
+      }
+    }
+  }
   if (check.code !== 0) {
     recordFailure_(body, user, prefix, shop, '', input.imageUri, categoryId, check.message);
     throw fail_('TS-PRD-29', ttReason_(check) || 'Listing check failed.');
   }
 
   var created = ttFetch_(prefix, 'post', '/product/202309/products', {}, payload);
+  if (created.code !== 0 && input.nameMax > VALUE_NAME_PROVEN) {
+    // Past the dry run but refused for the name's length on create, in so
+    // many words: final (a second create in one push is not sent), but
+    // learned, so the phone's retry goes out at VALUE_NAME_PROVEN, under its
+    // own key (createKey_), since that is a different body.
+    var createdName = variantValueName_(input.identifier, input.variantName, input.nameMax);
+    if (ttNameLengthRefusal_(created, createdName)) {
+      nameLengthLearned_(prefix, user, shop, 'a new listing', created, createdName, false);
+    }
+  }
   if (created.code !== 0 || !created.data || !created.data.product_id) {
     recordFailure_(body, user, prefix, shop, '', input.imageUri, categoryId,
       ttReason_(created) || 'no product id returned');
@@ -2580,8 +3091,12 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
   // Register the new product as this stream's listing, so it appears in the
   // picker and every later SKU can be appended to it.
   addListing_(prefix, productId, user.name);
+  var shown = variantValueName_(input.identifier, input.variantName, input.nameMax);
   logEvent_(user.name, 'create_listing', shop.brand,
-    input.identifier + ' ' + input.title + ' -> ' + productId, 'ok');
+    input.identifier + ' ' + input.title + ' -> ' + productId +
+    (shown !== fullValueName_(input.identifier, input.variantName)
+      ? ' (name shortened to ' + shown.length + ': "' + shown + '")' : ''), 'ok');
+  probeAccepted_(prefix, user, shop, productId, 1, shown);
 
   return {
     mode: 'listing_created',
@@ -2589,8 +3104,10 @@ function startNewListing_(body, user, prefix, shop, addition, imageUri, attribut
     // is why it is returned under both names: the client stores it as the
     // stream's listing, and every later SKU appends to it.
     listing_id: productId, product_id: productId,
-    variant_name: variantValueName_(input.identifier, input.variantName),
-    variations_now: 1, remaining: MAX_SKUS_PER_PRODUCT - 1,
+    variant_name: shown,
+    name_truncated: shown !== fullValueName_(input.identifier, input.variantName),
+    name_max: input.nameMax,
+    variations_now: 1, remaining: maxSkusFor_(prefix) - 1,
     photo_url: photoUrl, audit: 'pending'
   };
 }
@@ -2604,7 +3121,7 @@ function skuRow_(body, user, prefix, shop, addition, photoUrl, categoryId, produ
     sku_id: Utilities.getUuid(),
     listing_id: productId, shop_id: prefix, brand: shop.brand,
     identifier: addition.identifier, title: String(body.title).trim(),
-    variant: variantValueName_(addition.identifier, addition.variantName),
+    variant: variantValueName_(addition.identifier, addition.variantName, addition.nameMax),
     price: addition.price, stock: addition.stock,
     weight_kg: body.weight_kg || DEFAULT_WEIGHT_KG,
     dims_cm: DEFAULT_DIMS.length + 'x' + DEFAULT_DIMS.width + 'x' + DEFAULT_DIMS.height,
@@ -3364,6 +3881,161 @@ function setVariationPrice_(listingId, identifier, tiktokSkuId, price, expectedB
 }
 
 /**
+ * A cost as the Log tab and the refusals say it: "S$4.20", "US$3.00",
+ * "CN¥21.84", or "(none)". Two places always, whatever was typed.
+ */
+function costLabel_(cost, currency) {
+  var raw = String(cost === undefined || cost === null ? '' : cost).trim();
+  if (!raw || isNaN(Number(raw))) return '(none)';
+  return COST_SYMBOLS[costCurrency_(currency)] + Number(raw).toFixed(2);
+}
+
+/**
+ * One cost as a comparable key: '' for none, else whole cents and currency,
+ * so "4.2" SGD and "4.20" SGD are one cost and 4.20 USD (or CNY) another. A cell
+ * Sheets turned into the number 4.2 compares equal to the "4.20" typed.
+ */
+function costKey_(cost, currency) {
+  var raw = String(cost === undefined || cost === null ? '' : cost).trim();
+  if (!raw || isNaN(Number(raw))) return '';
+  return Math.round(Number(raw) * 100) + ' ' + costCurrency_(currency);
+}
+
+/**
+ * Set, change or clear the unit cost of a variation already listed (Brien,
+ * 6 Dec: "sometimes we enter wrongly or we didn't know the cost when we were
+ * listing ... if you wanna be careful we can log it").
+ *
+ * The cost is ours alone. It is never sent to TikTok, so this reads and writes
+ * the SKUs tab and nothing else: no TikTok call, no allowance, no review.
+ *
+ * Absolute, like the price: the figure asked for, in the currency asked for,
+ * stored exactly as a push stores it (costFields_: as typed, never converted).
+ * Blank clears it. `expectedBefore` and `expectedCurrency` are the cost the
+ * phone showed ('' for none); when they are sent and the record says something
+ * else, nothing is written, because another phone's correction would be undone
+ * by a figure worked out from an older screen. A repeat of a change that
+ * landed is answered `unchanged` before that check, so a retried tap is
+ * harmless: the same request twice is one change and one Log line.
+ *
+ * Every listed row of ours with this identifier on this listing is written,
+ * not one. The Orders screen and the export read a variation's cost from one
+ * row per identifier (costIndex_), and an older build could leave two listed
+ * rows holding one identifier; writing only one could leave the other as the
+ * row they read. Removed rows keep the cost they had. A row with no sku_id
+ * cannot be written (markSkus_ finds rows by it): refused (TS-CST-06) when it
+ * is the row Orders reads, else warned about (TS-CST-07) and left out.
+ *
+ * Nothing is snapshotted per order: Orders and the export multiply the cost on
+ * record by the units sold each time they are asked (costIndex_), so a
+ * correction applies to every order of the variation, past ones included, on
+ * their next read. markSkus_ moves the SKUs version, which is in the Orders
+ * summary's cache key, so that next read is not served from before it.
+ */
+function setVariationCost_(listingId, identifier, tiktokSkuId, cost, currency, expectedBefore, expectedCurrency, user) {
+  // A cost that never arrived is not a request to clear it: blank is sent as ''.
+  if (!listingId || (!identifier && !tiktokSkuId) || cost === undefined || cost === null) {
+    throw fail_('TS-CST-01', 'A cost change needs a listing, a variation and a cost (blank to clear it). ' +
+      'Nothing was changed.');
+  }
+  var raw = String(cost).trim();
+  var cur = raw ? String(currency || 'SGD').trim().toUpperCase() : '';
+  var problem = validateCost_(raw) || (raw && !COST_CURRENCIES[cur] ? COST_CURRENCY_PROBLEM : '');
+  if (problem) throw fail_('TS-CST-02', 'Cost not saved: ' + problem + ' Nothing was changed.');
+
+  var rows = listSkus_(listingId);
+  var id = String(identifier || '');
+  if (!id) {
+    rows.forEach(function (r) {
+      if (!id && String(r.status) === 'pushed' && String(r.tiktok_sku_id) === String(tiktokSkuId)) {
+        id = String(r.identifier || '');
+      }
+    });
+  }
+  var label = id || String(tiktokSkuId);
+  var mine = id ? rows.filter(function (r) {
+    return String(r.identifier) === id && String(r.status) === 'pushed';
+  }) : [];
+  if (!mine.length) {
+    throw fail_('TS-CST-03', label + ' has no record in this app on this listing (added in Seller Center, ' +
+      'or removed), so there is no cost of ours to change. Nothing was changed.');
+  }
+
+  // The row Orders and the export read (costIndex_), and so the "before" in
+  // the Log and the reply. Listed rows outrank removed ones, so it is in `mine`.
+  var read = costRowIndex_(listingId, rows)[id];
+  if (read && !String(read.sku_id || '')) {
+    // markSkus_ finds a row by its sku_id. Without one, the row Orders reads
+    // cannot be written, and writing the others would answer "done" while
+    // Orders kept the old figure. Only a legacy or hand-edited row lacks one.
+    throw fail_('TS-CST-06', 'The record of ' + label + ' that Orders reads has no sku_id in the SKUs tab, ' +
+      'so the app cannot write it. Nothing was changed. Type the cost into that row of the SKUs tab instead.');
+  }
+  var current = costIndex_(listingId, rows)[id] || null;
+  var beforeCost = current ? String(current.cost) : '';
+  var beforeCurrency = current ? current.currency : '';
+  var result = {
+    identifier: label,
+    before_cost: beforeCost,
+    before_currency: beforeCurrency,
+    cost: raw,
+    cost_currency: cur
+  };
+
+  // Only rows with a sku_id can be written (markSkus_). The one Orders reads
+  // has one (above); any other without one is an older duplicate nobody reads,
+  // said once as a warning and not counted, so a correction that landed is
+  // never refused again over a row it could not reach.
+  var keyed = mine.filter(function (r) { return String(r.sku_id || ''); });
+  if (keyed.length < mine.length) {
+    warn_('TS-CST-07', label + ' on listing ' + listingId + ': ' + (mine.length - keyed.length) +
+      ' listed record(s) with no sku_id keep their old cost. Orders does not read them.');
+  }
+
+  var want = costKey_(raw, cur);
+  var settled = keyed.every(function (r) { return costKey_(r.cost, r.cost_currency) === want; });
+  if (settled) {
+    result.unchanged = true;
+    return result;
+  }
+
+  if (!(expectedBefore === undefined || expectedBefore === null)) {
+    // What the phone showed: the figure Orders reads, or, where an older build
+    // left two listed rows of one identifier with different costs, the one on
+    // the row the phone drew (the listing read sends each row's own). Only the
+    // first would lock that row's sheet out for good.
+    var shown = costKey_(expectedBefore, expectedCurrency);
+    var known = shown === costKey_(beforeCost, beforeCurrency) || mine.some(function (r) {
+      return costKey_(r.cost, r.cost_currency) === shown;
+    });
+    if (!known) {
+      throw fail_('TS-CST-04',
+        'The cost of ' + label + ' is now ' + costLabel_(beforeCost, beforeCurrency) + ', not the ' +
+        costLabel_(expectedBefore, expectedCurrency) + ' shown; it was changed on another phone. ' +
+        'Nothing was changed. Check it and set it again.');
+    }
+  }
+
+  var updates = keyed.map(function (r) {
+    return { sku_id: String(r.sku_id), cost: raw, cost_currency: cur };
+  });
+  var written = markSkus_(updates);
+  var change = label + ' cost: ' + costLabel_(beforeCost, beforeCurrency) + ' -> ' + costLabel_(raw, cur);
+  if (written < keyed.length) {
+    // Read a moment ago under the same lock, so the Sheet moved underneath.
+    // Logged with what did land, so the record and the Log never disagree
+    // about a half-made change.
+    logEvent_(user && user.name, 'set_cost', String(listingId),
+      change + ' (' + written + ' of ' + keyed.length + ' records)', 'error');
+    throw fail_('TS-CST-05', 'Only ' + written + ' of ' + keyed.length + ' records of ' + label +
+      ' took the new cost. Refresh and check it before setting it again.');
+  }
+
+  logEvent_(user && user.name, 'set_cost', String(listingId), change, 'ok');
+  return result;
+}
+
+/**
  * Hand out the next identifier for a listing, so two phones cannot pick the same one.
  *
  * Brien, 15 Sep: "how can we ensure that at least 2 phones can use the app
@@ -3491,14 +4163,30 @@ function restoreVariation_(listingId, identifier, stock, user) {
     variantName: strippedVariantName_(String(row.variant || ''), String(row.identifier)),
     price: String(row.price),
     stock: want,
-    imageUri: imageUri
+    imageUri: imageUri,
+    nameMax: valueNameMaxFor_(shopId)
   };
 
-  var payload = buildAppendPayload_(pricedFromLive_(snapshot, versions.buyable), addition,
-    pendingToCarry_(listingId, snapshot, addition.identifier));
+  var maxSkus = maxSkusForListing_(shopId, listingId);
+  var carried = pendingToCarry_(listingId, snapshot, addition.identifier);
+  var payload;
+  try {
+    payload = buildAppendPayload_(pricedFromLive_(snapshot, versions.buyable), addition, carried,
+      { maxSkus: maxSkus });
+  } catch (e) {
+    // Was a bare Error, which reached the phone as TS-UNC-00.
+    if (String(e.message) === 'LISTING_FULL') {
+      throw listingFull_(String(listingId), snapshot.skus.length, carried.length, maxSkus);
+    }
+    throw e;
+  }
 
   var edited = ttFetch_(shopId, 'post',
     '/product/202509/products/' + listingId + '/partial_edit', {}, payload);
+  if (edited.code !== 0 && (skuCapLearned_(shopId, user, shop, String(listingId), edited, payload.skus.length) ||
+      skuCapUnclear_(shopId, user, shop, String(listingId), edited, payload.skus.length))) {
+    throw listingFull_(String(listingId), snapshot.skus.length, carried.length, payload.skus.length - 1);
+  }
   if (edited.code !== 0) {
     throw fail_('TS-PRD-37', ttReason_(edited) || 'TikTok refused the restore.');
   }

@@ -16,7 +16,18 @@ const ctl = vi.hoisted(() => ({
   exportOrders: vi.fn(),
   listingOrders: vi.fn(),
   syncOrders: vi.fn(),
+  // The window's totals as the backend sends them; null plays an older
+  // backend that sends none.
+  totals: null as Record<string, number> | null,
 }))
+const TOTALS = {
+  ordered_units: 69, ordered_value: 2800,
+  sold_units: 59, sold_value: 2394.55,
+  cancelled_units: 6, cancelled_value: 250, unpaid_units: 1, unpaid_value: 40,
+  refunded_units: 2, refunded_value: 100,
+  at_risk_units: 2, at_risk_value: 55.45,
+  held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+}
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
   const L = (over: Partial<ListingTotals>): ListingTotals => ({
@@ -29,8 +40,9 @@ vi.mock('../lib/api', async (orig) => {
       ...real.api,
       orderSummary: vi.fn(async () => ({
         from: '', to: '', total_orders: 50, total_units: 59, total_revenue: 2394.55,
+        ...(ctl.totals ? { totals: ctl.totals } : {}),
         listings: [
-          L({ cost_total: { amount: 612.4, currency: 'SGD', costed_units: 42, units: 42 } }),
+          L({ ordered_value: 2010, cost_total: { amount: 612.4, currency: 'SGD', costed_units: 42, units: 42 } }),
           L({ listing_id: 'L2', product_name: '(A) HOUZE | SAFRA Choa Chu Kang', units: 17, revenue: 528.35 }),
           L({ listing_id: 'L3', product_name: 'Mixed', units: 10, revenue: 100, cost_total: { amount: 50, currency: 'mixed', costed_units: 7, units: 10 } }),
           L({ listing_id: 'L4', product_name: 'Dollars', units: 5, revenue: 80, cost_total: { amount: 12.5, currency: 'USD', costed_units: 5, units: 5 } }),
@@ -76,6 +88,7 @@ describe('Orders in Studio', () => {
       listing_id: 'L1', from: '', to: '', order_count: 1, total_units: 1, total_revenue: 10,
       variations: [{ seller_sku: 'A1', variation: 'A1 bowl', units: 1, unsold_units: 0, revenue: 10, price: '10' }],
     })
+    ctl.totals = TOTALS
     setSkin('studio')
   })
   afterEach(() => setSkin('classic'))
@@ -90,11 +103,95 @@ describe('Orders in Studio', () => {
     const tiles = el.querySelector('.grid-cols-3')!
     expect(tiles.textContent).toContain('Orders50')
     expect(tiles.textContent).toContain('Units59')
-    // Sales compact, the exact figure in the title and for a screen reader.
-    expect(tiles.textContent).toContain('$2.4k')
+    // Net sales: the real amount, never "$2.4k". Too narrow to measure here
+    // (no layout), so whole dollars, the exact figure in the title and for a
+    // screen reader.
+    // Whole dollars are cut, never rounded up past the exact figure; the faint
+    // "¢" says a tap shows the rest.
+    expect(tiles.textContent).toContain('Net sales¢$2,394')
+    expect(tiles.querySelector('[data-cents-cue]')!.getAttribute('aria-hidden')).toBe('true')
+    expect(tiles.textContent).not.toContain('k')
     expect(tiles.querySelector('[title="$2,394.55"]')).not.toBeNull()
     expect(tiles.textContent).toContain('$2,394.55')
     expect(el.textContent).toMatch(/Synced from TikTok \d\d:\d\d SGT · up to date/)
+  })
+
+  it('every tile is a size container, its figure fitted by character count in a fixed-height box', async () => {
+    const el = await render()
+    const tiles = [...el.querySelector('.grid-cols-3')!.children] as HTMLElement[]
+    expect(tiles).toHaveLength(3)
+    for (const t of tiles) {
+      expect(t.className).toContain('fit-tile')
+      const box = t.querySelector('.fit-box') as HTMLElement
+      // The same box in all three, so a shrunk figure does not change the row's height.
+      expect(box.className).toContain('h-[26px]')
+      expect(box.className).toContain('min-[400px]:h-[32px]')
+      const fig = box.querySelector('.fit-figure') as HTMLElement
+      const shown = fig.querySelector('[aria-hidden="true"]')?.textContent ?? fig.textContent!
+      expect(fig.style.getPropertyValue('--fit-chars')).toBe(String(shown.length))
+      // Never cut off with an ellipsis: it shrinks instead.
+      expect(fig.className).not.toContain('truncate')
+    }
+  })
+
+  it('a tap on Net sales shows the cents, and a second tap whole dollars again', async () => {
+    const el = await render()
+    const sales = el.querySelector('[data-sales-tile]') as HTMLButtonElement
+    expect(sales.tagName).toBe('BUTTON')
+    expect(sales.getAttribute('aria-pressed')).toBe('false')
+    const shown = () => sales.querySelector('.fit-figure [aria-hidden="true"]')!.textContent
+    expect(shown()).toBe('$2,394')
+    await act(async () => sales.click())
+    expect(sales.getAttribute('aria-pressed')).toBe('true')
+    expect(shown()).toBe('$2,394.55')
+    // The cents in Geist Mono, whose full stop does not read as a comma.
+    expect(sales.querySelector('.fit-cents')!.textContent).toBe('.55')
+    // The cue is gone once the cents show.
+    expect(sales.querySelector('[data-cents-cue]')).toBeNull()
+    const fig = sales.querySelector('.fit-figure') as HTMLElement
+    expect(fig.style.getPropertyValue('--fit-chars')).toBe('9')
+    await act(async () => sales.click())
+    expect(shown()).toBe('$2,394')
+    expect(sales.querySelector('[data-cents-cue]')).not.toBeNull()
+  })
+
+  it('gross to net under the tiles, ending at the Net sales figure', async () => {
+    const el = await render()
+    const card = el.querySelector('section[aria-label="Gross to net sales"]') as HTMLElement
+    expect(card).not.toBeNull()
+    const row = (k: string) =>
+      [...card.querySelectorAll(`[data-row="${k}"] dt, [data-row="${k}"] dd`)].map((n) => n.textContent).join(' | ')
+    expect(row('gross')).toBe('Gross sales | 69 units | $2,800.00')
+    expect(row('cancelled')).toBe('Cancelled7.5% | 5 units | \u2212$210.00')
+    expect(row('unpaid')).toBe('Awaiting payment1.4% | 1 unit | \u2212$40.00')
+    expect(row('refunded')).toBe('Refunded3.6% | 2 units | \u2212$100.00')
+    expect(row('at_risk')).toBe('Returning2% | 2 units | \u2212$55.45')
+    expect(row('net')).toBe('Net sales85.5% | 59 units | $2,394.55')
+    // Lines with nothing in them stay out.
+    expect(card.querySelector('[data-row="held"]')).toBeNull()
+    expect(card.querySelector('[data-row="residual"]')).toBeNull()
+    expect(card.textContent).toContain('Awaiting payment and returning are not in net until settled.')
+    // One name per bucket on the screen: the listing cards' words.
+    expect(el.textContent).not.toMatch(/Not paid yet|Return pending|Status unknown/)
+    // A percentage never breaks across lines.
+    for (const p of card.querySelectorAll('dt > span')) expect(p.className).toContain('whitespace-nowrap')
+    // The tile says the same net.
+    expect(el.querySelector('[data-sales-tile]')!.getAttribute('title')).toBe('$2,394.55')
+  })
+
+  it('an older backend with no totals: no breakdown, the tiles as before', async () => {
+    ctl.totals = null
+    const el = await render()
+    expect(el.querySelector('section[aria-label="Gross to net sales"]')).toBeNull()
+    expect(el.querySelector('.grid-cols-3')!.textContent).toContain('Net sales¢$2,394')
+  })
+
+  it('a listing card names its gross only when some of it did not stay sold', async () => {
+    const el = await render()
+    const card = (name: string) =>
+      [...el.querySelectorAll('li')].find((li) => li.textContent?.includes(name))!.textContent ?? ''
+    expect(card('(B) HOUZE')).toContain('40 orders · gross $2,010.00')
+    expect(card('(A) HOUZE')).not.toContain('gross')
   })
 
   it('"Tonight" for the last-six-hours preset', async () => {
@@ -149,12 +246,13 @@ describe('Orders in Studio', () => {
     expect(el.querySelector('a[href="u"]')!.textContent).toBe('Open the Excel file')
   })
 
-  it('Classic is unchanged: no eyebrow, the one-line totals', async () => {
+  it('Classic keeps its own look: no eyebrow, no tiles, the one-line totals (Orders.classic.test)', async () => {
     setSkin('classic')
     const el = await render()
     expect(el.textContent).not.toContain('Orders · HOUZE')
     expect(el.querySelector('h1')).toBeNull()
-    expect(el.textContent).toContain('$2394.55')
+    expect(el.querySelector('.grid-cols-3')).toBeNull()
+    expect(el.querySelector('[data-net-total]')!.textContent).toBe('$2,394.55')
   })
 })
 
@@ -165,6 +263,21 @@ describe('costNote', () => {
   })
   it('older backend without cost_total: no costs typed', () => {
     expect(costNote(base).map((p) => p.text)).toEqual(['no costs typed'])
+  })
+  it('CNY alone is CN¥, never S$ (9 Dec)', () => {
+    const n = costNote({ ...base, cost_total: { amount: 52, currency: 'CNY', amounts: { CNY: 52 }, costed_units: 4, units: 4 } })
+    expect(n.map((p) => p.text)).toEqual(['cost CN¥52.00'])
+  })
+  it('mixed SGD, USD and CNY: every part, in order, never added', () => {
+    const n = costNote({
+      ...base,
+      cost_total: { amount: 10, currency: 'mixed', amounts: { CNY: 52, SGD: 10, USD: 3 }, costed_units: 3, units: 4 },
+    })
+    expect(n.map((p) => p.text)).toEqual(['cost S$10.00 + US$3.00 + CN¥52.00', '1 without cost'])
+  })
+  it('mixed from an older backend (no parts): the SGD part and "some USD", as before', () => {
+    const n = costNote({ ...base, cost_total: { amount: 4, currency: 'mixed', costed_units: 4, units: 4 } })
+    expect(n.map((p) => p.text)).toEqual(['cost S$4.00', 'some USD'])
   })
   it('thousands are grouped', () => {
     const n = costNote({ ...base, cost_total: { amount: 1234.5, currency: 'SGD', costed_units: 4, units: 4 } })

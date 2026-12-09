@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Factories.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Sister.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -58,7 +58,10 @@ const stubs = `
       var buf = Buffer.from(Array.isArray(bytes) ? bytes.map(function (b) { return b & 0xff }) : String(bytes))
       return { getBytes: function () { return Array.from(buf) }, getDataAsString: function () { return buf.toString('utf8') } }
     },
-    base64Decode: function () { return [] },
+    // Signed bytes, as Apps Script returns them.
+    base64Decode: function (text) {
+      return Array.from(Buffer.from(String(text || ''), 'base64')).map(function (b) { return b > 127 ? b - 256 : b })
+    },
     // Web-safe base64 as Apps Script does it: the string overload encodes UTF-8,
     // decode returns signed bytes.
     base64EncodeWebSafe: function (text) { return Buffer.from(String(text), 'utf8').toString('base64url') },
@@ -106,8 +109,15 @@ const stubs = `
       return Array.prototype.slice.call(NODE_CRYPTO.createHash('sha256').update(buf).digest())
         .map(function (b) { return b > 127 ? b - 256 : b })
     },
+    // Strings (UTF-8) or Byte[]. A Byte[] must be SIGNED, as Java's byte is:
+    // a 200 passed where -56 belongs is refused here, not silently masked.
     computeHmacSha256Signature: function (value, key) {
-      var mac = NODE_CRYPTO.createHmac('sha256', key).update(value, 'utf8').digest()
+      var bytesOf = function (x) {
+        if (typeof x === 'string') return Buffer.from(x, 'utf8')
+        for (var i = 0; i < x.length; i++) if (!(x[i] >= -128 && x[i] <= 127) || x[i] !== Math.floor(x[i])) throw new Error('not a signed byte at ' + i + ': ' + x[i])
+        return Buffer.from(x.map(function (b) { return b & 0xff }))
+      }
+      var mac = NODE_CRYPTO.createHmac('sha256', bytesOf(key)).update(bytesOf(value)).digest()
       return Array.prototype.slice.call(mac).map(function (b) {
         return b > 127 ? b - 256 : b
       })
@@ -192,7 +202,9 @@ const sandbox = stubs + src + `
     tallyColumns_, tallyHeader_, tallyValues_, netExplainer_, TALLY_COLUMNS,
     summaryHeader_, summaryRow_, summaryTotalRow_, summaryOrderCount_,
     itemHeader_, itemRow_, itemTotalRow_, unitPriceOf_, summaryHeadRows_,
-    costIndex_, costTotal_, costFields_, validateCost_, setListingHidden_, addListing_,
+    costIndex_, costTotal_, listingCost_, applyCosts_, summaryCostCurrencies_,
+    currentIdentifiers_, withCurrentIdentifier_,
+    SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, COST_CURRENCIES, COST_CURRENCY_PROBLEM, costFields_, validateCost_, setListingHidden_, addListing_,
     ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
     reserveIdentifier_,
     listingTopRows_, safeName_,
@@ -266,12 +278,19 @@ const sandbox = stubs + src + `
     // test below was seen to fail there first.
     setVariationStock_, removeVariation_, restoreVariation_,
     setVariationPrice_: typeof setVariationPrice_ === 'function' ? setVariationPrice_ : undefined,
+    // Cost after listing (6 Dec), guarded the same way.
+    setVariationCost_: typeof setVariationCost_ === 'function' ? setVariationCost_ : undefined,
+    costLabel_: typeof costLabel_ === 'function' ? costLabel_ : undefined,
+    costKey_: typeof costKey_ === 'function' ? costKey_ : undefined,
     validatePrice_: typeof validatePrice_ === 'function' ? validatePrice_ : undefined,
     pricedFromLive_: typeof pricedFromLive_ === 'function' ? pricedFromLive_ : undefined,
     // Ahead of India (29 Nov): transient TikTok answers, the early capacity
     // check and the photo archive after the edit.
     ttTransient_, failureDisposition_, mayBeFull_, refuseIfFull_, archivePhotos_,
-    rememberListingCount_, listingCountKey_, __resetPhotoFolderMemoAll: function () { PHOTO_FOLDER_MEMO_ = {} },
+    rememberListingCount_, listingCountKey_,
+    MAX_SKUS_PROVEN, VALUE_NAME_PROVEN, maxSkusFor_, valueNameMaxFor_, learnedLimits_, rememberLimit_,
+    ttSkuCapRefusal_, ttNameLengthRefusal_, fullValueName_, LEARNED_LIMITS_KEY, startNewListing_,
+    maxSkusForListing_, nameRetryWorthIt_, createKey_, __resetPhotoFolderMemoAll: function () { PHOTO_FOLDER_MEMO_ = {} },
     // The SKUs tab's real columns, copied before any test swaps them, so a
     // fake tab is laid out exactly as the code writes it.
     __SKU_HEADERS: HEADERS[TAB_SKUS].slice(),
@@ -280,6 +299,7 @@ const sandbox = stubs + src + `
     // Live sales by LIVE room, and cost per listing on the Orders screen (29 Nov).
     liveSales_, liveSalesOf_, liveSalesHours_, LIVE_SALES_MAX_HOURS, LIVE_SALES_CACHE_TTL_S,
     attachCostTotals_, orderSummary_,
+    skuOrders_, skuOrderRows_, buyerDetails_, withUnitCost_, ORDER_DETAIL_BATCH, SKU_ORDERS_DETAIL_MAX,
     datedPhotoFolder_, savePhoto_, PHOTO_FOLDER_TTL_S, prefetchPhotos_, placePhoto_, EXPORT_PHOTO_BUDGET_MS, PHOTO_BATCH, logEvent_, warn_, pushedToday_, listListings_,
     clientLog_, clientLogLine_, CLIENT_LOG_MAX, CLIENT_LOG_EVERY_S, WRITE_ACTIONS, OPEN_ACTIONS,
     // The word pad (5 Dec).
@@ -287,7 +307,24 @@ const sandbox = stubs + src + `
     wordPadModelFrom_, wordPadModel_, wordPadTokenize_, wordPadClass_, wordPadNames_,
     wordPadUsage_, wordPadRecent_, WORDPAD_RECENT_MAX,
     WORDPAD_PROP, WORDPAD_MAX_BYTES, wordPadBytes_, WORDPAD_SEEN_PREFIX, WORDPAD_MODEL_KEY, WORDPAD_MODEL_TTL_S, WORDPAD_LIMITS,
-    handle_
+    handle_,
+    // Sister deploy (Sister.gs).
+    runSisterDeploy_, sisterOpen_, bytesOfHex_, ensureSisterKey_, readSisterState_, sisterKeyFp_,
+    SISTER_MANIFEST_URL, SISTER_BLOB_BASE, SISTER_KEY_PROP, SISTER_STATE_KEY, SISTER_KEY_FILE_NAME, SISTER_ALLOWED,
+    SISTER_RETRY_MS, SISTER_WAIT_WARN_MS, SISTER_DRIFT_EVERY_MS, SISTER_WRITE_BY_MS, SISTER_MAX_FAILS,
+    SISTER_STOP_BY_MS, SISTER_MAX_TIMEOUTS, SISTER_QUIET_LOG_MS,
+    // Factories and the one-file-per-factory export queue (9 Dec).
+    factoryRowsFromValues_, factoryIndex_, titlePrefix_, resolveFactory_, factoryTable_, withFactories_,
+    summaryWithFactories_, factoriesForClient_, defaultFactoryRows_, FACTORY_DEFAULTS, FACTORIES_HEADERS, UNASSIGNED_FACTORY,
+    FACTORIES_CACHE_KEY, queueFactoryExports_, claimExportJob_, runNextExportJob_, retryExportJobs_,
+    exportBatchStatus_, exportQueueTick, readExportQueue_, writeExportQueue_, factoryFilename_, batchFolderName_,
+    EXPORT_QUEUE_KEY, EXPORT_QUEUE_MAX_CHARS, EXPORT_JOB_STALE_MS, EXPORT_TRIGGER_FN, replaceOlderFiles_, exportOrders_,
+    missingCount_, compactReconciliation_, runClaimedExportJob_,
+    __resetFactoryMemo: function () { FACTORY_TABLE_MEMO_ = null },
+    // Swap one top-level function for a stand-in and hand back the original,
+    // so a test can count calls to it (a TikTok scan) or stand in for a
+    // dependency it is not about. Always put the original back.
+    __setFn: function (name, fn) { var prev = eval(name); eval(name + ' = fn'); return prev }
   };
 `
 
@@ -332,21 +369,36 @@ console.log('\nvariantValueName_')
 check('leads with the identifier', () => eq(gs.variantValueName_('A7', 'Blue Mug'), 'A7 Blue Mug'))
 check('identifier alone when no name', () => eq(gs.variantValueName_('A7', ''), 'A7'))
 check('collapses whitespace', () => eq(gs.variantValueName_('A7', 'Blue   Glaze\n Mug'), 'A7 Blue Glaze Mug'))
-check('never exceeds 50 chars', () => {
-  const r = gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large')
+// Owner decision, 6 Dec: names are tried at 80 (VALUE_NAME_MAX) and fall back
+// to the proven 50 (VALUE_NAME_PROVEN). Each rule is pinned at both.
+check('the two name limits are 80 tried and 50 proven', () => eq([gs.VALUE_NAME_MAX, gs.VALUE_NAME_PROVEN], [80, 50]))
+check('never exceeds 50 chars at the proven limit', () => {
+  const r = gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large', 50)
   if (r.length > 50) throw new Error('length ' + r.length)
 })
+check('never exceeds 80 chars by default', () => {
+  const r = gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large With Gold Rim And Matching Saucer')
+  if (r.length > 80) throw new Error('length ' + r.length)
+})
+check('a 57-character name is sent whole now, not clipped', () =>
+  eq(gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate Large'),
+     'A7 Hand Thrown Reactive Glaze Stoneware Dinner Plate Large'))
 check('truncates at a word boundary', () =>
-  eq(gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate'),
+  eq(gs.variantValueName_('A7', 'Hand Thrown Reactive Glaze Stoneware Dinner Plate', 50),
      'A7 Hand Thrown Reactive Glaze Stoneware Dinner'))
 check('keeps identifier when name overflows alone', () => {
-  const r = gs.variantValueName_('A7', 'x'.repeat(200))
+  const r = gs.variantValueName_('A7', 'x'.repeat(200), 50)
   if (!r.startsWith('A7 ') || r.length > 50) throw new Error(r)
+  const r80 = gs.variantValueName_('A7', 'x'.repeat(200))
+  if (!r80.startsWith('A7 ') || r80.length > 80) throw new Error(r80)
 })
 check('matches the TypeScript implementation exactly', () => {
-  // Same six cases the vitest suite asserts, so the two backends cannot drift.
+  // Same cases the vitest suite asserts, so the two backends cannot drift.
   eq(gs.variantValueName_('A7', 'Blue Reactive Glaze Mug'), 'A7 Blue Reactive Glaze Mug')
-  eq(gs.variantValueName_('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware').length, 50)
+  eq(gs.variantValueName_('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware', 50).length, 50)
+  eq(gs.variantValueName_('A7', 'Supercalifragilisticexpialidociousceramicdinnerplateware'),
+     'A7 Supercalifragilisticexpialidociousceramicdinnerplateware')
+  eq(gs.variantValueName_('A7', 'x'.repeat(100)).length, 80)
 })
 
 console.log('\nbuildAppendPayload_ — existing variations must survive')
@@ -427,9 +479,18 @@ check('sends only skus and category_version', () => {
 })
 
 console.log('\nbuildAppendPayload_ — refusals')
-check('refuses at the 100-variation ceiling', () => {
-  const skus = Array.from({length:100}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
+check('the two variation caps are 150 tried and 100 proven', () => eq([gs.MAX_SKUS_PER_PRODUCT, gs.MAX_SKUS_PROVEN], [150, 100]))
+check('refuses at the variation ceiling (150)', () => {
+  const skus = Array.from({length:150}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
   throws(() => gs.buildAppendPayload_({ productId:'P', title:'t', skus }, addition), /LISTING_FULL/)
+})
+check('100 existing no longer refuses: SKU 101 is sent', () => {
+  const skus = Array.from({length:100}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
+  eq(gs.buildAppendPayload_({ productId:'P', title:'t', skus }, addition).skus.length, 101)
+})
+check('refuses at a learned cap of 100, as it did before', () => {
+  const skus = Array.from({length:100}, (_,i) => sku({id:String(i+1), valueId:'v'+i, valueName:'A'+(i+1)+' v'}))
+  throws(() => gs.buildAppendPayload_({ productId:'P', title:'t', skus }, addition, [], { maxSkus: 100 }), /LISTING_FULL/)
 })
 check('refuses a product with no variations', () =>
   throws(() => gs.buildAppendPayload_({ productId:'P', title:'t', skus:[] }, addition), /no variations to extend/))
@@ -507,12 +568,22 @@ check('accepts exactly 50 characters', () => {
   const n = 'Hand Thrown Reactive Glaze Stoneware Dinner Plates'
   if (n.length !== 50) throw new Error('fixture is ' + n.length)
   eq(gs.validateVariantName_(n), '')
+  eq(gs.validateVariantName_(n, 50), '')
 })
-check('rejects 51 characters, and says by how much', () => {
+check('rejects 51 characters at the proven limit, and says by how much', () => {
   const n = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate A'
   if (n.length !== 51) throw new Error('fixture is ' + n.length)
-  if (!/at most 50 characters — this is 51/.test(gs.validateVariantName_(n))) {
-    throw new Error(gs.validateVariantName_(n))
+  if (!/at most 50 characters — this is 51/.test(gs.validateVariantName_(n, 50))) {
+    throw new Error(gs.validateVariantName_(n, 50))
+  }
+  eq(gs.validateVariantName_(n), '', '51 is fine at 80')
+})
+check('accepts exactly 80 characters and rejects 81 by default', () => {
+  const n80 = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim And Saucer Set A'.slice(0, 80)
+  eq(n80.length, 80)
+  eq(gs.validateVariantName_(n80), '')
+  if (!/at most 80 characters — this is 81/.test(gs.validateVariantName_(n80 + 'C'))) {
+    throw new Error(gs.validateVariantName_(n80 + 'C'))
   }
 })
 check('requires something', () => {
@@ -1103,13 +1174,19 @@ check('with nothing to carry forward the payload is unchanged', () => {
   eq(JSON.stringify(withNone), JSON.stringify(withUndef), 'omitting the argument must not differ')
 })
 
-check('a carried-forward variation counts against the 100 cap', () => {
+check('a carried-forward variation counts against the cap', () => {
   // Otherwise the cap is measured against a number smaller than what is being
-  // sent, and TikTok refuses the whole edit at 101.
+  // sent, and TikTok refuses the whole edit one past it.
   const many = []
   for (let i = 0; i < 99; i++) many.push(sku({ id: 'id' + i, sellerSku: 'A' + i, valueName: 'A' + i }))
   throws(
-    () => gs.buildAppendPayload_({ productId: 'p1', skus: many }, addition, [keep()]),
+    () => gs.buildAppendPayload_({ productId: 'p1', skus: many }, addition, [keep()], { maxSkus: 100 }),
+    /LISTING_FULL/,
+  )
+  const more = []
+  for (let i = 0; i < 149; i++) more.push(sku({ id: 'id' + i, sellerSku: 'A' + i, valueName: 'A' + i }))
+  throws(
+    () => gs.buildAppendPayload_({ productId: 'p1', skus: more }, addition, [keep()]),
     /LISTING_FULL/,
   )
 })
@@ -3146,6 +3223,8 @@ function describe_backgroundSync() {
       return { code: 0, data: { return_orders: p.items, next_page_token: p.next } }
     }
     if (path.indexOf('/product/202309/products/') === 0 && st.product) return { code: 0, data: st.product }
+    // Get Order Detail, answered from what the request carried (ids=...).
+    if (path === '/order/202309/orders' && st.detail) return st.detail(String(query.ids || '').split(','), query)
     return { code: 12052001, message: 'not stubbed: ' + path }
   }
   const reply = (body) => ({ getResponseCode: () => body.__http || 200, getContentText: () => JSON.stringify(body) })
@@ -3183,7 +3262,7 @@ function describe_backgroundSync() {
       clockMs: T * 1000, run: 0, calls: [], orders: [], returns: [], strays: [], product: null,
       perCallMs: 0, ignoreUpdateFilter: false, tokensDieBetweenRuns: false,
       orderSearches: 0, onOrderSearch: null, ordersFor: null, beforeWrite: null, failOn: null,
-      throttleReturns: false, failReturns: false,
+      throttleReturns: false, failReturns: false, detail: null,
     })
     lockState.refused = false
     lockState.acquisitions = 0
@@ -3854,7 +3933,7 @@ function describe_backgroundSync() {
     const day = new Date((T + 8 * 3600) * 1000).toISOString().slice(0, 10)
     const out = withClock(() => gs.orderSummary_('HZ', day, '00:00', day, '23:59'))
     const p1 = out.listings.find((l) => l.listing_id === 'P1')
-    eq(p1.cost_total, { amount: 10.5, currency: 'SGD', costed_units: 3, units: 4 })
+    eq(p1.cost_total, { amount: 10.5, currency: 'SGD', amounts: { SGD: 10.5 }, costed_units: 3, units: 4 })
     eq(p1.sold_units, 4, 'the cost uses the same sold units the screen shows')
   })
 
@@ -3883,6 +3962,182 @@ function describe_backgroundSync() {
     run(T + 60)
     eq(ask().total_orders, 3, 'so is a sync that wrote an order')
   })
+
+  // ── per-SKU summary and the orders behind a SKU (9 Dec) ──
+
+  const BUYER = { name: 'Jane Testbuyer', nick: 'janie_t_9931', phone: '(+65)9123-4567' }
+  const skuWorld = () => {
+    install()
+    putRows('SKUs', [
+      { sku_id: 's1', listing_id: 'P1', shop_id: 'HZ', identifier: 'A1', status: 'pushed', tiktok_sku_id: 'S1', cost: '2', cost_currency: 'USD', created_at: '2026-11-20T00:00:00Z' },
+      { sku_id: 's2', listing_id: 'P1', shop_id: 'HZ', identifier: 'A2', status: 'pushed', tiktok_sku_id: 'S2', cost: '', cost_currency: '', created_at: '2026-11-20T00:00:00Z' },
+    ])
+    st.orders = [
+      order('101', T - 30, { line_items: [lineOf('101'), lineOf('101b')] }),                                     // 2 x A1 @10, sold
+      order('102', T - 40, { line_items: [lineOf('102', { sale_price: '12.5' })] }),                              // A1 @12.5, sold
+      order('103', T - 50, { status: 'CANCELLED', line_items: [lineOf('103', { display_status: 'CANCELLED' })] }), // A1 cancelled
+      order('104', T - 60, { line_items: [lineOf('104')] }),                                                     // A1, refunded below
+      order('105', T - 70, { status: 'UNPAID', line_items: [lineOf('105', { display_status: 'UNPAID' })] }),     // A1 awaiting payment
+      order('106', T - 80, { line_items: [lineOf('106', { sku_id: 'S2', seller_sku: 'A2', sku_name: 'A2 Cup' })] }), // A2, no cost
+    ]
+    st.returns = [ret('r1', T - 20, 'li-104')]
+    run(T)
+  }
+  const today = () => new Date((T + 8 * 3600) * 1000).toISOString().slice(0, 10)
+  const admin = { name: 'Brien', email: 'boss@example.com', role: 'admin' }
+  const lister = { name: 'Ela', email: 'ela@example.com', role: 'lister' }
+  const withUsers = () => {
+    putRows('Users', [
+      { email: admin.email, name: admin.name, role: 'admin' },
+      { email: lister.email, name: lister.name, role: 'lister' },
+    ])
+    gs.invalidateUsersCache_()
+  }
+  const detailStub = (calls) => (ids) => {
+    calls.push(ids)
+    return { code: 0, data: { orders: ids.map((id) => ({ id, status: 'AWAITING_SHIPMENT', buyer_nickname: BUYER.nick,
+      recipient_address: { name: BUYER.name, phone_number: BUYER.phone } })) } }
+  }
+  /** Every place the backend could have written: tabs, Log, cache, Script Properties. */
+  const everywhere = () => JSON.stringify([tabs, logs, cacheState.store, authState.props])
+
+  test('per-SKU rows: gross, cancelled, refunded, net, the typed cost as typed and net units by price', () => {
+    skuWorld()
+    const out = withClock(() => gs.listingOrders_('P1', today(), '00:00', today(), '23:59'))
+    const a1 = out.variations.find((v) => v.seller_sku === 'A1')
+    const a2 = out.variations.find((v) => v.seller_sku === 'A2')
+    eq([a1.ordered_units, a1.cancelled_units, a1.unpaid_units, a1.refunded_units, a1.sold_units], [6, 2, 1, 1, 3])
+    eq(a1.sold_value, 32.5)
+    eq(a1.sold_prices, [[10, 2], [12.5, 1]], 'net-sold units by their own price; cancelled/refunded/unpaid earn nothing')
+    eq(a1.sold_prices.reduce((n, p) => n + p[1], 0), a1.sold_units)
+    eq([a1.unit_cost, a1.unit_cost_currency], [2, 'USD'], 'as typed: the screen converts with the one rate source')
+    eq([a2.unit_cost, a2.unit_cost_currency], [null, ''], 'no cost typed: null, so the screen says "no cost"')
+    eq(a1.key, 'S1')
+    eq(out.totals.sold_units, 4, 'the totals still add the rows')
+  })
+
+  test('a variation renamed since it sold finds its cost by TikTok sku id', () => {
+    skuWorld()
+    putRows('SKUs', [{ sku_id: 's1', listing_id: 'P1', shop_id: 'HZ', identifier: 'F1', status: 'pushed', tiktok_sku_id: 'S1', cost: '5.2', cost_currency: 'CNY', created_at: '2026-11-20T00:00:00Z' }])
+    gs.invalidateRead_()
+    const out = withClock(() => gs.listingOrders_('P1', today(), '00:00', today(), '23:59'))
+    const f1 = out.variations.find((v) => v.key === 'S1')
+    eq([f1.seller_sku, f1.unit_cost, f1.unit_cost_currency], ['F1', 5.2, 'CNY'])
+  })
+
+  test('orders behind a SKU: one row per order, outcome by the one rule, no buyer for a lister', () => {
+    skuWorld()
+    withUsers()
+    const calls = []
+    st.detail = detailStub(calls)
+    const res = withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, lister))
+    const out = JSON.parse(res.text)
+    eq(out.buyers, 'admins only')
+    eq(out.orders.map((o) => o.order_id), ['101', '102', '103', '104', '105'], 'newest first, A2 not included')
+    const o101 = out.orders[0]
+    eq([o101.qty, o101.value, o101.outcomes], [2, 20, { sold: 2 }])
+    eq(out.orders.find((o) => o.order_id === '103').outcomes, { cancelled: 1 })
+    eq(out.orders.find((o) => o.order_id === '104').outcomes, { refunded: 1 })
+    eq(out.orders.find((o) => o.order_id === '105').outcomes, { 'awaiting payment': 1 })
+    eq(out.orders.some((o) => o.buyer), false, 'a lister never gets a buyer')
+    eq(calls.length, 0, 'and TikTok is not even asked')
+    eq(res.text.indexOf(BUYER.name), -1)
+  })
+
+  test('orders behind a SKU: an admin gets name, nickname and phone from Get Order Detail, written NOWHERE', () => {
+    skuWorld()
+    withUsers()
+    const before = everywhere()
+    const calls = []
+    st.detail = detailStub(calls)
+    const res = withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, admin))
+    const out = JSON.parse(res.text)
+    eq(out.buyers, 'shown')
+    eq(out.orders[0].buyer, { name: BUYER.name, username: BUYER.nick, phone: BUYER.phone })
+    eq(calls, [['101', '102', '103', '104', '105']], 'one call, every order of the SKU')
+    const after = everywhere()
+    for (const v of [BUYER.name, BUYER.nick, BUYER.phone]) eq(after.indexOf(v), -1, 'PII in a tab, Log, cache or property: ' + v)
+    eq(before === after || after.length >= before.length, true)
+  })
+
+  test('the admin gate is a fresh role read: an admin demoted in the Sheet gets no buyer', () => {
+    skuWorld()
+    withUsers()
+    putRows('Users', [{ email: admin.email, name: admin.name, role: 'lister' }])
+    gs.invalidateUsersCache_()
+    st.detail = detailStub([])
+    const out = JSON.parse(withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, admin)).text)
+    eq(out.buyers, 'admins only')
+    eq(out.orders.some((o) => o.buyer), false)
+  })
+
+  test('buyer details: batches of 50 sent together; a refusal names the code, never the data, in the Log', () => {
+    install()
+    const ids = Array.from({ length: 120 }, (_, i) => String(900000 + i))
+    const calls = []
+    st.detail = (asked) => {
+      calls.push(asked.length)
+      // TikTok refusing the second batch, its message echoing a buyer: must not reach the Log.
+      if (asked[0] === ids[50]) return { code: 36009003, message: 'cannot show ' + BUYER.name }
+      return detailStub([])(asked)
+    }
+    const got = withClock(() => gs.buyerDetails_('HZ', ids.concat(['not-an-id'])))
+    eq(calls, [50, 50, 20])
+    eq(Object.keys(got.byId).length, 70)
+    eq(/TikTok 36009003/.test(got.failed[ids[60]]), true)
+    eq(got.failed['not-an-id'], 'Not a TikTok order id.')
+    eq(warned('TS-ORD-45'), 1)
+    eq(everywhere().indexOf(BUYER.name), -1, 'TikTok\'s own message is not logged')
+  })
+
+  test('buyer details: TikTok masks or omits them, and that is what is shown', () => {
+    install()
+    st.detail = (asked) => ({ code: 0, data: { orders: [
+      { id: asked[0], recipient_address: { name: 'J***r', phone_number: '(+65)9***67' }, buyer_nickname: '' },
+      { id: asked[1], status: 'UNPAID' },
+    ] } })
+    const got = withClock(() => gs.buyerDetails_('HZ', ['1', '2']))
+    eq(got.byId['1'], { name: 'J***r', username: '', phone: '(+65)9***67' })
+    eq(got.byId['2'], { name: '', username: null, phone: '' }, 'no buyer_nickname in the reply: null, "not sent", not "hidden"')
+  })
+
+  test('a line synced with no seller_sku, under a TikTok id no row holds, still finds its cost by name (as the listing card does)', () => {
+    skuWorld()
+    putRows('Order Items', [{
+      order_id: '7001', shop_id: 'HZ', listing_id: 'P1', sku_id: 'S9', seller_sku: '', variation: 'A1 Mug',
+      quantity: 1, sale_price: '10', status: 'AWAITING_SHIPMENT', created_epoch: T - 100, line_item_id: 'x7001',
+    }])
+    gs.invalidateRead_()
+    const out = withClock(() => gs.listingOrders_('P1', today(), '00:00', today(), '23:59'))
+    const v = out.variations.find((x) => x.key === 'S9')
+    eq([v.seller_sku, v.unit_cost, v.unit_cost_currency], ['A1', 2, 'USD'])
+  })
+
+  test('only the newest 200 orders of a SKU are looked up; the rest say so', () => {
+    skuWorld()
+    withUsers()
+    putRows('Order Items', Array.from({ length: 205 }, (_, i) => ({
+      order_id: String(5000 + i), shop_id: 'HZ', listing_id: 'P1', sku_id: 'S1', seller_sku: 'A1', variation: 'A1 Mug',
+      quantity: 1, sale_price: '10', status: 'AWAITING_SHIPMENT', created_epoch: T - 100 - i, line_item_id: 'x' + i,
+    })))
+    gs.invalidateRead_()
+    const calls = []
+    st.detail = detailStub(calls)
+    const out = JSON.parse(withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, admin)).text)
+    eq(calls.map((c) => c.length), [50, 50, 50, 50])
+    eq(out.orders.filter((o) => o.buyer).length, 200)
+    eq(/only the newest 200/.test(out.orders[out.orders.length - 1].buyer_missing), true)
+  })
+
+  test('skuOrders without a listing or variation is refused with a code', () => {
+    install()
+    let err = null
+    try { withClock(() => gs.skuOrders_('', 'S1', today(), '00:00', today(), '23:59', false)) } catch (e) { err = e }
+    eq(gs.codeOf_(err), 'TS-ORD-42')
+    err = null
+    try { withClock(() => gs.skuOrders_('P1', '', today(), '00:00', today(), '23:59', false)) } catch (e) { err = e }
+    eq(gs.codeOf_(err), 'TS-ORD-43')
+  })
 }
 describe_backgroundSync()
 
@@ -3898,17 +4153,36 @@ check('cost per listing: USD and SGD are never added; "mixed" carries the SGD pa
       ? { costs: { A1: { cost: 2, currency: 'SGD' }, B1: { cost: 1.25, currency: 'USD' } }, rows: [] }
       : { costs: {}, rows: [] }
   })
-  eq(listings[0].cost_total, { amount: 4, currency: 'mixed', costed_units: 3, units: 4 })
+  eq(listings[0].cost_total, { amount: 4, currency: 'mixed', amounts: { SGD: 4, USD: 1.25 }, costed_units: 3, units: 4 })
   eq(listings[1].cost_total, undefined, 'no cost typed on the listing: no cost_total')
   eq(listings[2].cost_total, undefined, 'an unattributed row has no listing to cost')
   eq(asked, ['L1', 'L2'], 'one cost read per listing')
+})
+
+check('cost per listing: CNY (9 Dec) is its own currency, never counted as SGD; three currencies are three parts', () => {
+  const line = (o, sku, q) => ({ order_id: o, listing_id: 'L1', seller_sku: sku, sale_price: '10', status: 'DELIVERED', quantity: q || 1 })
+  const costs = { A1: { cost: 2, currency: 'SGD' }, B1: { cost: 1.25, currency: 'USD' }, C1: { cost: 5.2, currency: 'CNY' }, D1: { cost: 1, currency: 'cny' } }
+  const run = (items) => {
+    const listings = [{ listing_id: 'L1' }]
+    gs.attachCostTotals_(listings, items, {}, () => ({ costs: costs, rows: [] }))
+    return listings[0].cost_total
+  }
+  eq(run([line('o1', 'A1'), line('o2', 'B1'), line('o3', 'C1'), line('o4', 'C1'), line('o5', 'X9')]),
+    { amount: 2, currency: 'mixed', amounts: { SGD: 2, USD: 1.25, CNY: 10.4 }, costed_units: 4, units: 5 },
+    'SGD 2, USD 1.25 and CNY 10.40 apart; amount is the SGD part only')
+  eq(run([line('o1', 'C1'), line('o2', 'D1')]),
+    { amount: 6.2, currency: 'CNY', amounts: { CNY: 6.2 }, costed_units: 2, units: 2 },
+    'all CNY ("cny" typed by hand too): currency CNY, not SGD')
+  eq(run([line('o1', 'B1'), line('o2', 'C1')]),
+    { amount: 0, currency: 'mixed', amounts: { USD: 1.25, CNY: 5.2 }, costed_units: 2, units: 2 },
+    'USD and CNY with no SGD: the SGD part is 0 and both parts are carried')
 })
 
 check('cost per listing: costs on record but none sold yet is an honest zero', () => {
   const listings = [{ listing_id: 'L1' }]
   gs.attachCostTotals_(listings, [{ order_id: 'o1', listing_id: 'L1', seller_sku: 'X9', sale_price: '3', status: 'DELIVERED' }], {},
     () => ({ costs: { A1: { cost: 2, currency: 'USD' } }, rows: [] }))
-  eq(listings[0].cost_total, { amount: 0, currency: 'USD', costed_units: 0, units: 1 })
+  eq(listings[0].cost_total, { amount: 0, currency: 'USD', amounts: {}, costed_units: 0, units: 1 })
 })
 
 check('a refunded unit is not costed as sold', () => {
@@ -3917,7 +4191,7 @@ check('a refunded unit is not costed as sold', () => {
     { order_id: 'o1', listing_id: 'L1', seller_sku: 'A1', sale_price: '3', status: 'DELIVERED', line_item_id: 'li1' },
     { order_id: 'o2', listing_id: 'L1', seller_sku: 'A1', sale_price: '3', status: 'DELIVERED', line_item_id: 'li2' },
   ], { li2: 'refunded' }, () => ({ costs: { A1: { cost: 2, currency: 'SGD' } }, rows: [] }))
-  eq(listings[0].cost_total, { amount: 2, currency: 'SGD', costed_units: 1, units: 1 })
+  eq(listings[0].cost_total, { amount: 2, currency: 'SGD', amounts: { SGD: 2 }, costed_units: 1, units: 1 })
 })
 
 console.log('\nwhat a status means for the money')
@@ -4888,6 +5162,21 @@ check('two unattributed products stay two rows, each under its own name', () => 
   const cols = gs.tallyColumns_(r.listings)
   const names = r.listings.map((l) => gs.summaryRow_(cols, l)[0]).sort()
   eq(names, ['Hoi An \u2014 not attributed to a listing', 'Katrin Run \u2014 not attributed to a listing'])
+})
+
+check('an attributed listing is labelled with its bare name on the Summary (9 Dec)', () => {
+  // Every attributed row read "<name> — not attributed to a listing": the
+  // suffix was keyed on having a product name, not on lacking a listing id.
+  const r = gs.summariseItems_([
+    item({ listing_id: '1734904181862402030', product_name: '(G) INDIA Live Stream | HOUZE Dec 2026', quantity: 2, sale_price: '10.00' }),
+    item({ order_id: 'o2', listing_id: '', product_name: 'Loose product', sku_id: 'x1', quantity: 1, sale_price: '5.00' }),
+    item({ order_id: 'o3', listing_id: '1734894427156678638', product_name: '', sku_id: 'y1', quantity: 1, sale_price: '5.00' }),
+  ])
+  const cols = gs.tallyColumns_(r.listings)
+  const label = (id, name) => gs.summaryRow_(cols, r.listings.find((l) => l.listing_id === id && (name === undefined || l.product_name === name)))[0]
+  eq(label('1734904181862402030'), '(G) INDIA Live Stream | HOUZE Dec 2026', 'attributed: the name, nothing added')
+  eq(label('1734894427156678638'), '1734894427156678638', 'attributed with no name: the id')
+  eq(label('', 'Loose product'), 'Loose product \u2014 not attributed to a listing', 'unattributed keeps its suffix')
 })
 
 check('the purchase cost TOTAL equals the sum of the column above it', () => {
@@ -6573,11 +6862,13 @@ const PRICE_CASES = [
     id: o.id, seller_sku: o.seller || '',
     price: { sale_price: o.price, currency: 'SGD' },
     inventory: [{ warehouse_id: 'W1', quantity: o.qty }],
-    sales_attributes: [{ id: '100089', name: 'Design', value_id: 'v' + o.id,
-      value_name: o.name || ((o.seller || 'SC') + ' item'), sku_img: { uri: 'img' + o.id } }],
+    sales_attributes: [{ id: '100089', name: 'Design', value_id: o.vid || 'v' + o.id,
+      value_name: o.name || ((o.seller || 'SC') + ' item'), sku_img: o.noImg ? undefined : { uri: 'img' + o.id } }]
+      // Seller Center's further attributes (Color + Size), when a test gives them.
+      .concat(o.extra || []),
   })
   const product = (v) => ({ code: 0, data: {
-    id: 'P1', title: 'Stream', status: v.status, main_images: [{ uri: 'main' }], skus: v.skus.map(rawSku),
+    id: 'P1', title: v.title || 'Stream', status: v.status, main_images: [{ uri: 'main' }], skus: v.skus.map(rawSku),
   } })
   const each = (body, fn) => body.skus.forEach((sent) =>
     [tt.v1, tt.v2].forEach((v) => v && v.skus.forEach((x) => { if (x.id === sent.id) fn(x, sent) })))
@@ -6602,6 +6893,19 @@ const PRICE_CASES = [
       return product(tt.v2)
     }
     if (where === '/product/202309/images/upload') return { code: 0, data: { uri: 'tos-img' } }
+    // Any other product read: one the test gave (tt.others), or not found.
+    const other = where.match(/^\/product\/202309\/products\/(\d+|P\d+)$/)
+    if (other) {
+      tt.reads++
+      const v = (tt.others || {})[other[1]]
+      return v ? product(v) : { code: 12052001, message: 'product not found' }
+    }
+    // Search Products is a read, whatever its method.
+    if (where === '/product/202502/products/search') {
+      const token = (url.match(/[?&]page_token=([^&]*)/) || [])[1] || ''
+      tt.searches.push({ token: decodeURIComponent(token), body })
+      return tt.search ? tt.search(decodeURIComponent(token), body) : { code: 0, data: { products: [] } }
+    }
     tt.writes.push({ path: where, body })
     if (where.endsWith('/prices/update')) return tt.onPrice(body)
     if (where.endsWith('/inventory/update')) return tt.onInventory(body)
@@ -6623,6 +6927,20 @@ const PRICE_CASES = [
   const blank = () => ({ getValues: () => [[]], setValue() {}, setValues() { return this }, setFontWeight() { return this }, clearContent() { return this } })
   const tab = (name) => {
     if (name === 'Log') return { appendRow: (r) => logRows.push(r), getLastRow: () => 1, getLastColumn: () => 6, getRange: blank }
+    if (name === 'Listings') {
+      return {
+        getLastRow: () => tt.listingRows.length + 1,
+        getLastColumn: () => gs.__realHeaders.Listings.length,
+        getRange: (r, c, nr, nc) => ({
+          getValues: () => (r === 1 ? [gs.__realHeaders.Listings.slice()]
+            : tt.listingRows.slice(r - 2, r - 2 + (nr || 1)).map((x) => x.slice(c - 1, c - 1 + (nc || 1)))),
+          setValues(vals) { if (r > 1) vals.forEach((v) => tt.listingRows.push(v.slice())); return this },
+          setValue: (v) => { tt.listingRows[r - 2][c - 1] = v },
+          setFontWeight() { return this }, clearContent() { return this },
+        }),
+        appendRow: () => {},
+      }
+    }
     if (name !== 'SKUs') return { getLastRow: () => 1, getLastColumn: () => 1, getRange: blank, appendRow: () => {} }
     return {
       getLastRow: () => skuRows.length + 1,
@@ -6658,9 +6976,10 @@ const PRICE_CASES = [
   const setup = (o = {}) => {
     const v2 = o.v2 || [A1, B2, SC]
     tt = {
-      v2: { status: o.v2status || 'ACTIVATE', skus: copy(v2) },
-      v1: o.v1 === null ? null : { status: o.v1status || 'ACTIVATE', skus: copy(o.v1 || v2) },
-      reads: 0, writes: [], appended: [], events: [],
+      v2: { status: o.v2status || 'ACTIVATE', skus: copy(v2), title: o.title },
+      v1: o.v1 === null ? null : { status: o.v1status || 'ACTIVATE', skus: copy(o.v1 || v2), title: o.title },
+      reads: 0, writes: [], appended: [], events: [], searches: [], search: o.search || null,
+      listingRows: (o.listings || []).map((r) => gs.__realHeaders.Listings.map((h) => (r[h] === undefined ? '' : r[h]))),
       onPrice: o.onPrice || priceBoth,
       onInventory: o.onInventory || setQty,
       onEdit: o.onEdit || null,
@@ -6668,6 +6987,7 @@ const PRICE_CASES = [
     skuRows = (o.rows || ROWS).map(asRow)
     logRows = []
     gs.__setHeaders('SKUs', HEAD)
+    gs.__setHeaders('Listings', gs.__realHeaders.Listings)
     gs.__setSheetImpl(tab)
     gs.invalidateRead_()
     cacheState.store = {}
@@ -7367,6 +7687,264 @@ const PRICE_CASES = [
     eq(backend.filter((a) => client.indexOf(a) < 0), [], 'missing from script-api.ts')
   })
 
+  // ── cost after listing (Brien, 6 Dec) ───────────────────────────────
+  //
+  // "Allow us to edit the cost on the app even after we list ... if you wanna
+  // be careful we can log it." Ours only: never a TikTok read or write.
+
+  const E12 = { id: '9012', seller: 'E12', price: '15.00', qty: 3 }
+  const costRows = () => [
+    ours({ sku_id: 's1', identifier: 'A1', tiktok_sku_id: '9001', price: '12.90', stock: 10, variant: 'A1 item', cost: '2', cost_currency: 'SGD' }),
+    ours({ sku_id: 's2', identifier: 'B2', tiktok_sku_id: '9002', price: '20.00', stock: 5, variant: 'B2 item' }),
+    ours({ sku_id: 's3', identifier: 'E12', tiktok_sku_id: '9012', price: '15.00', stock: 3, variant: 'E12 item', cost: 4.2, cost_currency: 'SGD' }),
+  ]
+  const costSetup = (rows) => setup({ v2: [A1, B2, SC, E12], rows: rows || costRows() })
+  const E12_COST = { listing_id: 'P1', identifier: 'E12', tiktok_sku_id: '9012' }
+  const costLog = () => logRows.filter((r) => r[2] === 'set_cost').map((r) => [r[1], r[3], r[4], r[5]])
+
+  check('setCost corrects a cost, logs who and old -> new with currency, and never touches TikTok', () => {
+    costSetup()
+    const out = call('setCost', Object.assign({ cost: '5.10', cost_currency: 'SGD', expected_before: '4.20', expected_currency: 'SGD' }, E12_COST))
+    eq(out.ok, { identifier: 'E12', before_cost: '4.2', before_currency: 'SGD', cost: '5.10', cost_currency: 'SGD' }, JSON.stringify(out))
+    eq([cell(2, 'cost'), cell(2, 'cost_currency')], ['5.10', 'SGD'])
+    eq([cell(0, 'cost'), cell(1, 'cost')], ['2', ''], 'no other variation touched')
+    eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> S$5.10', 'ok']])
+    eq([tt.reads, tt.writes.length], [0, 0], 'no TikTok read, no TikTok write')
+  })
+
+  check('setCost sets a cost nobody knew at listing, and clears one', () => {
+    costSetup()
+    const set = call('setCost', { listing_id: 'P1', identifier: 'B2', cost: '3', cost_currency: 'usd', expected_before: '', expected_currency: '' })
+    eq(set.ok && [set.ok.cost, set.ok.cost_currency, set.ok.before_cost], ['3', 'USD', ''], JSON.stringify(set))
+    eq([cell(1, 'cost'), cell(1, 'cost_currency')], ['3', 'USD'])
+    const cleared = call('setCost', Object.assign({ cost: '', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST))
+    eq(cleared.ok && [cleared.ok.cost, cleared.ok.cost_currency], ['', ''], JSON.stringify(cleared))
+    eq([cell(2, 'cost'), cell(2, 'cost_currency')], ['', ''])
+    eq(costLog().map((l) => l[2]), ['B2 cost: (none) -> US$3.00', 'E12 cost: S$4.20 -> (none)'])
+  })
+
+  check('setCost is absolute and idempotent: the same request twice is one change and one Log line', () => {
+    costSetup()
+    const body = Object.assign({ cost: '5.1', cost_currency: 'SGD', expected_before: '4.20', expected_currency: 'SGD' }, E12_COST)
+    eq(Boolean(call('setCost', body).ok), true)
+    // The retry carries the old expected_before; it is answered, not refused.
+    const again = call('setCost', body)
+    eq(again.ok && again.ok.unchanged, true, JSON.stringify(again))
+    // Written differently, still the same cost.
+    eq(call('setCost', Object.assign({}, body, { cost: '5.10' })).ok.unchanged, true)
+    eq(costLog().length, 1)
+    eq(cell(2, 'cost'), '5.1')
+  })
+
+  check('setCost from a stale screen is refused and nothing is written; without one it is written', () => {
+    costSetup()
+    // Another phone already made it 4.80; this one still showed 4.20.
+    skuRows[2][HEAD.indexOf('cost')] = '4.80'
+    gs.invalidateRead_(); cacheState.store = {}
+    const out = call('setCost', Object.assign({ cost: '5.10', cost_currency: 'SGD', expected_before: '4.20', expected_currency: 'SGD' }, E12_COST))
+    eq(out.code, 'TS-CST-04', out.message)
+    eq(/now S\$4\.80, not the S\$4\.20 shown/.test(out.message), true, out.message)
+    eq(cell(2, 'cost'), '4.80')
+    eq(costLog(), [])
+    // A currency the phone did not show is a different cost, too.
+    eq(call('setCost', Object.assign({ cost: '5.10', cost_currency: 'SGD', expected_before: '4.80', expected_currency: 'USD' }, E12_COST)).code, 'TS-CST-04')
+    const unchecked = call('setCost', Object.assign({ cost: '5.10', cost_currency: 'SGD' }, E12_COST))
+    eq(unchecked.ok && unchecked.ok.cost, '5.10', JSON.stringify(unchecked))
+  })
+
+  check('setCost holds the listing rules: not negative, two places, at most 100,000, SGD or USD', () => {
+    costSetup()
+    const before = JSON.stringify(skuRows)
+    ;[['-1', 'SGD'], ['4.205', 'SGD'], ['100000.01', 'SGD'], ['abc', 'SGD'], ['1,500', 'SGD'], ['5', 'EUR']].forEach(([cost, cur]) => {
+      const out = call('setCost', Object.assign({ cost, cost_currency: cur }, E12_COST))
+      eq(out.code, 'TS-CST-02', cost + ' ' + cur + ': ' + out.message)
+    })
+    eq(JSON.stringify(skuRows), before)
+    eq(costLog(), [])
+    // The same words as the listing's own check.
+    eq(call('setCost', Object.assign({ cost: '4.205' }, E12_COST)).message,
+      'Cost not saved: ' + gs.validateCost_('4.205') + ' Nothing was changed.')
+    eq(call('setCost', Object.assign({ cost: '0', cost_currency: 'SGD' }, E12_COST)).ok.cost, '0', 'zero is a cost')
+    eq(call('setCost', Object.assign({ cost: '100000', cost_currency: 'USD' }, E12_COST)).ok.cost, '100000')
+  })
+
+  check('setCost refuses a Seller Center variation, a removed one, and a request naming none', () => {
+    costSetup(costRows().concat([ours({ sku_id: 's9', identifier: 'R7', tiktok_sku_id: '9077', status: 'removed', cost: '1' })]))
+    const before = JSON.stringify(skuRows)
+    eq(call('setCost', { listing_id: 'P1', identifier: '', tiktok_sku_id: '9003', cost: '1', cost_currency: 'SGD' }).code, 'TS-CST-03')
+    eq(call('setCost', { listing_id: 'P1', identifier: 'R7', cost: '2', cost_currency: 'SGD' }).code, 'TS-CST-03')
+    eq(call('setCost', { listing_id: 'P1', cost: '2' }).code, 'TS-CST-01')
+    eq(call('setCost', { identifier: 'E12', cost: '2' }).code, 'TS-CST-01')
+    eq(call('setCost', { listing_id: 'P1', identifier: 'E12' }).code, 'TS-CST-01', 'no cost at all is not a clear')
+    eq(JSON.stringify(skuRows), before)
+  })
+
+  check('setCost by TikTok id alone finds our identifier', () => {
+    costSetup()
+    const out = call('setCost', { listing_id: 'P1', identifier: '', tiktok_sku_id: '9012', cost: '6', cost_currency: 'SGD' })
+    eq(out.ok && out.ok.identifier, 'E12', JSON.stringify(out))
+    eq(cell(2, 'cost'), '6')
+  })
+
+  check('setCost writes every listed row of the identifier, and leaves a removed one as it was', () => {
+    // An older build could leave two listed rows on one identifier; Orders
+    // reads one of them (costIndex_), so both must move.
+    costSetup(costRows().concat([
+      ours({ sku_id: 's4', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '4.2', cost_currency: 'SGD', created_at: '2026-12-01T00:00:00Z' }),
+      ours({ sku_id: 's5', identifier: 'E12', tiktok_sku_id: '8012', status: 'removed', cost: '9', cost_currency: 'USD' }),
+    ]))
+    call('setCost', Object.assign({ cost: '5', cost_currency: 'USD' }, E12_COST))
+    eq([cell(2, 'cost'), cell(3, 'cost'), cell(4, 'cost')], ['5', '5', '9'])
+    eq([cell(2, 'cost_currency'), cell(3, 'cost_currency'), cell(4, 'cost_currency')], ['USD', 'USD', 'USD'])
+    eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> US$5.00', 'ok']])
+  })
+
+  check('setCost: duplicate listed rows with different costs; the sheet drawn from either row can save', () => {
+    // The listing read sends each row's own cost, so the phone can show the
+    // older row's 4.20 while Orders reads the newer row's 3. Checked against
+    // the newer one alone, that row's sheet was refused for good (TS-CST-04).
+    costSetup(costRows().concat([
+      ours({ sku_id: 's4', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '3', cost_currency: 'SGD', created_at: '2026-12-01T00:00:00Z' }),
+    ]))
+    const fromOld = call('setCost', Object.assign({ cost: '5', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST))
+    eq(fromOld.ok && fromOld.ok.before_cost, '3', JSON.stringify(fromOld))
+    eq([cell(2, 'cost'), cell(3, 'cost')], ['5', '5'])
+    eq(costLog().map((l) => l[2]), ['E12 cost: S$3.00 -> S$5.00'])
+    // A figure neither row holds is still a stale screen.
+    eq(call('setCost', Object.assign({ cost: '6', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST)).code, 'TS-CST-04')
+  })
+
+  check('setCost: a listed row with no sku_id that Orders does not read is warned about, not failed on, and a retry is unchanged', () => {
+    costSetup(costRows().concat([
+      ours({ sku_id: '', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '4.2', cost_currency: 'SGD', created_at: '' }),
+    ]))
+    const body = Object.assign({ cost: '5', cost_currency: 'SGD', expected_before: '4.2', expected_currency: 'SGD' }, E12_COST)
+    const first = call('setCost', body)
+    eq(first.ok && first.ok.cost, '5', JSON.stringify(first))
+    eq([cell(2, 'cost'), cell(3, 'cost')], ['5', '4.2'])
+    eq(gs.costIndex_('P1').E12, { cost: 5, currency: 'SGD' }, 'Orders reads the corrected row')
+    const again = call('setCost', body)
+    eq(again.ok && again.ok.unchanged, true, JSON.stringify(again))
+    eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> S$5.00', 'ok']], 'one line, no error lines')
+    eq(logRows.some((r) => String(r[4]).indexOf('[TS-CST-07]') === 0), true, 'the unkeyed row is said')
+  })
+
+  check('setCost: when the row Orders reads has no sku_id, nothing is written and it says so', () => {
+    costSetup(costRows().concat([
+      ours({ sku_id: '', identifier: 'E12', tiktok_sku_id: '9012', status: 'pushed', cost: '3', cost_currency: 'SGD', created_at: '2026-12-01T00:00:00Z' }),
+    ]))
+    const before = JSON.stringify(skuRows)
+    const out = call('setCost', Object.assign({ cost: '5', cost_currency: 'SGD' }, E12_COST))
+    eq(out.code, 'TS-CST-06', out.message)
+    eq(JSON.stringify(skuRows), before)
+    eq(costLog(), [])
+  })
+
+  check('the listing read sends the cost currency upper-cased, as Orders reads it', () => {
+    costSetup(costRows().map((r) => (r.identifier === 'E12' ? Object.assign({}, r, { cost_currency: ' usd ' }) : r)))
+    const out = call('listingState', { listing_id: 'P1' })
+    const e12 = out.ok.variants.find((v) => v.identifier === 'E12')
+    eq([e12.cost, e12.cost_currency], ['4.2', 'USD'], JSON.stringify(e12))
+  })
+
+  check('a negative cost is refused as negative, in the listing rules and in setCost', () => {
+    eq(gs.validateCost_('-1'), 'Cost cannot be negative.')
+    eq(gs.validateCost_('- 2.50'), 'Cost cannot be negative.')
+    costSetup()
+    eq(call('setCost', Object.assign({ cost: '-1', cost_currency: 'SGD' }, E12_COST)).message,
+      'Cost not saved: Cost cannot be negative. Nothing was changed.')
+  })
+
+  check('setCost: Orders and the export cost every order of the variation at the corrected cost, past ones too', () => {
+    costSetup()
+    // Two E12s sold BEFORE the correction: nothing is snapshotted per order,
+    // so both are costed at whatever is on record when Orders is asked.
+    const items = [
+      { order_id: 'o1', listing_id: 'P1', seller_sku: 'E12', sale_price: '15', status: 'DELIVERED', quantity: 1 },
+      { order_id: 'o2', listing_id: 'P1', seller_sku: '', sku_id: '9012', sale_price: '15', status: 'DELIVERED', quantity: 1 },
+    ]
+    // Built exactly as orderSummary_ builds it.
+    const costed = () => {
+      const listings = [{ listing_id: 'P1' }]
+      gs.attachCostTotals_(listings, items, {}, (id) => {
+        const rows = gs.listSkus_(id)
+        return { costs: gs.costIndex_(id, rows), rows }
+      })
+      return listings[0].cost_total
+    }
+    eq(costed(), { amount: 8.4, currency: 'SGD', amounts: { SGD: 8.4 }, costed_units: 2, units: 2 })
+    const version = gs.skuVersion_()
+    call('setCost', Object.assign({ cost: '5.10', cost_currency: 'SGD' }, E12_COST))
+    eq(gs.skuVersion_() > version, true, "the SKUs version moved, so the Orders summary's cache key did too")
+    eq(costed(), { amount: 10.2, currency: 'SGD', amounts: { SGD: 10.2 }, costed_units: 2, units: 2 })
+    eq(gs.costIndex_('P1').E12, { cost: 5.1, currency: 'SGD' }, "the export's per-variation cost")
+    call('setCost', Object.assign({ cost: '', cost_currency: 'SGD' }, E12_COST))
+    eq(costed(), { amount: 0, currency: 'SGD', amounts: {}, costed_units: 0, units: 2 }, 'cleared: sold, and said to be uncosted')
+    eq(gs.costIndex_('P1').E12, undefined, 'cleared: the export cell is blank again')
+  })
+
+  check('setCost in CNY (Brien, 9 Dec): recorded as CNY, logged as CN¥, and Orders and the export keep it apart from SGD', () => {
+    costSetup()
+    const out = call('setCost', Object.assign({ cost: '21.84', cost_currency: 'cny', expected_before: '4.20', expected_currency: 'SGD' }, E12_COST))
+    eq(out.ok, { identifier: 'E12', before_cost: '4.2', before_currency: 'SGD', cost: '21.84', cost_currency: 'CNY' }, JSON.stringify(out))
+    eq([cell(2, 'cost'), cell(2, 'cost_currency')], ['21.84', 'CNY'])
+    eq(costLog(), [['Brien', 'P1', 'E12 cost: S$4.20 -> CN\u00a521.84', 'ok']])
+    // Read back the way every reader reads it: the phone's row, the export's index.
+    eq(gs.costIndex_('P1').E12, { cost: 21.84, currency: 'CNY' })
+    // The same figure in SGD is a different cost; the same in CNY is unchanged.
+    eq(call('setCost', Object.assign({ cost: '21.84', cost_currency: 'CNY' }, E12_COST)).ok.unchanged, true)
+    eq(call('setCost', Object.assign({ cost: '21.84', cost_currency: 'SGD', expected_before: '21.84', expected_currency: 'USD' }, E12_COST)).code, 'TS-CST-04',
+      'CNY on record, USD shown: a stale screen')
+    const items = [
+      { order_id: 'o1', listing_id: 'P1', seller_sku: 'E12', sale_price: '15', status: 'DELIVERED', quantity: 1 },
+      { order_id: 'o2', listing_id: 'P1', seller_sku: 'A1', sale_price: '13', status: 'DELIVERED', quantity: 1 },
+    ]
+    const listings = [{ listing_id: 'P1' }]
+    gs.attachCostTotals_(listings, items, {}, (id) => {
+      const rows = gs.listSkus_(id)
+      return { costs: gs.costIndex_(id, rows), rows }
+    })
+    eq(listings[0].cost_total, { amount: 2, currency: 'mixed', amounts: { CNY: 21.84, SGD: 2 }, costed_units: 2, units: 2 },
+      'A1 S$2 and E12 CN¥21.84: never added, CNY not counted as SGD')
+  })
+
+  check('setCost through doPost: a pending person is refused (403) and nothing is written; a lister may', () => {
+    costSetup()
+    const users = [
+      ['ela@example.com', 'Ela', 'lister', '', '', '', ''],
+      ['pat@example.com', 'Pat', 'pending', '', '', '', ''],
+    ]
+    const usersTab = {
+      getLastRow: () => users.length + 1,
+      getLastColumn: () => 7,
+      getRange: (r, c, nr, nc) => ({
+        getValues: () => users.slice(r - 2, r - 2 + (nr || 1)).map((x) => x.slice(c - 1, c - 1 + (nc || 1))),
+        setValues() { return this }, setValue() {}, setFontWeight() { return this },
+      }),
+      appendRow: () => {},
+    }
+    gs.__setSheetImpl((name) => (name === 'Users' ? usersTab : tab(name)))
+    for (const u of users) cacheState.store['seen:' + u[0]] = '1'
+    const post = (email) => {
+      const tok = gs.issueSession_({ email, name: email }).session_token
+      return JSON.parse(gs.handle_({ parameter: { action: 'setCost' }, postData: { contents: JSON.stringify(
+        Object.assign({ session_token: tok, cost: '7', cost_currency: 'SGD' }, E12_COST)) } }, 'POST').text)
+    }
+    const refused = post('pat@example.com')
+    eq([refused._status, refused.code], [403, 'AWAITING_APPROVAL'])
+    eq(cell(2, 'cost'), 4.2)
+    const ok = post('ela@example.com')
+    eq(ok.cost, '7', JSON.stringify(ok))
+    eq(cell(2, 'cost'), '7')
+    eq(costLog().map((l) => [l[0], l[2]]), [['Ela', 'E12 cost: S$4.20 -> S$7.00']])
+  })
+
+  check('setCost is a write on both sides, taken under the lock', () => {
+    eq(gs.WRITE_ACTIONS.setCost, 1)
+    const client = fs.readFileSync(path.join(DIR, '..', 'src', 'lib', 'script-api.ts'), 'utf8')
+    eq(/'setCost',/.test(client.slice(client.indexOf('const WRITE_ACTIONS = new Set(['))), true)
+  })
+
   // ── a push never puts an old price back ───────────────────────────────
 
   // A1 was repriced to 9.90; the copy under review still says 12.90. R4 is
@@ -7637,9 +8215,14 @@ const PRICE_CASES = [
 
   // ── a full listing says so before anything is uploaded (29 Nov) ──
 
-  const hundred = () => Array.from({ length: 100 }, (_, i) => ({ id: String(8000 + i), seller: 'F' + i, price: '5.00', qty: 1 }))
+  const hundred = (n = 100) => Array.from({ length: n }, (_, i) => ({ id: String(8000 + i), seller: 'F' + i, price: '5.00', qty: 1 }))
+  // These pin the early full check at a cap of 100, which is now what a shop
+  // runs at once TikTok has refused SKU 101 (LEARNED_LIMITS). The same rules
+  // at the 150 tried by default are pinned after them.
+  const learn100 = () => { authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { max_skus: 100 } }) }
   check('a listing last seen at 100 answers LISTING_FULL with no upload and no Drive save', () => {
     setup({ v2: hundred(), rows: [] })
+    learn100()
     drive()
     gs.rememberListingCount_('P1', 100)
     let sent = []
@@ -7658,26 +8241,30 @@ const PRICE_CASES = [
 
   check('the first push to find it full remembers, so the next one reads first', () => {
     setup({ v2: hundred(), rows: [] })
+    learn100()
     gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
     let err = null
     try { gs.pushSku_(withPhoto('G2', 'push-f2'), user) } catch (e) { err = e }
     eq(err && err.code, 'LISTING_FULL')
-    eq(gs.mayBeFull_('P1'), true)
+    eq(err.maxSkus, 100, 'the learned cap rides on the answer (409 max_skus)')
+    eq(gs.mayBeFull_('P1', 100), true)
   })
 
   check('a listing remembered as full but now with room goes ahead, reading it once', () => {
     setup({ v2: hundred().slice(0, 99), rows: [] })
+    learn100()
     gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
     gs.rememberListingCount_('P1', 100)
     const out = gs.pushSku_(withPhoto('G3', 'push-f3'), user)
     eq(out.mode, 'variation_added')
     eq(tt.reads, 2, 'each version read once, not again by addVariation_')
-    eq(gs.mayBeFull_('P1'), true, 'now 100 again')
+    eq(gs.mayBeFull_('P1', 100), true, 'now 100 again')
   })
 
   check('a retry of the 100th is still a quiet repeat, not LISTING_FULL', () => {
     const v2 = hundred()
     setup({ v2, rows: [] })
+    learn100()
     gs.rememberListingCount_('P1', 100)
     const out = gs.pushSku_(withPhoto('F99', 'push-f4'), user)
     eq(out.deduplicated, true)
@@ -7686,6 +8273,463 @@ const PRICE_CASES = [
   check('a listing with room and no memory takes the one-round-trip path, as before', () => {
     setup()
     eq(gs.mayBeFull_('P1'), false)
+  })
+
+  check('at the 150 tried by default, 100 is not full and 150 is', () => {
+    setup({ v2: hundred(150), rows: [] })
+    gs.rememberListingCount_('P1', 100)
+    eq(gs.mayBeFull_('P1'), false, '101 is worth trying')
+    gs.rememberListingCount_('P1', 150)
+    eq(gs.mayBeFull_('P1'), true)
+    gs.__setDriveApp({ getFolderById: () => { throw new Error('Service error: Drive') } })
+    let err = null
+    try { gs.pushSku_(withPhoto('G9', 'push-f9'), user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 150], err && err.message)
+    eq(/full at 150 variations/.test(err.message), true, err.message)
+    // Api.gs puts this cap on the 409, so the phone's banner says the right number.
+    eq(/max_skus: err\.maxSkus \|\| MAX_SKUS_PER_PRODUCT/.test(fs.readFileSync(path.join(DIR, 'Api.gs'), 'utf8')), true)
+  })
+
+  // ── the owner's 150 / 80 test (6 Dec): TikTok answers, we learn ────────
+  //
+  // No TikTok code for "too many SKUs" or "name too long" has ever been seen
+  // here, so these stub plausible wording. What is pinned is the behaviour:
+  // refused past 100 for the cap -> LISTING_FULL (draft and photo kept), the
+  // raw answer logged, the cap learned; anything else as before.
+
+  const SKU_CAP = { code: 12052999, message: 'The number of SKUs exceeds the limit' }
+  const NAME_LONG = { code: 12052998, message: 'The length of the sales attribute value name exceeds the maximum' }
+  // TikTok as it would behave if it took the edit: the new SKU appears.
+  const takes = (body) => {
+    const added = body.skus.find((x) => !x.id)
+    const id = String(9500 + tt.v2.skus.length)
+    tt.v2.skus.push({ id, seller: added.seller_sku, price: added.price.amount, qty: 1,
+      name: added.sales_attributes[0].value_name })
+    return { code: 0, data: { skus: [{ id, seller_sku: added.seller_sku }] } }
+  }
+  const capAt = (n, refusal) => (body) => (body.skus.length > n ? refusal : takes(body))
+  const push = (identifier, extra = {}) => {
+    try {
+      return { ok: gs.pushSku_(Object.assign({ shop_id: 'HZ', listing_id: 'P1', identifier, variant_name: 'Teal',
+        price: '10', stock: 1, tiktok_image_uri: 'img', idempotency_key: 'k-' + identifier }, extra), user) }
+    } catch (e) { return { err: e, code: gs.codeOf_(e), answer: gs.failureDisposition_('pushSku', e, gs.codeOf_(e)) } }
+  }
+  const logged = (re) => logRows.filter((r) => re.test(String(r[4])))
+  const edits = () => tt.writes.filter((w) => w.path.endsWith('/partial_edit'))
+
+  check('(a) TikTok refusing SKU 101 for the cap: LISTING_FULL at 100, logged raw, learned, nothing recorded', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, SKU_CAP) })
+    const out = push('A101')
+    eq([out.code, out.err && out.err.maxSkus, out.err && out.err.skuCount], ['LISTING_FULL', 100, 100], out.err && out.err.message)
+    eq(/full at 100 variations/.test(out.err.message), true, out.err.message)
+    eq(failedRows(), 0, 'not a failed draft')
+    eq(tt.appended.length, 0, 'no row of any kind')
+    const warnRow = logged(/^\[TS-PRD-44\] TikTok refused SKU 101 on P1: 12052999 The number of SKUs exceeds the limit \| raw \{/)
+    eq(warnRow.length, 1, JSON.stringify(logRows.map((r) => r[4])))
+    eq(logged(/^TikTok refused SKU 101 on P1 \(12052999\); this shop now stops at 100/).map((r) => [r[2], r[5]]),
+      [['limit_probe', 'limit_learned']])
+    const learned = gs.learnedLimits_().HZ
+    eq([learned.max_skus, learned.max_skus_code, learned.max_skus_on], [100, 12052999, 'P1'])
+    eq(gs.maxSkusFor_('HZ'), 100)
+    eq(gs.maxSkusFor_('PM'), 150, 'another shop is not capped by it')
+    eq(gs.mayBeFull_('P1', 100), true, 'the next push reads before it uploads')
+  })
+
+  check('(a) after learning, the next push with a photo is refused before any upload or edit', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, SKU_CAP) })
+    push('A101')
+    drive()
+    const before = edits().length
+    let uploads = 0
+    const inner = gs.__getUrlFetch()
+    gs.__setUrlFetch({
+      fetch: (u, o) => { if (u.indexOf('/images/upload') > 0) uploads++; return inner.fetch(u, o) },
+      fetchAll: (b) => { b.forEach((x) => { if (x.url.indexOf('/images/upload') > 0) uploads++ }); return inner.fetchAll(b) },
+    })
+    let err = null
+    try { gs.pushSku_(withPhoto('A102', 'k-a102'), user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100])
+    eq([uploads, edits().length - before, tt.events.filter((x) => x === 'drive').length], [0, 0, 0])
+  })
+
+  check('(a) the learned cap is what the phone is told: listingState max_skus', () => {
+    setup({ v2: hundred(), rows: [ours({ sku_id: 's0', identifier: 'F0', tiktok_sku_id: '8000', price: '5.00', stock: 1 })],
+      onEdit: capAt(100, SKU_CAP) })
+    eq(gs.listingState_('P1').max_skus, 150)
+    push('A101')
+    eq(gs.listingState_('P1').max_skus, 100)
+    eq(gs.listingState_('P1').value_name_max, 80)
+  })
+
+  check('(b) TikTok taking SKU 101 then 102: one limit_probe line per new high-water mark', () => {
+    setup({ v2: hundred(), rows: [], onEdit: takes })
+    const a = push('A101')
+    eq([a.ok && a.ok.variations_now, a.ok && a.ok.remaining], [101, 49], a.err && a.err.message)
+    eq(logged(/^A101 -> P1 \(101\/150\)$/).length, 1, JSON.stringify(logRows.map((r) => r[4])))
+    push('A102')
+    eq(logged(/^TikTok took the edit for SKU 10[12] on P1/).map((r) => [r[2], r[4], r[5]]),
+      [['limit_probe', 'TikTok took the edit for SKU 101 on P1 (awaiting TikTok review; not yet confirmed live)', 'ok'],
+       ['limit_probe', 'TikTok took the edit for SKU 102 on P1 (awaiting TikTok review; not yet confirmed live)', 'ok']])
+    eq(gs.learnedLimits_().HZ.accepted_skus, 102)
+    eq(gs.maxSkusFor_('HZ'), 150, 'acceptance never lowers the cap')
+  })
+
+  check('(b) a count already known to be accepted is not logged again', () => {
+    setup({ v2: hundred(), rows: [], onEdit: takes })
+    authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { accepted_skus: 120 } })
+    push('A101')
+    eq(logged(/^TikTok took the edit for SKU/).length, 0)
+  })
+
+  check('(c) an unrelated refusal at 101 stays final and recorded, is not learned, and is named (TS-PRD-45)', () => {
+    setup({ v2: hundred(), rows: [], onEdit: () => ({ code: 12052233, message: 'You haven\'t set the return warehouse' }) })
+    const out = push('A101')
+    eq([out.code, out.answer], ['TS-PRD-26', { retryable: false, status: 422 }])
+    eq(failedRows(), 1)
+    eq(gs.maxSkusFor_('HZ'), 150)
+    eq(logged(/^\[TS-PRD-45\] TikTok refused SKU 101 on P1 \(not recognised as a SKU limit; a code about the SKU itself, so final\): 12052233/).length, 1)
+  })
+
+  check('(d) limit-sounding wording at 80 SKUs is not the cap: final, as before', () => {
+    setup({ v2: hundred(80), rows: [], onEdit: () => SKU_CAP })
+    const out = push('A81')
+    eq([out.code, out.answer], ['TS-PRD-26', { retryable: false, status: 422 }])
+    eq([failedRows(), gs.maxSkusFor_('HZ'), logged(/TS-PRD-4[45]/).length], [1, 150, 0])
+  })
+
+  check('(e) a gateway error at 101 is still retryable, and teaches nothing', () => {
+    setup({ v2: hundred(), rows: [], onEdit: () => ({ __status: 503, __raw: '' }) })
+    const out = push('A101')
+    eq([out.code, out.answer], ['TS-PRD-26', { retryable: true, status: 500 }])
+    eq([failedRows(), gs.maxSkusFor_('HZ'), logged(/TS-PRD-4[45]/).length], [0, 150, 0])
+  })
+
+  check('the cap matcher: wording, codes and the 100 gate', () => {
+    const r = (code, message) => ({ code, message })
+    eq(gs.ttSkuCapRefusal_(r(1, 'The number of SKUs exceeds the limit'), 101), true)
+    // A bare "quantity" is how TikTok words stock (review, 6 Dec): not the cap.
+    eq(gs.ttSkuCapRefusal_(r(1, 'SKU quantity exceeds the maximum of 100'), 101), false)
+    eq(gs.ttSkuCapRefusal_(r(1, 'The quantity of SKUs exceeds the limit'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r(1, 'Too many sales attribute values'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r(1, 'Up to 100 variants are allowed'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r(1, ''), 101), false, 'no message is a guess: listing-only fallback, never stored')
+    eq(gs.ttSkuCapRefusal_(r(1, 'The number of SKUs exceeds the limit'), 100), false, 'never at or under 100')
+    eq(gs.ttSkuCapRefusal_(r(12052055, 'SKU quantity must be within allowed limits'), 101), false, 'stock, by code')
+    eq(gs.ttSkuCapRefusal_(r(1, 'Sales attribute value name length exceeds the maximum'), 101), false, 'a length problem')
+    eq(gs.ttSkuCapRefusal_(r(1, 'Product images are required'), 101), false)
+  })
+
+  const LONG = 'Hand Thrown Reactive Glaze Stoneware Dinner Plate With Gold Rim'   // "A9 " + this = 66
+  check('(f) a 66-character name refused for length: one retry at 50, stored as sent, learned, logged', () => {
+    setup({ onEdit: (body) => {
+      const added = body.skus.find((x) => !x.id)
+      return added.sales_attributes[0].value_name.length > 50 ? NAME_LONG : takes(body)
+    } })
+    const out = push('A9', { variant_name: LONG })
+    const sent = edits().map((w) => w.body.skus.find((x) => !x.id).sales_attributes[0].value_name)
+    eq(sent, ['A9 ' + LONG, 'A9 Hand Thrown Reactive Glaze Stoneware Dinner'], 'once at 80, once at 50')
+    eq([out.ok && out.ok.variant_name, out.ok && out.ok.name_truncated, out.ok && out.ok.name_max],
+      ['A9 Hand Thrown Reactive Glaze Stoneware Dinner', true, 50], out.err && out.err.message)
+    const row = tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'A9')
+    eq(row[HEAD.indexOf('variant')], 'A9 Hand Thrown Reactive Glaze Stoneware Dinner')
+    eq(logged(/^\[TS-PRD-46\] TikTok refused a 66-character variant name on P1: 12052998 .*; retried at 50 and TikTok took it \| raw /).length, 1)
+    eq(logged(/^A9 -> P1 \(4\/150\) \(name shortened to 46: "A9 Hand Thrown/).length, 1, JSON.stringify(logRows.map((r) => r[4])))
+    eq(gs.learnedLimits_().HZ.value_name_max, 50)
+    eq(failedRows(), 0)
+    // The next push goes straight out at 50.
+    push('A10', { variant_name: LONG })
+    eq(edits().slice(2).map((w) => w.body.skus.find((x) => !x.id).sales_attributes[0].value_name.length), [47])
+  })
+
+  check('(f) the retry still refuses a name that clips onto an existing one (TS-PRD-14)', () => {
+    const clash = { id: '9008', seller: 'Z1', price: '5.00', qty: 1, name: 'A9 Hand Thrown Reactive Glaze Stoneware Dinner' }
+    setup({ v2: [A1, B2, SC, clash], onEdit: (body) => {
+      const added = body.skus.find((x) => !x.id)
+      return added.sales_attributes[0].value_name.length > 50 ? NAME_LONG : takes(body)
+    } })
+    const out = push('A9', { variant_name: LONG })
+    eq(out.code, 'TS-PRD-14', out.err && out.err.message)
+    eq(edits().length, 1, 'the clashing retry is never sent')
+  })
+
+  check('(f) a second refusal on the retry is final, as any refusal', () => {
+    setup({ onEdit: () => NAME_LONG })
+    const out = push('A9', { variant_name: LONG })
+    eq([out.code, edits().length, failedRows()], ['TS-PRD-26', 2, 1])
+  })
+
+  check('(g) a 66-character name TikTok takes is stored whole, with no retry, and logged once', () => {
+    setup({ onEdit: takes })
+    const out = push('A9', { variant_name: LONG })
+    eq([out.ok && out.ok.variant_name, out.ok && out.ok.name_truncated], ['A9 ' + LONG, false])
+    eq(edits().length, 1)
+    eq(tt.appended.find((x) => x[HEAD.indexOf('identifier')] === 'A9')[HEAD.indexOf('variant')], 'A9 ' + LONG)
+    eq(logged(/^TikTok accepted a 66-character variant name on P1/).length, 1)
+    eq(gs.valueNameMaxFor_('HZ'), 80)
+  })
+
+  check('a name past 80 is clipped, and the reply and the Log say so', () => {
+    setup({ onEdit: takes })
+    const out = push('A9', { variant_name: LONG + ' And Matching Saucer In Box' })
+    eq([out.ok.variant_name.length <= 80, out.ok.name_truncated], [true, true])
+    eq(logged(/\(name shortened to \d+:/).length, 1)
+  })
+
+  check('the name matcher: length wording only, and only past 50', () => {
+    eq(gs.ttNameLengthRefusal_(NAME_LONG, 'x'.repeat(60)), true)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'value_name is too long' }, 'x'.repeat(60)), true)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Attribute value cannot exceed 50 characters' }, 'x'.repeat(60)), true)
+    eq(gs.ttNameLengthRefusal_(NAME_LONG, 'x'.repeat(50)), false, 'not ours to retry at or under 50')
+    eq(gs.ttNameLengthRefusal_({ code: 12052262, message: 'Product name length must be 25-255 characters' }, 'x'.repeat(60)), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'You haven\'t set the return warehouse' }, 'x'.repeat(60)), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Too many sales attribute values, exceeds the maximum' }, 'x'.repeat(60)), false,
+      'the SKU count, not the name')
+  })
+
+  check('(h) a new listing whose long name fails the dry run is checked again at 50 before create, under its own key', () => {
+    setup()
+    authState.props.HZ_WAREHOUSE_ID = 'W1'
+    const sentBodies = []
+    const inner = gs.__getUrlFetch()
+    const route = (u, o) => {
+      const where = u.split('?')[0].replace(HOST, '')
+      const body = o && o.payload ? JSON.parse(o.payload) : null
+      if (where === '/product/202309/categories/recommend') return reply({ code: 0, data: { leaf_category_id: 'C1' } })
+      if (where === '/product/202309/categories/C1/attributes') return reply({ code: 0, data: { attributes: [] } })
+      if (where === '/product/202309/products/listing_check' || where === '/product/202309/products') {
+        sentBodies.push([where, body])
+        const name = body.skus[0].sales_attributes[0].value_name
+        if (where.endsWith('listing_check')) return reply(name.length > 50 ? NAME_LONG : { code: 0, data: {} })
+        return reply({ code: 0, data: { product_id: 'P9' } })
+      }
+      return inner.fetch(u, o)
+    }
+    gs.__setUrlFetch({ fetch: route, fetchAll: (b) => b.map((x) => route(x.url, x)) })
+    let out = null, err = null
+    try {
+      out = gs.pushSku_({ shop_id: 'HZ', identifier: 'A1', variant_name: LONG, title: 'Hand thrown stoneware livestream run',
+        price: '10', stock: 1, tiktok_image_uri: 'img', idempotency_key: 'k-new' }, user)
+    } catch (e) { err = e }
+    eq(err, null, err && err.message)
+    // One key, one body: the shorter body goes out under its own key.
+    eq(sentBodies.map(([w, b]) => [w.split('/').pop(), b.skus[0].sales_attributes[0].value_name.length, b.idempotency_key]),
+      [['listing_check', 66, 'k-new'], ['listing_check', 46, 'k-new-n50'], ['products', 46, 'k-new-n50']])
+    eq([out.mode, out.name_truncated, out.variant_name.length], ['listing_created', true, 46])
+    eq(gs.learnedLimits_().HZ.value_name_max, 50)
+  })
+
+  check('(i) restoring a variation onto a full listing answers LISTING_FULL, not TS-UNC-00', () => {
+    setup({ v2: hundred(), rows: [ours({ sku_id: 'r1', identifier: 'C5', status: 'removed', price: '5.00', stock: 2,
+      variant: 'C5 item', tiktok_image_uri: 'imgC5', removed_at: '2026-12-01T00:00:00Z' })] })
+    authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { max_skus: 100 } })
+    let err = null
+    try { gs.restoreVariation_('P1', 'C5', 2, user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100], err && err.message)
+  })
+
+  check('(i) a restore TikTok refuses for the cap past 100 is learned and answered LISTING_FULL', () => {
+    setup({ v2: hundred(), onEdit: capAt(100, SKU_CAP), rows: [ours({ sku_id: 'r1', identifier: 'C5', status: 'removed',
+      price: '5.00', stock: 2, variant: 'C5 item', tiktok_image_uri: 'imgC5', removed_at: '2026-12-01T00:00:00Z' })] })
+    let err = null
+    try { gs.restoreVariation_('P1', 'C5', 2, user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100], err && err.message)
+    eq(gs.maxSkusFor_('HZ'), 100)
+  })
+
+  check('(j) a Properties store that will not save never fails the push', () => {
+    setup({ v2: hundred(), rows: [], onEdit: takes })
+    const real = authState.props
+    authState.props = new Proxy(real, { set: (t, k, v) => { if (k === 'LEARNED_LIMITS') throw new Error('Service unavailable'); t[k] = v; return true } })
+    const out = push('A101')
+    authState.props = real
+    eq(out.ok && out.ok.variations_now, 101, out.err && out.err.message)
+    eq(logged(/^TikTok took the edit for SKU 101/).length, 1, 'still logged')
+  })
+
+  check('a broken LEARNED_LIMITS value reads as nothing learned', () => {
+    setup()
+    authState.props.LEARNED_LIMITS = '{not json'
+    eq([gs.maxSkusFor_('HZ'), gs.valueNameMaxFor_('HZ')], [150, 80])
+    authState.props.LEARNED_LIMITS = JSON.stringify({ HZ: { max_skus: 500, value_name_max: 'x' } })
+    eq([gs.maxSkusFor_('HZ'), gs.valueNameMaxFor_('HZ')], [150, 80], 'never above what we try')
+  })
+
+  // ── review fixes (6 Dec): never stranded, never a guess stored ─────────
+
+  const UNCLEAR = { code: 12052777, message: 'Product information is invalid' }
+  check('(k) an unclear refusal at 101 parks the draft as full on THIS listing only: logged raw, nothing stored', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, UNCLEAR) })
+    const out = push('A101')
+    eq([out.code, out.err && out.err.maxSkus, out.err && out.err.skuCount], ['LISTING_FULL', 100, 100], out.err && out.err.message)
+    eq([failedRows(), tt.appended.length], [0, 0], 'not a failed draft, no row')
+    eq(logged(/^\[TS-PRD-45\] TikTok refused SKU 101 on P1 \(not recognised as a SKU limit; this listing treated as full at 100\): 12052777 Product information is invalid \| raw \{/).length, 1)
+    eq(logged(/^TikTok refused SKU 101 on P1 \(12052777, unclear wording\); this listing stops at 100/).map((r) => [r[2], r[5]]),
+      [['limit_probe', 'limit_unclear']])
+    eq(gs.learnedLimits_().HZ, undefined, 'nothing written to LEARNED_LIMITS for a guess')
+    eq([gs.maxSkusFor_('HZ'), gs.maxSkusForListing_('HZ', 'P1'), gs.maxSkusForListing_('HZ', 'P2')], [150, 100, 150])
+  })
+
+  check('(k) after an unclear refusal, the next draft of the Bulk Add parks with no upload and no edit', () => {
+    setup({ v2: hundred(), rows: [ours({ sku_id: 's0', identifier: 'F0', tiktok_sku_id: '8000', price: '5.00', stock: 1 })],
+      onEdit: capAt(100, UNCLEAR) })
+    push('A101')
+    drive()
+    const before = edits().length
+    let uploads = 0
+    const inner = gs.__getUrlFetch()
+    gs.__setUrlFetch({
+      fetch: (u, o) => { if (u.indexOf('/images/upload') > 0) uploads++; return inner.fetch(u, o) },
+      fetchAll: (b) => { b.forEach((x) => { if (x.url.indexOf('/images/upload') > 0) uploads++ }); return inner.fetchAll(b) },
+    })
+    let err = null
+    try { gs.pushSku_(withPhoto('A102', 'k-a102'), user) } catch (e) { err = e }
+    eq([err && err.code, err && err.maxSkus], ['LISTING_FULL', 100], err && err.message)
+    eq([uploads, edits().length - before, failedRows()], [0, 0, 0])
+    eq(gs.listingState_('P1').max_skus, 100, 'the counter on this listing says /100')
+  })
+
+  check('(k) an empty refusal at 101 is the same listing-only fallback, not a stored cap', () => {
+    setup({ v2: hundred(), rows: [], onEdit: capAt(100, { code: 12052776, message: '' }) })
+    const out = push('A101')
+    eq([out.code, gs.maxSkusFor_('HZ'), gs.maxSkusForListing_('HZ', 'P1')], ['LISTING_FULL', 150, 100])
+  })
+
+  // TikTok's wording for a SKU's own data, past 100, with a code we have not
+  // listed: never the cap, never stored, and final (a "(2)" would refuse it too).
+  const OWN_DATA = [
+    'sku stock quantity must be greater than 0',
+    'The quantity of sku must be at most 999999',
+    'The SKU price is more than the maximum price',
+    'sku image is required, up to 9 images',
+    'variant package weight exceeds the maximum',
+    'sku identifier code number is invalid',
+    'The value name of the sales attribute exceeds the limit',
+  ]
+  check('(l) the cap matcher is strict: SKU data wording is never the cap', () => {
+    const r = (message) => ({ code: 12052001, message })
+    OWN_DATA.concat(['Each SKU must have the same number of sales attributes']).forEach((m) => {
+      eq(gs.ttSkuCapRefusal_(r(m), 101), false, m)
+    })
+    eq(gs.ttSkuCapRefusal_(r('Too many SKUs'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r('The count of variants cannot exceed 100'), 101), true)
+    eq(gs.ttSkuCapRefusal_(r('A product can have up to 100 SKUs'), 101), true)
+  })
+
+  OWN_DATA.forEach((m) => {
+    check('(l) "' + m + '" at 101: final, not learned, no split', () => {
+      setup({ v2: hundred(), rows: [], onEdit: capAt(100, { code: 12052001, message: m }) })
+      const out = push('A101')
+      eq([out.code, out.answer], ['TS-PRD-26', { retryable: false, status: 422 }], out.err && out.err.message)
+      eq([failedRows(), gs.maxSkusFor_('HZ'), gs.maxSkusForListing_('HZ', 'P1')], [1, 150, 150])
+      eq(logged(/^\[TS-PRD-45\].*a code about the SKU itself, so final/).length, 1)
+    })
+  })
+
+  check('(m) a long name refused in words with no length word is retried at 50; learned only when taken', () => {
+    [{ code: 12052888, message: 'The value name of the sales attribute exceeds the limit' },
+     { code: 12052887, message: 'Invalid sales attribute value' }].forEach((refusal) => {
+      setup({ onEdit: (body) => {
+        const added = body.skus.find((x) => !x.id)
+        return added.sales_attributes[0].value_name.length > 50 ? refusal : takes(body)
+      } })
+      const out = push('A7', { variant_name: LONG })
+      eq([out.ok && out.ok.name_truncated, out.ok && out.ok.name_max, edits().length], [true, 50, 2], out.err && out.err.message)
+      eq(gs.valueNameMaxFor_('HZ'), 50)
+      eq(logged(new RegExp('^\\[TS-PRD-46\\] .*: ' + refusal.code + ' .*retried at 50 and TikTok took it')).length, 1)
+      // and the rest of the stream goes out at 50 at once
+      push('A8', { variant_name: LONG })
+      eq(edits().length, 3)
+    })
+  })
+
+  check('(m) a retry at 50 that is refused too teaches nothing, and the second answer stands', () => {
+    setup({ onEdit: (body) => {
+      const n = body.skus.find((x) => !x.id).sales_attributes[0].value_name.length
+      return n > 50 ? { code: 12052888, message: 'Invalid sales attribute value' } : { code: 12052889, message: 'Something else' }
+    } })
+    const out = push('A7', { variant_name: LONG })
+    eq([out.code, edits().length, failedRows()], ['TS-PRD-26', 2, 1])
+    eq(/Something else/.test(out.err.message), true, out.err.message)
+    eq([gs.valueNameMaxFor_('HZ'), logged(/TS-PRD-46/).length], [80, 0])
+  })
+
+  check('(m) a long name refused with a code known to be about something else is not retried', () => {
+    setup({ onEdit: () => ({ code: 12052233, message: 'You haven\'t set the return warehouse' }) })
+    const out = push('A7', { variant_name: LONG })
+    eq([out.code, edits().length, gs.valueNameMaxFor_('HZ')], ['TS-PRD-26', 1, 80])
+  })
+
+  check('(m) a name at 50 or under is never retried', () => {
+    setup({ onEdit: () => ({ code: 12052888, message: 'Invalid sales attribute value' }) })
+    push('A7', { variant_name: 'Teal mug' })
+    eq(edits().length, 1)
+  })
+
+  check('(n) the name matcher (create, no retry possible) needs the value named with a length word', () => {
+    const x = 'x'.repeat(60)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Product name length must be 25-255 characters' }, x), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'Description is too long' }, x), false)
+    eq(gs.ttNameLengthRefusal_({ code: 1, message: 'sales_attributes.value_name is too long' }, x), true)
+    eq(gs.nameRetryWorthIt_({ code: 1, message: 'Invalid sales attribute value' }, x), true)
+    eq(gs.nameRetryWorthIt_({ code: 12052055, message: 'stock' }, x), false)
+    eq(gs.nameRetryWorthIt_({ code: 1, message: 'anything' }, 'x'.repeat(50)), false)
+  })
+
+  check('(n) a dry run refused in other words is checked again at 50; a second refusal teaches nothing', () => {
+    setup()
+    authState.props.HZ_WAREHOUSE_ID = 'W1'
+    const sentBodies = []
+    const inner = gs.__getUrlFetch()
+    const route = (u, o) => {
+      const where = u.split('?')[0].replace(HOST, '')
+      const body = o && o.payload ? JSON.parse(o.payload) : null
+      if (where === '/product/202309/categories/recommend') return reply({ code: 0, data: { leaf_category_id: 'C1' } })
+      if (where === '/product/202309/categories/C1/attributes') return reply({ code: 0, data: { attributes: [] } })
+      if (where === '/product/202309/products/listing_check' || where === '/product/202309/products') {
+        sentBodies.push([where, body])
+        return reply({ code: 12052887, message: 'Invalid sales attribute value' })
+      }
+      return inner.fetch(u, o)
+    }
+    gs.__setUrlFetch({ fetch: route, fetchAll: (b) => b.map((x) => route(x.url, x)) })
+    let err = null
+    try {
+      gs.pushSku_({ shop_id: 'HZ', identifier: 'A1', variant_name: LONG, title: 'Hand thrown stoneware livestream run',
+        price: '10', stock: 1, tiktok_image_uri: 'img', idempotency_key: 'k-new' }, user)
+    } catch (e) { err = e }
+    eq(gs.codeOf_(err), 'TS-PRD-29')
+    eq(sentBodies.map(([w, b]) => [w.split('/').pop(), b.skus[0].sales_attributes[0].value_name.length]),
+      [['listing_check', 66], ['listing_check', 46]], 'never to create')
+    eq(gs.valueNameMaxFor_('HZ'), 80)
+  })
+
+  check('(n) one key, one body: the create key carries -n50 only when the name differs at 50', () => {
+    eq(gs.createKey_('k', { identifier: 'A1', variantName: LONG, nameMax: 80 }), 'k')
+    eq(gs.createKey_('k', { identifier: 'A1', variantName: LONG, nameMax: 50 }), 'k-n50')
+    eq(gs.createKey_('k', { identifier: 'A1', variantName: 'Teal mug', nameMax: 50 }), 'k')
+  })
+
+  check('(o) TikTok taking the edit but leaving SKU 101 out of its answer is not logged as accepted', () => {
+    setup({ v2: hundred(), rows: [], onEdit: () => ({ code: 0, data: { skus: [] } }) })
+    const out = push('A101', { variant_name: LONG })
+    eq(out.ok && out.ok.variations_now, 101, out.err && out.err.message)
+    eq(logged(/^TikTok took the edit for SKU 101 on P1 \(awaiting/).length, 0)
+    eq(logged(/^TikTok took the edit for SKU 101 on P1 but its answer leaves the new SKU out/).map((r) => r[5]), ['limit_unclear'])
+    eq(logged(/^TikTok accepted a \d+-character/).length, 0)
+    const learned = gs.learnedLimits_().HZ || {}
+    eq([learned.accepted_skus, learned.accepted_name_len], [undefined, undefined])
+  })
+
+  check('(p) the listing read confirms past review: more than 100 buyable is logged once', () => {
+    const F0 = [ours({ sku_id: 's0', identifier: 'F0', tiktok_sku_id: '8000', price: '5.00', stock: 1 })]
+    setup({ v2: hundred(101), v1: hundred(101), rows: F0 })
+    gs.listingState_('P1')
+    gs.listingState_('P1')
+    eq(logged(/^TikTok shows 101 variations live on P1: past review/).map((r) => [r[2], r[5]]), [['limit_probe', 'ok']])
+    eq(gs.learnedLimits_().HZ.live_skus, 101)
+    setup({ v2: hundred(101), v1: hundred(100), rows: F0 })
+    gs.listingState_('P1')
+    eq(logged(/^TikTok shows/).length, 0, 'under review is not live')
   })
 
   // ── the screen shows what a buyer pays ────────────────────────────────
@@ -7699,8 +8743,703 @@ const PRICE_CASES = [
     eq(by('9004').price, '30.00', 'Seller Center, in review: the only price there is')
     // The phone shows the cost box only when it sees this (29 Nov).
     eq(st.cost_supported, true)
+    // And which currencies, so the phone offers CNY only to a backend that takes it (9 Dec).
+    eq(JSON.stringify(st.cost_currencies), JSON.stringify(['SGD', 'USD', 'CNY']))
     eq(st.variants.filter((v) => !v.external).every((v) => typeof v.push_key === 'string'), true, 'every row of ours says which push recorded it')
   })
+
+  // ── one-off: rename a code prefix on a live listing (JP -> F, 7 Dec) ──
+
+  {
+    const run = gs.__lookup('runOneOffJob_')
+    const plainPayload = gs.__lookup('buildRenamePayload_')
+    const JP3 = { id: '9103', seller: 'JP3', name: 'JP3 Scented candles 3set of 4pcs each box', price: '25.00', qty: 2 }
+    const JP6 = { id: '9106', seller: 'JP6', name: 'JP6 Marble Cup Coaster (Dia: 10cm)', price: '8.00', qty: 1 }
+    const JP7 = { id: '9107', seller: 'JP7', name: 'JP7 Epoxy Coaster', price: '9.00', qty: 3 }
+    const ROWS_RN = [
+      ours({ sku_id: 's1', identifier: 'A1', tiktok_sku_id: '9001', price: '12.90', stock: 10, variant: 'A1 item' }),
+      ours({ sku_id: 'r1', identifier: 'JP1', variant: 'JP1 2 set Knock down 90L with free gift', status: 'removed', tiktok_sku_id: '8801', title: 'JP1-Knock down', removed_at: '2026-12-04T01:00:00Z' }),
+      ours({ sku_id: 'r2', identifier: 'JP2', variant: 'JP2 Squishies and clicker for Rahma', status: 'removed', tiktok_sku_id: '8802', removed_at: '2026-12-04T01:00:00Z' }),
+      ours({ sku_id: 'r3', identifier: 'JP3', variant: 'JP3 Scented candles 3set of 4pcs each box', tiktok_sku_id: '9103', title: 'Marble Tableware' }),
+      ours({ sku_id: 'r6', identifier: 'JP6', variant: 'JP6 Marble Cup Coaster (Dia: 10cm)', tiktok_sku_id: '9106' }),
+      ours({ sku_id: 'r7', identifier: 'JP7', variant: 'JP7 Epoxy Coaster', tiktok_sku_id: '9107' }),
+      // Another listing's removed JP1: never touched.
+      ours({ sku_id: 'o1', listing_id: 'P2', identifier: 'JP1', variant: 'JP1 Other thing', status: 'removed', tiktok_sku_id: '7701' }),
+    ]
+    const JOB = (o = {}) => Object.assign({
+      kind: 'renamePrefix', id: 'rn-' + Math.random(), mode: 'apply', shop: 'HZ', listingId: 'P1', titleHas: 'Stream',
+      from: 'JP', to: 'F', targets: { 9103: 3, 9106: 6, 9107: 7 }, removed: [1, 2],
+    }, o)
+    // TikTok as assumed: a SKU sent by id with a new value_name and seller_sku keeps its id and takes both.
+    const renameEdit = (body) => {
+      each(body, (x, sent) => {
+        const a = sent.sales_attributes[0]
+        if (a.value_name) x.name = a.value_name
+        if (sent.seller_sku !== undefined) x.seller = sent.seller_sku
+      })
+      return { code: 0, data: {} }
+    }
+    // JP6 sold out and was repriced live; the copy under review lags.
+    const rnSetup = (o = {}) => setup(Object.assign({
+      v2: [A1, SC, JP3, JP6, JP7],
+      v1: [Object.assign({}, A1, { price: '9.90' }), SC, JP3, Object.assign({}, JP6, { price: '7.00', qty: 0 }), JP7],
+      rows: ROWS_RN, onEdit: renameEdit,
+    }, o))
+    const edits = () => tt.writes.filter((w) => w.path.endsWith('/partial_edit'))
+    const rowOf = (id) => skuRows.find((r) => r[HEAD.indexOf('sku_id')] === id)
+    const field = (id, f) => rowOf(id)[HEAD.indexOf(f)]
+    const oneOffLog = () => logRows.filter((r) => r[1] === 'one-off')
+
+    check('one-off: no job is left pending', () => {
+      eq(gs.__lookup('ONE_OFF_JOB'), null)
+    })
+
+    check('rename preview: reads, logs each SKU old and new and the payload, and sends NOTHING', () => {
+      rnSetup()
+      const out = run(JOB({ mode: 'preview' }))
+      eq(out.status, 'previewed')
+      eq(tt.writes.length, 0, JSON.stringify(tt.writes.map((w) => w.path)))
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l.indexOf('JP6 -> F6 | sku 9106 | now "JP6 Marble Cup Coaster (Dia: 10cm)" [JP6]') === 0 &&
+        l.indexOf('new "F6 Marble Cup Coaster (Dia: 10cm)" [F6]') > 0), true, lines.join('\n'))
+      eq(lines.some((l) => /^Planned partial_edit: 5 SKUs \(5 read, 0 carried from review\), \d+ bytes, 3 renamed/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /every check passed$/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /^SKUs row r1 \(removed\) JP1 -> F1/.test(l)), true)
+      eq(field('r6', 'identifier'), 'JP6', 'the Sheet is not touched')
+      eq(authState.props.SEQ_P1_F, undefined)
+    })
+
+    check('rename apply: one partial_edit keeping every SKU, live prices and stock, photos; only the 3 renamed', () => {
+      rnSetup()
+      const out = run(JOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      eq(edits().length, 1)
+      const body = edits()[0].body
+      eq(body.skus.map((x) => x.id), ['9001', '9003', '9103', '9106', '9107'], 'every SKU, by id, none added')
+      const by = (id) => body.skus.find((x) => x.id === id)
+      eq(by('9001'), { id: '9001', seller_sku: 'A1', price: { amount: '9.90', currency: 'SGD' },
+        inventory: [{ warehouse_id: 'W1', quantity: 10 }],
+        sales_attributes: [{ id: '100089', value_id: 'v9001', sku_img: { uri: 'img9001' } }] }, 'kept as is, at its live price')
+      eq(by('9003'), { id: '9003', price: { amount: '7.50', currency: 'SGD' }, inventory: [{ warehouse_id: 'W1', quantity: 4 }],
+        sales_attributes: [{ id: '100089', value_id: 'v9003', sku_img: { uri: 'img9003' } }] }, 'Seller Center SKU, no seller_sku')
+      eq(by('9106'), { id: '9106', seller_sku: 'F6', price: { amount: '7.00', currency: 'SGD' },
+        inventory: [{ warehouse_id: 'W1', quantity: 0 }],
+        sales_attributes: [{ id: '100089', sku_img: { uri: 'img9106' }, value_name: 'F6 Marble Cup Coaster (Dia: 10cm)' }] },
+        'renamed by name, no old value_id; live price and the sold-out 0')
+      eq(by('9103').sales_attributes[0].value_name, 'F3 Scented candles 3set of 4pcs each box')
+      eq([by('9103').seller_sku, by('9107').seller_sku], ['F3', 'F7'])
+      // Against the plain restatement of the same read: only the targets differ, and only by name and seller_sku.
+      const v = gs.productVersions_('HZ', 'P1')
+      const plain = plainPayload(gs.pricedFromLive_(v.pending, v.buyable), [], {})
+      eq(plain.skus.length, body.skus.length)
+    })
+
+    check('rename apply: only the targets differ from a plain restatement, and only by name and seller_sku', () => {
+      rnSetup()
+      const before = gs.productVersions_('HZ', 'P1')
+      const plain = plainPayload(gs.pricedFromLive_(before.pending, before.buyable), [], {})
+      tt.writes = []
+      run(JOB())
+      const body = edits()[0].body
+      const diff = body.skus.filter((x, i) => JSON.stringify(x) !== JSON.stringify(plain.skus[i])).map((x) => x.id)
+      eq(diff, ['9103', '9106', '9107'])
+      body.skus.forEach((x, i) => {
+        const y = JSON.parse(JSON.stringify(x))
+        y.seller_sku = plain.skus[i].seller_sku
+        y.sales_attributes[0] = plain.skus[i].sales_attributes[0]
+        eq(y, plain.skus[i])
+      })
+    })
+
+    check('rename apply: the SKUs tab rows and the counters, nothing else', () => {
+      rnSetup()
+      run(JOB())
+      eq(['r1', 'r2', 'r3', 'r6', 'r7'].map((id) => field(id, 'identifier')), ['F1', 'F2', 'F3', 'F6', 'F7'])
+      eq(field('r6', 'variant'), 'F6 Marble Cup Coaster (Dia: 10cm)')
+      eq(field('r1', 'variant'), 'F1 2 set Knock down 90L with free gift')
+      eq(field('r2', 'variant'), 'F2 Squishies and clicker for Rahma')
+      eq(field('r1', 'title'), 'F1-Knock down', 'a title carrying the code')
+      eq(field('r3', 'title'), 'Marble Tableware', 'a title without it is left alone')
+      eq([field('r1', 'status'), field('r2', 'status'), field('r6', 'status')], ['removed', 'removed', 'pushed'])
+      eq(field('r6', 'tiktok_sku_id'), '9106', 'the SKU id is kept')
+      eq([field('o1', 'identifier'), field('o1', 'variant')], ['JP1', 'JP1 Other thing'], 'another listing untouched')
+      eq(field('s1', 'identifier'), 'A1')
+      eq([authState.props.SEQ_P1_F, authState.props.SEQ_P1_JP], ['7', '7'])
+      eq(gs.reserveIdentifier_('P1', 'F').identifier, 'F8', 'the next F follows the renamed ones')
+      eq(gs.reserveIdentifier_('P1', 'JP').identifier, 'JP8', 'a JP typed by habit never reuses an old number')
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => /^3 of 3 renames confirmed; 5 SKUs on the listing now \(5 before\)$/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /^JP6 -> F6 \| under review now: "F6 Marble Cup Coaster \(Dia: 10cm\)" \[F6\]/.test(l)), true)
+      eq(lines.some((l) => /^SKUs tab: 5 of 5 rows renamed/.test(l)), true)
+    })
+
+    check('rename apply runs once: the same id again does nothing', () => {
+      rnSetup()
+      const job = JOB()
+      run(job)
+      tt.writes = []
+      eq(run(job).status, 'done')
+      eq(tt.writes.length, 0)
+    })
+
+    const refusedCleanly = (o, jobO, re) => {
+      rnSetup(o)
+      const out = run(JOB(jobO))
+      eq(out.status, 'refused', JSON.stringify(out))
+      eq(edits().length, 0, 'nothing sent')
+      eq(field('r6', 'identifier'), 'JP6', 'the Sheet is not touched')
+      eq(authState.props.SEQ_P1_F, undefined)
+      const last = oneOffLog().map((r) => r[4]).filter((l) => /^NOTHING SENT/.test(l))
+      eq(last.length, 1)
+      eq(re.test(last[0]), true, last[0])
+    }
+
+    check('rename apply refuses when a target is missing from the listing', () => {
+      refusedCleanly({ v2: [A1, SC, JP3, JP6], v1: [A1, SC, JP3, JP6] }, {}, /JP7 \(sku 9107\) is not on the listing/)
+    })
+
+    check('rename apply refuses when a target is already renamed', () => {
+      const done6 = Object.assign({}, JP6, { seller: 'F6', name: 'F6 Marble Cup Coaster (Dia: 10cm)' })
+      refusedCleanly({ v2: [A1, SC, JP3, done6, JP7], v1: [A1, SC, JP3, done6, JP7] }, {}, /JP6 \(sku 9106\) is already renamed/)
+    })
+
+    check('rename apply refuses when a target is live but its name no longer starts with its code', () => {
+      const odd = Object.assign({}, JP7, { name: 'JP17 Epoxy Coaster' })
+      refusedCleanly({ v2: [A1, SC, JP3, JP6, odd], v1: [A1, SC, JP3, JP6, odd] }, {}, /does not start with "JP7 "/)
+    })
+
+    check('rename apply refuses when another SKU carries a JP code, or already has a new code', () => {
+      const JP9 = { id: '9109', seller: 'JP9', name: 'JP9 Plate', price: '5.00', qty: 1 }
+      refusedCleanly({ v2: [A1, SC, JP3, JP6, JP7, JP9], v1: [A1, SC, JP3, JP6, JP7, JP9] }, {}, /carries a JP code and is not a target/)
+      const F6 = { id: '9206', seller: 'F6', name: 'F6 Bowl', price: '5.00', qty: 1 }
+      refusedCleanly({ v2: [A1, SC, JP3, JP6, JP7, F6], v1: [A1, SC, JP3, JP6, JP7, F6] }, {}, /already has the seller_sku JP6 would get/)
+    })
+
+    check('rename apply refuses when the SKUs tab already has a new code, or the wrong listing is named', () => {
+      refusedCleanly({ rows: ROWS_RN.concat([ours({ sku_id: 'x', identifier: 'F2', status: 'failed' })]) }, {}, /F2 already exists on this listing/)
+      refusedCleanly({}, { titleHas: 'Manu' }, /wrong listing\?/)
+    })
+
+    check('rename apply: TikTok refusing the edit changes nothing of ours', () => {
+      rnSetup({ onEdit: () => ({ code: 12052251, message: 'A value for sale attribute is already in use' }) })
+      const out = run(JOB())
+      eq(out.status, 'refused-by-tiktok')
+      eq(edits().length, 1)
+      eq(field('r6', 'identifier'), 'JP6')
+      eq(authState.props.SEQ_P1_F, undefined)
+    })
+
+    check('rename apply: TikTok answering 0 but showing no rename changes nothing of ours', () => {
+      rnSetup({ onEdit: () => ({ code: 0, data: {} }) })
+      const out = run(JOB())
+      eq(out.status, 'not-confirmed', JSON.stringify(out))
+      eq(edits().length, 1)
+      eq(['r1', 'r2', 'r3', 'r6', 'r7'].map((id) => field(id, 'identifier')), ['JP1', 'JP2', 'JP3', 'JP6', 'JP7'])
+      eq(field('r6', 'variant'), 'JP6 Marble Cup Coaster (Dia: 10cm)')
+      eq([authState.props.SEQ_P1_F, authState.props.SEQ_P1_JP], [undefined, undefined])
+      eq(oneOffLog().some((r) => /shows none of the renames/.test(r[4])), true)
+    })
+
+    check('rename apply: only the confirmed renames reach the SKUs tab; removed rows and counters wait for all', () => {
+      // TikTok takes every name, but keeps JP7's seller_sku.
+      rnSetup({ onEdit: (body) => {
+        renameEdit(body)
+        ;[tt.v1, tt.v2].forEach((v) => v.skus.forEach((x) => { if (x.id === '9107') x.seller = 'JP7' }))
+        return { code: 0, data: {} }
+      } })
+      const out = run(JOB())
+      eq(out.status, 'partly-applied', JSON.stringify(out))
+      eq(['r3', 'r6', 'r7'].map((id) => field(id, 'identifier')), ['F3', 'F6', 'JP7'])
+      eq(field('r7', 'variant'), 'JP7 Epoxy Coaster')
+      eq(['r1', 'r2'].map((id) => field(id, 'identifier')), ['JP1', 'JP2'])
+      eq([authState.props.SEQ_P1_F, authState.props.SEQ_P1_JP], [undefined, undefined])
+      eq(oneOffLog().some((r) => /^Only 2 of 3 renames confirmed/.test(r[4])), true)
+    })
+
+    check('rename apply: TikTok giving SKU 9106 a new id is logged and the row follows it', () => {
+      rnSetup({ onEdit: (body) => {
+        renameEdit(body)
+        ;[tt.v1, tt.v2].forEach((v) => v.skus.forEach((x) => { if (x.id === '9106') x.id = '9996' }))
+        return { code: 0, data: {} }
+      } })
+      run(JOB())
+      eq(field('r6', 'tiktok_sku_id'), '9996')
+      eq(oneOffLog().some((r) => /sku 9106 NEW ID 9996/.test(r[4])), true)
+    })
+
+    check('rename: an order sold as JP6 is exported and costed as F6, by its TikTok id', () => {
+      const cur = gs.__lookup('currentIdentifiers_')([
+        { status: 'pushed', tiktok_sku_id: '9106', identifier: 'F6' },
+        { status: 'removed', tiktok_sku_id: '8801', identifier: 'F1' },
+        { status: 'pushed', tiktok_sku_id: '5', identifier: 'A5' }, { status: 'removed', tiktok_sku_id: '5', identifier: 'B5' },
+        { status: 'failed', tiktok_sku_id: '6', identifier: 'C6' },
+      ])
+      eq(cur, { 9106: 'F6', 8801: 'F1' }, 'an id two identifiers hold names neither; a failed row names none')
+      const relabel = gs.__lookup('withCurrentIdentifier_')
+      eq(relabel({ sku_id: '9106', seller_sku: 'JP6' }, cur), { sku_id: '9106', seller_sku: 'F6', sold_as: 'JP6' })
+      eq(relabel({ sku_id: '5', seller_sku: 'A5' }, cur), { sku_id: '5', seller_sku: 'A5' })
+      const listings = [{ listing_id: 'P1' }]
+      gs.attachCostTotals_(listings, [
+        { order_id: 'o1', listing_id: 'P1', seller_sku: 'JP6', sku_id: '9106', sale_price: '8', status: 'DELIVERED', quantity: 2 },
+      ], {}, () => ({ costs: { F6: { cost: 3, currency: 'SGD' } }, rows: [{ tiktok_sku_id: '9106', identifier: 'F6' }] }))
+      eq(listings[0].cost_total, { amount: 6, currency: 'SGD', amounts: { SGD: 6 }, costed_units: 2, units: 2 })
+    })
+
+    // ── one-off: code a Seller Center listing H1..HN and prefix its title (door knob, 9 Dec) ──
+
+    const KTITLE = 'Door Knob Premium Brass and Crystal Handles for Interior Doors'
+    const K1 = { id: '7001', seller: '', name: 'Brass Door Knob Round', price: '25.00', qty: 3 }
+    const K2 = { id: '7002', seller: 'DK-2', name: 'A4 Black Door Knob', price: '28.00', qty: 0 }
+    const K3 = { id: '7003', seller: '', name: 'Crystal Knob', price: '30.00', qty: 5 }
+    const CODES = { 7001: 1, 7002: 2, 7003: 3 }
+    const CJOB = (o = {}) => Object.assign({
+      kind: 'codeListing', id: 'code-' + Math.random(), mode: 'apply', shop: 'HZ', listingId: 'P1',
+      prefix: 'H', titlePrefix: '(H) ', codes: CODES,
+    }, o)
+    // TikTok as assumed: names and seller_skus land on both versions at once; a title waits in review.
+    const codeEdit = (body) => {
+      each(body, (x, sent) => {
+        sent.sales_attributes.forEach((a, i) => {
+          if (a.value_name === undefined) return
+          if (i === 0) x.name = a.value_name
+          else x.extra = x.extra.map((e, j) => (j === i - 1 ? Object.assign({}, e, { value_name: a.value_name, value_id: undefined }) : e))
+        })
+        if (sent.seller_sku !== undefined) x.seller = sent.seller_sku
+      })
+      if (body.title) tt.v2.title = body.title
+      return { code: 0, data: {} }
+    }
+    // K1 was repriced and sold one live; the copy under review lags.
+    const kSetup = (o = {}) => setup(Object.assign({
+      v2: [K1, K2, K3], v1: [Object.assign({}, K1, { price: '22.00', qty: 2 }), K2, K3],
+      rows: [], title: KTITLE, onEdit: codeEdit,
+    }, o))
+    const listingIds = () => tt.listingRows.map((r) => r[gs.__realHeaders.Listings.indexOf('listing_id')])
+
+    check('findProducts: pages the search, logs only titles with a keyword, every SKU, and sends nothing', () => {
+      kSetup({ search: (token, body) => {
+        if (body.status !== 'ACTIVATE') return { code: 0, data: { products: [] } }
+        if (!token) return { code: 0, data: { next_page_token: 'pg2', products: [
+          { id: 'P1', title: KTITLE, status: 'ACTIVATE', skus: [{}, {}, {}] },
+          { id: 'P9', title: '(H) INDIA Live Stream | HOUZE Dec 2026', status: 'ACTIVATE', skus: [{}] },
+        ] } }
+        return { code: 0, data: { products: [{ id: 'P8', title: 'Walnut DOORKNOB set', status: 'ACTIVATE', skus: [] }] } }
+      } })
+      const out = run({ kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ',
+        keywords: ['door knob', 'doorknob', 'knob', 'door handle'], statuses: ['ACTIVATE', 'PENDING'] })
+      eq(out.status, 'previewed', JSON.stringify(out))
+      eq([out.scanned, out.matches], [3, 2])
+      eq(tt.writes.length, 0, JSON.stringify(tt.writes.map((w) => w.path)))
+      eq(tt.searches.map((x) => [x.body.status, x.token]), [['ACTIVATE', ''], ['ACTIVATE', 'pg2'], ['PENDING', '']])
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l.indexOf('Product P1 "' + KTITLE + '" | status ACTIVATE | 3 SKUs | matched "door knob" | NOT in the app') === 0), true, lines.join('\n'))
+      eq(lines.some((l) => l.indexOf('P9') >= 0 && /^Product/.test(l)), false, 'the (H) INDIA listing is not a door knob')
+      eq(lines.some((l) => /^Product P8 .*could not read it/.test(l)), true, 'a match that cannot be read is logged, not thrown')
+      eq(lines.some((l) => l === '  P1 SKU 7001 | seller_sku "" | Design=Brass Door Knob Round | price 22.00 (live) | stock 2 (live) | image yes'), true, lines.join('\n'))
+      eq(lines.some((l) => /^  P1 SKU 7002 \| seller_sku "DK-2" \| Design=A4 Black Door Knob \| price 28.00 \(live\) \| stock 0/.test(l)), true)
+      eq(lines.some((l) => l.indexOf('  P1 codes in read order') === 0 && l.indexOf('{"7001":1,"7002":2,"7003":3}') > 0), true)
+      eq(lines.some((l) => /^Searched ACTIVATE, PENDING: 3 products, 2 with/.test(l)), true, lines.join('\n'))
+      eq(tt.listingRows.length, 0)
+    })
+
+    check('findProducts: a search TikTok refuses is logged as incomplete, never thrown', () => {
+      kSetup({ search: () => ({ code: 36009002, message: 'Too many requests' }) })
+      const out = run({ kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ', keywords: ['knob'] })
+      eq(out.status, 'previewed')
+      eq(oneOffLog().some((r) => /INCOMPLETE: ACTIVATE: page 1 refused/.test(r[4]) && r[5] === 'problems'), true)
+    })
+
+    check('findProducts: searches WITHOUT the script lock (phones keep writing), and still runs only once', () => {
+      const held = []
+      kSetup({ search: () => { held.push(gs.__lookup('HELD_')); return { code: 0, data: { products: [
+        { id: 'P1', title: KTITLE, status: 'ACTIVATE', skus: [{}, {}, {}] }] } } } })
+      const job = { kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ', keywords: ['knob'] }
+      eq(run(job).status, 'previewed')
+      eq(held, [false], 'the lock is not held while searching')
+      eq(authState.props.ONE_OFF_DONE, job.id, 'claimed before it ran')
+      eq(run(job).status, 'done')
+      eq(tt.searches.length, 1, 'the second tick searched nothing')
+    })
+
+    check('findProducts: out of time, matches are listed by title only and the summary row is still written', () => {
+      kSetup({ search: () => ({ code: 0, data: { products: [{ id: 'P1', title: KTITLE, status: 'ACTIVATE', skus: [{}] }] } }) })
+      const keep = gs.__lookup('FIND_TOTAL_MS')
+      gs.__lookup('FIND_TOTAL_MS = -1')
+      try {
+        run({ kind: 'findProducts', id: 'f-' + Math.random(), mode: 'preview', shop: 'HZ', keywords: ['knob'] })
+      } finally { gs.__lookup('FIND_TOTAL_MS = ' + keep) }
+      const lines = oneOffLog().map((r) => r[4])
+      eq(tt.reads, 0, 'no product read in full')
+      eq(lines.some((l) => /^Product P1 .*not read in full \(out of time\)$/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /^Searched ACTIVATE: 1 products, 1 with .*INCOMPLETE: P1 not read in full: out of time/.test(l)), true, lines.join('\n'))
+    })
+
+    check('codeListing names and title: a leading code is replaced, the title prefixed once', () => {
+      const name = gs.__lookup('codedName_')
+      eq(name('Brass Door Knob Round', 'H', 1), 'H1 Brass Door Knob Round')
+      eq(name('A4 Black Door Knob', 'H', 2), 'H2 Black Door Knob')
+      eq(name('JP12  Glass knob', 'H', 12), 'H12 Glass knob')
+      eq(name('4 inch knob', 'H', 3), 'H3 4 inch knob', 'a number alone is not a code')
+      eq(name('Abcd5 knob', 'H', 3), 'H3 Abcd5 knob', 'four letters is not a code')
+      eq(name('a4 knob', 'H', 3), 'H3 a4 knob', 'lower case is not a code')
+      const title = gs.__lookup('codedTitle_')
+      eq(title(KTITLE, '(H) '), '(H) ' + KTITLE)
+      eq(title('(H) ' + KTITLE, '(H) '), '(H) ' + KTITLE)
+      eq(title('(H)' + KTITLE, '(H) '), '(H)' + KTITLE, 'never doubled, nothing stripped')
+    })
+
+    check('codeListing preview: logs each SKU old and new, the title and the payload, and sends NOTHING', () => {
+      kSetup()
+      const out = run(CJOB({ mode: 'preview' }))
+      eq(out.status, 'previewed')
+      eq(tt.writes.length, 0, JSON.stringify(tt.writes.map((w) => w.path)))
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l.indexOf('H1 | sku 7001 | now "Brass Door Knob Round" [] | new "H1 Brass Door Knob Round" [H1] | 22.00, 2 in stock') === 0), true, lines.join('\n'))
+      eq(lines.some((l) => l.indexOf('H2 | sku 7002 | now "A4 Black Door Knob" [DK-2] | new "H2 Black Door Knob" [H2]') === 0), true)
+      eq(lines.some((l) => l === 'Title: "' + KTITLE + '" -> "(H) ' + KTITLE + '"'), true)
+      eq(lines.some((l) => l === 'H2: seller_sku "DK-2" is replaced.'), true)
+      eq(lines.some((l) => /^Planned partial_edit: 3 SKUs \(3 read\), title changed, attribute "Design"/.test(l)), true, lines.join('\n'))
+      eq(lines.some((l) => /every check passed$/.test(l)), true, lines.join('\n'))
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined])
+    })
+
+    check('codeListing apply: one partial_edit, every SKU at its live price, stock and photo; only names, seller_skus and title change', () => {
+      kSetup()
+      const before = gs.productVersions_('HZ', 'P1')
+      const plain = plainPayload(gs.pricedFromLive_(before.pending, before.buyable), [], {})
+      tt.writes = []
+      const out = run(CJOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      eq(edits().length, 1)
+      const body = edits()[0].body
+      eq(Object.keys(body).sort(), ['skus', 'title'])
+      eq(body.title, '(H) ' + KTITLE)
+      eq(body.skus.map((x) => x.id), ['7001', '7002', '7003'], 'every SKU, by id, none added')
+      eq(body.skus[0], { id: '7001', seller_sku: 'H1', price: { amount: '22.00', currency: 'SGD' },
+        inventory: [{ warehouse_id: 'W1', quantity: 2 }],
+        sales_attributes: [{ id: '100089', sku_img: { uri: 'img7001' }, value_name: 'H1 Brass Door Knob Round' }] },
+        'live price and stock, photo kept, renamed by name with no old value_id')
+      eq(body.skus[1].inventory, [{ warehouse_id: 'W1', quantity: 0 }], 'the sold-out 0 is echoed')
+      eq(body.skus.map((x) => [x.seller_sku, x.sales_attributes[0].value_name]),
+        [['H1', 'H1 Brass Door Knob Round'], ['H2', 'H2 Black Door Knob'], ['H3', 'H3 Crystal Knob']])
+      body.skus.forEach((x, i) => {
+        const y = JSON.parse(JSON.stringify(x))
+        y.seller_sku = plain.skus[i].seller_sku
+        if (y.seller_sku === undefined) delete y.seller_sku
+        y.sales_attributes[0] = plain.skus[i].sales_attributes[0]
+        eq(y, plain.skus[i], 'nothing else differs on ' + x.id)
+      })
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => /^3 of 3 codes confirmed, title confirmed; 3 SKUs on the listing now \(3 before\)$/.test(l)), true, lines.join('\n'))
+    })
+
+    check('codeListing apply: the listing is added to the Listings tab once, and the counter makes the next code H4', () => {
+      kSetup()
+      run(CJOB())
+      eq(listingIds(), ['P1'])
+      const H = gs.__realHeaders.Listings
+      eq([tt.listingRows[0][H.indexOf('shop_id')], tt.listingRows[0][H.indexOf('product_name')]], ['HZ', '(H) ' + KTITLE])
+      eq(authState.props.SEQ_P1_H, '3')
+      eq(gs.reserveIdentifier_('P1', 'H').identifier, 'H4')
+      eq(skuRows.length, 0, 'no SKUs-tab rows: addListing writes none')
+      // Already on the list: not added again.
+      kSetup({ listings: [{ listing_id: 'P1', shop_id: 'HZ', brand: 'HOUZE', product_name: 'old', created_at: '2026-12-01T00:00:00Z' }] })
+      run(CJOB())
+      eq(listingIds(), ['P1'])
+      eq(oneOffLog().some((r) => /^Listings tab: already there/.test(r[4])), true)
+      eq(authState.props.SEQ_P1_H, '3')
+    })
+
+    check('codeListing apply: a title already prefixed is not sent, and not doubled', () => {
+      kSetup({ title: '(H) ' + KTITLE })
+      const out = run(CJOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      eq(Object.keys(edits()[0].body), ['skus'])
+      eq(tt.v2.title, '(H) ' + KTITLE)
+    })
+
+    check('codeListing apply on a multi-attribute listing renames only the attribute that differs per SKU', () => {
+      const M = (k, model) => Object.assign({}, k, { vid: 'gold', name: 'Gold',
+        extra: [{ id: '200', name: 'Model', value_id: 'm' + k.id, value_name: model }] })
+      const ms = [M(K1, 'Round knob'), M(K2, 'Lever'), M(K3, 'Crystal')]
+      kSetup({ v2: ms, v1: ms })
+      const out = run(CJOB())
+      eq(out.status, 'applied', JSON.stringify(oneOffLog().map((r) => r[4] + ' | ' + r[5])))
+      const body = edits()[0].body
+      eq(body.skus[0].sales_attributes, [{ id: '100089', value_id: 'gold', sku_img: { uri: 'img7001' } }, { id: '200', value_name: 'H1 Round knob' }])
+      eq(body.skus.map((x) => x.sales_attributes[1].value_name), ['H1 Round knob', 'H2 Lever', 'H3 Crystal'])
+      eq(body.skus.map((x) => x.sales_attributes[0].value_id), ['gold', 'gold', 'gold'], 'the shared Design is kept by id')
+    })
+
+    const codeRefused = (o, jobO, re) => {
+      kSetup(o)
+      const out = run(CJOB(jobO))
+      eq(out.status, 'refused', JSON.stringify(out))
+      eq(edits().length, 0, 'nothing sent')
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined], 'nothing recorded')
+      const last = oneOffLog().map((r) => r[4]).filter((l) => /^NOTHING SENT/.test(l))
+      eq(last.length, 1)
+      eq(re.test(last[0]), true, last[0])
+    }
+
+    check('codeListing apply refuses a live SKU missing from the codes, or a code for a SKU not there', () => {
+      codeRefused({}, { codes: { 7001: 1, 7002: 2 } }, /SKU 7003 "Design=Crystal Knob" \[\] is on the listing but not in job.codes/)
+      codeRefused({}, { codes: { 7001: 1, 7002: 2, 7003: 3, 7009: 4 } }, /job.codes names SKU 7009 \(H4\), which is not on the listing/)
+      codeRefused({ v1: [K1, K2] }, {}, /SKU 7003 "Design=Crystal Knob" is not live yet/)
+    })
+
+    check('codeListing apply refuses codes that are not 1..N each once', () => {
+      codeRefused({}, { codes: { 7001: 1, 7002: 1, 7003: 3 } }, /H1 is given to two SKUs \(7001 and 7002\)/)
+      codeRefused({}, { codes: { 7001: 1, 7002: 2, 7003: 4 } }, /No SKU has H3/)
+      codeRefused({}, { codes: { 7001: 1, 7002: 2, 7003: 2.5 } }, /not a whole number/)
+    })
+
+    check('codeListing apply refuses when a SKU already carries a target name or code', () => {
+      codeRefused({ v2: [K1, K2, Object.assign({}, K3, { seller: 'H1' })] }, {}, /SKU 7003 already has seller_sku H1/)
+      const done = Object.assign({}, K2, { name: 'H2 Black Door Knob' })
+      codeRefused({ v2: [K1, done, K3], v1: [K1, done, K3] }, {}, /SKU 7002 is already named "H2 Black Door Knob"/)
+    })
+
+    check('codeListing apply refuses a listing that is not ACTIVATE', () => {
+      codeRefused({ v1status: 'SELLER_DEACTIVATED' }, {}, /The listing is SELLER_DEACTIVATED, not ACTIVATE/)
+      codeRefused({ v1: null }, {}, /No live version on TikTok/)
+    })
+
+    check('codeListing apply refuses a title the prefix would push past TikTok\'s limit', () => {
+      const long = 'Door knob ' + 'x'.repeat(gs.__lookup('TITLE_MAX') - 'Door knob '.length - 2)
+      codeRefused({ title: long }, {}, /breaks TikTok's title rules: Title must be at most 255 characters/)
+    })
+
+    check('codeListing apply refuses a multi-attribute listing where the naming attribute is ambiguous', () => {
+      const A = (k, color) => Object.assign({}, k, { extra: [{ id: '300', name: 'Color', value_id: 'c' + k.id, value_name: color }] })
+      const amb = [A(K1, 'Gold'), A(K2, 'Black'), A(K3, 'Clear')]
+      codeRefused({ v2: amb, v1: amb }, {}, /Cannot tell which attribute to rename: .*Design, Color.*2 of them \(Design, Color\) differ.*ambiguous/)
+      const S = (k) => Object.assign({}, k, { vid: 'gold', name: 'Gold', extra: [{ id: '300', name: 'Size', value_id: 's1', value_name: 'One' }] })
+      const none = [S(K1), Object.assign(S(K2), { extra: [{ id: '300', name: 'Size', value_id: 's2', value_name: 'Two' }] }), S(K3)]
+      codeRefused({ v2: none, v1: none }, {}, /Cannot tell which attribute to rename/)
+    })
+
+    check('codeListing apply: TikTok refusing the edit records nothing', () => {
+      kSetup({ onEdit: () => ({ code: 12052251, message: 'A value for sale attribute is already in use' }) })
+      eq(run(CJOB()).status, 'refused-by-tiktok')
+      eq(edits().length, 1)
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined])
+    })
+
+    check('codeListing apply: TikTok answering 0 with no change shown records nothing', () => {
+      kSetup({ onEdit: () => ({ code: 0, data: {} }) })
+      eq(run(CJOB()).status, 'not-confirmed')
+      eq([tt.listingRows.length, authState.props.SEQ_P1_H], [0, undefined])
+      eq(oneOffLog().some((r) => /read-back shows 0 of 3 codes/.test(r[4])), true)
+    })
+
+    check('codeListing apply runs once: the same id again does nothing', () => {
+      kSetup()
+      const job = CJOB()
+      run(job)
+      tt.writes = []
+      eq(run(job).status, 'done')
+      eq(tt.writes.length, 0)
+    })
+
+    // ── one-off: a unit cost on every coded Seller Center variation (door knobs, US$2.00, 9 Dec) ──
+
+    const D1 = { id: '7001', seller: 'K1', name: 'K1 Brass Door Knob Round', price: '25.00', qty: 3 }
+    const D2 = { id: '7002', seller: 'K2', name: 'K2 Black Door Knob', price: '28.00', qty: 0 }
+    const D3 = { id: '7003', seller: 'K3', name: 'K3 Crystal Knob', price: '30.00', qty: 5 }
+    const SJOB = (o = {}) => Object.assign({
+      kind: 'seedSkuCosts', id: 'seed-' + Math.random(), mode: 'apply', shop: 'HZ', listingId: 'P1',
+      prefix: 'K', cost: '2.00', currency: 'USD',
+    }, o)
+    const sSetup = (o = {}) => setup(Object.assign({ v2: [D1, D2, D3], rows: [], title: '(K) ' + KTITLE }, o))
+    // The stub keeps appended rows apart; land them in the tab as the Sheet would.
+    const land = () => {
+      tt.appended.forEach((r) => skuRows.push(r))
+      tt.appended = []
+      gs.invalidateRead_()
+      cacheState.store = {}
+    }
+    const U = gs.__lookup('Utilities')
+    const realUuid = U.getUuid
+    let uuidN = 0
+    const seeded = (fn) => { U.getUuid = () => 'seed-uuid-' + (++uuidN); try { return fn() } finally { U.getUuid = realUuid } }
+    const costLines = () => logRows.filter((r) => r[2] === 'set_cost').map((r) => [r[1], r[3], r[4], r[5]])
+    const appendedAs = (i, f) => tt.appended[i][HEAD.indexOf(f)]
+
+    check('seedSkuCosts: kind added', () => {
+      eq(typeof gs.__lookup('seedSkuCosts_'), 'function')
+    })
+
+    check('seedSkuCosts preview: logs each SKU and the cost it would get, and writes NOTHING', () => {
+      sSetup()
+      const out = seeded(() => run(SJOB({ mode: 'preview' })))
+      eq(out, { status: 'previewed', toWrite: 3, existing: 0 })
+      eq([tt.writes.length, tt.appended.length, costLines().length], [0, 0, 0])
+      const lines = oneOffLog().map((r) => r[4])
+      eq(lines.some((l) => l === 'K1 | sku 7001 | "K1 Brass Door Knob Round" [K1] | 25.00, 3 in stock | no row yet | cost (none) -> US$2.00'), true, lines.join('\n'))
+      eq(lines.some((l) => /3 row\(s\) to write at US\$2\.00, 0 already there \| every check passed$/.test(l)), true, lines.join('\n'))
+    })
+
+    check('seedSkuCosts apply: one confirmed row per coded SKU, at the cost, logged as set_cost; TikTok untouched', () => {
+      sSetup()
+      const out = seeded(() => run(SJOB()))
+      eq(out, { status: 'applied', written: 3, existing: 0 }, JSON.stringify(oneOffLog().map((r) => r[4])))
+      eq(tt.writes.length, 0, 'nothing sent to TikTok')
+      eq(tt.appended.length, 3)
+      eq(tt.appended.map((r, i) => [appendedAs(i, 'identifier'), appendedAs(i, 'tiktok_sku_id'), appendedAs(i, 'variant'),
+        appendedAs(i, 'cost'), appendedAs(i, 'cost_currency'), appendedAs(i, 'status')]),
+      [['K1', '7001', 'K1 Brass Door Knob Round', '2.00', 'USD', 'pushed'], ['K2', '7002', 'K2 Black Door Knob', '2.00', 'USD', 'pushed'],
+        ['K3', '7003', 'K3 Crystal Knob', '2.00', 'USD', 'pushed']])
+      const r0 = (f) => appendedAs(0, f)
+      eq([r0('listing_id'), r0('shop_id'), r0('brand'), r0('tiktok_product_id'), r0('created_by'), r0('price'), r0('stock')],
+        ['P1', 'HZ', 'HOUZE', 'P1', 'one-off', '25.00', 3])
+      eq([r0('pushed_at'), r0('tiktok_image_uri'), r0('photo_url'), r0('photo_thumb_url'), r0('idempotency_key'), r0('removed_at')], ['', '', '', '', '', ''])
+      eq(Boolean(r0('confirmed_at')) && r0('confirmed_at') === r0('created_at'), true, 'confirmed, so never carried')
+      eq(new Set(tt.appended.map((r, i) => appendedAs(i, 'sku_id'))).size, 3, 'each its own sku_id')
+      eq(costLines(), [['one-off', 'P1', 'K1 cost: (none) -> US$2.00', 'ok'], ['one-off', 'P1', 'K2 cost: (none) -> US$2.00', 'ok'],
+        ['one-off', 'P1', 'K3 cost: (none) -> US$2.00', 'ok']])
+    })
+
+    check('seedSkuCosts: TikTok is read without the script lock; the lock is held for the Sheet write', () => {
+      sSetup()
+      const held = []
+      const fetcherNow = gs.__getUrlFetch()
+      gs.__setUrlFetch({ fetch: (u, o) => { held.push(gs.__lookup('HELD_')); return fetcherNow.fetch(u, o) },
+        fetchAll: (b) => { held.push(gs.__lookup('HELD_')); return fetcherNow.fetchAll(b) } })
+      const before = lockState.acquisitions
+      seeded(() => run(SJOB()))
+      eq(held.length > 0 && held.every((h) => h === false), true, JSON.stringify(held))
+      eq(lockState.acquisitions - before, 2, 'one to claim the job, one for the write')
+      eq(tt.appended.length, 3)
+    })
+
+    check('seedSkuCosts: a second run (or a SKU that already has its row) writes nothing more', () => {
+      sSetup()
+      seeded(() => run(SJOB()))
+      land()
+      const out = seeded(() => run(SJOB()))
+      eq(out, { status: 'nothing-to-do', written: 0, existing: 3 })
+      eq(tt.appended.length, 0)
+      eq(skuRows.length, 3)
+      // One already there, at its own cost: kept; the others written.
+      sSetup({ rows: [ours({ sku_id: 'x2', identifier: 'K2', tiktok_sku_id: '7002', variant: 'K2 Black Door Knob', cost: '1.50', cost_currency: 'SGD', confirmed_at: '2026-12-09T01:00:00Z' })] })
+      const part = seeded(() => run(SJOB()))
+      eq(part, { status: 'applied', written: 2, existing: 1 })
+      eq(tt.appended.map((r, i) => appendedAs(i, 'identifier')), ['K1', 'K3'])
+      eq(oneOffLog().some((r) => r[4] === 'K2 | sku 7002 | has row x2 with cost S$1.50: left as it is (change it with Edit cost)'), true)
+    })
+
+    const seedRefused = (o, jobO, re) => {
+      sSetup(o)
+      const out = seeded(() => run(SJOB(jobO)))
+      eq(out.status, 'refused', JSON.stringify(out))
+      eq([tt.writes.length, tt.appended.length, costLines().length], [0, 0, 0], 'nothing written')
+      const last = oneOffLog().map((r) => r[4]).filter((l) => /^NOTHING WRITTEN/.test(l))
+      eq(last.length, 1)
+      eq(re.test(last[0]), true, last[0])
+    }
+
+    check('seedSkuCosts refuses a listing that is not ACTIVATE', () => {
+      seedRefused({ v1status: 'SELLER_DEACTIVATED' }, {}, /The listing is SELLER_DEACTIVATED, not ACTIVATE/)
+      seedRefused({ v1: null }, {}, /No live version on TikTok/)
+    })
+
+    check('seedSkuCosts refuses a SKU with no code, or two that disagree', () => {
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: '', name: 'Crystal Knob' })] }, {},
+        /SKU 7003 "Design=Crystal Knob" \[\] has no single code: no K<n> code in its seller_sku or name/)
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: 'K4' })] }, {}, /SKU 7003 .*seller_sku says K4 but its name says K3/)
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: 'KB3', name: 'KB3 Crystal' })] }, {}, /SKU 7003 .*has no single code/)
+    })
+
+    check('seedSkuCosts refuses codes that are not unique', () => {
+      seedRefused({ v2: [D1, D2, Object.assign({}, D3, { seller: 'K2', name: 'K2 Crystal Knob' })] }, {}, /K2 is on two SKUs \(7002 and 7003\)/)
+    })
+
+    check('seedSkuCosts refuses rows that disagree with TikTok, a bad cost, or a count not expected', () => {
+      seedRefused({ rows: [ours({ sku_id: 'y1', identifier: 'K1', tiktok_sku_id: '6999', variant: 'K1 old' })] }, {},
+        /K1 \(sku 7001\) has 1 row\(s\) that do not match it: row y1 K1 pushed sku 6999/)
+      seedRefused({ rows: [ours({ sku_id: 'y2', identifier: 'Z9', tiktok_sku_id: '7002', status: 'removed' })] }, {}, /K2 \(sku 7002\) has 1 row/)
+      seedRefused({}, { cost: '2.005' }, /not one the app stores/)
+      seedRefused({}, { currency: 'EUR' }, /the currency must be SGD, USD or CNY/)
+      seedRefused({}, { expect: 85 }, /3 live variations, not the 85 expected/)
+      seedRefused({ v2: [D1, D2, D3, { id: '7004', seller: 'K4', name: 'K4 New', price: '9.00', qty: 1 }], v1: [D1, D2, D3] }, {}, /SKU 7004 .*under review and not live/)
+    })
+
+    check('seedSkuCosts: never throws; a run is claimed once', () => {
+      sSetup()
+      tt.sheetFails = true
+      const job = SJOB()
+      const out = seeded(() => run(job))
+      eq(out.status, 'error', JSON.stringify(out))
+      eq(oneOffLog().some((r) => /^failed: .*timed out.*run a new preview with a new id/.test(r[4]) && r[5] === 'error'), true)
+      eq(costLines().length, 0, 'no cost logged as set')
+      tt.sheetFails = false
+      eq(run(job).status, 'done')
+    })
+
+    // What the rows give the app: the readers, against the rows as written.
+    const seedAndLand = () => { sSetup(); seeded(() => run(SJOB())); land() }
+
+    check('seedSkuCosts rows: costIndex_ yields US$2 for each code (factory sheet and Summary)', () => {
+      seedAndLand()
+      eq(gs.costIndex_('P1'), { K1: { cost: 2, currency: 'USD' }, K2: { cost: 2, currency: 'USD' }, K3: { cost: 2, currency: 'USD' } })
+      // The factory sheet: a line sold before the codes (seller_sku blank) is relabelled by id, then costed.
+      const cur = gs.__lookup('currentIdentifiers_')(gs.listSkus_('P1'))
+      const v = gs.__lookup('withCurrentIdentifier_')({ sku_id: '7002', seller_sku: '', sold_units: 3 }, cur)
+      gs.__lookup('applyCosts_')([v], gs.costIndex_('P1'))
+      eq([v.seller_sku, v.cost_each, v.cost_currency], ['K2', 2, 'USD'])
+      eq(gs.__lookup('listingCost_')([v]), { by: { USD: 6 }, uncosted: 0 }, 'the Summary cost columns read this')
+    })
+
+    check('seedSkuCosts rows: pendingToCarry_ never carries them, even when TikTok\'s read omits them', () => {
+      seedAndLand()
+      eq(gs.pendingToCarry_('P1', { skus: [] }, null), [])
+      eq(gs.pendingToCarry_('P1', gs.productVersions_('HZ', 'P1').pending, null), [])
+    })
+
+    check('seedSkuCosts rows: the Orders screen cost total picks them up, by seller_sku or by TikTok id', () => {
+      seedAndLand()
+      const listings = [{ listing_id: 'P1' }]
+      gs.attachCostTotals_(listings, [
+        { order_id: 'o1', listing_id: 'P1', seller_sku: 'K1', sku_id: '7001', sale_price: '25', status: 'DELIVERED', quantity: 2 },
+        { order_id: 'o2', listing_id: 'P1', seller_sku: '', sku_id: '7003', sale_price: '30', status: 'DELIVERED', quantity: 1 },
+      ], {}, (id) => { const rows = gs.listSkus_(id); return { costs: gs.costIndex_(id, rows), rows } })
+      eq(listings[0].cost_total, { amount: 6, currency: 'USD', amounts: { USD: 6 }, costed_units: 3, units: 3 })
+    })
+
+    check('seedSkuCosts rows: the phone draws them as ours with the cost, stamps nothing, and Edit cost works', () => {
+      seedAndLand()
+      const st = gs.listingState_('P1')
+      const by = (id) => st.variants.find((v) => v.tiktok_sku_id === id) || {}
+      eq(st.variants.length, 3, 'each SKU drawn once')
+      eq([by('7002').identifier, by('7002').external, by('7002').cost, by('7002').cost_currency, by('7002').state], ['K2', false, '2.00', 'USD', 'live'])
+      eq(gs.__lookup('skuRowUpdates_')(gs.listSkus_('P1'), tt.v2.skus.map((x) => gs.productVersions_('HZ', 'P1').pending.skus.find((y) => y.id === x.id)), new Date().toISOString(), Date.now()), [])
+      const set = call('setCost', { listing_id: 'P1', identifier: 'K2', tiktok_sku_id: '7002', cost: '2.40', cost_currency: 'USD', expected_before: '2.00', expected_currency: 'USD' })
+      eq(set.ok && [set.ok.before_cost, set.ok.cost], ['2', '2.40'], JSON.stringify(set))
+      eq(gs.costIndex_('P1').K2, { cost: 2.4, currency: 'USD' })
+      eq(gs.costIndex_('P1').K1, { cost: 2, currency: 'USD' }, 'only K2 changed')
+    })
+
+    check('seedSkuCosts rows: the next code is K4, and one deleted in Seller Center is marked removed; its restore is refused cleanly', () => {
+      seedAndLand()
+      eq(gs.reserveIdentifier_('P1', 'K').identifier, 'K4')
+      eq(gs.mayBeFull_('P1', 150), false)
+      // Taken off in Seller Center: marked removed after the grace, then a restore is refused for want of a photo.
+      skuRows.forEach((r) => { r[HEAD.indexOf('confirmed_at')] = new Date(Date.now() - 3600 * 1000).toISOString() })
+      gs.invalidateRead_(); cacheState.store = {}
+      const after = gs.__lookup('skuRowUpdates_')(gs.listSkus_('P1'), gs.productVersions_('HZ', 'P1').pending.skus.filter((x) => x.id !== '7003'), new Date().toISOString(), Date.now())
+      eq(after.map((u) => [u.status, skuRows.find((r) => r[HEAD.indexOf('sku_id')] === u.sku_id)[HEAD.indexOf('identifier')]]), [['removed', 'K3']])
+      gs.markSkus_(after)
+      gs.invalidateRead_(); cacheState.store = {}
+      let err = null
+      try { gs.restoreVariation_('P1', 'K3', 1, user) } catch (e) { err = gs.codeOf_(e) }
+      eq(err, 'TS-PRD-36')
+      eq(tt.writes.length, 0)
+      // And the Removed tab does not offer the Restore it would refuse.
+      const removed = gs.__lookup('removedVariations_')('P1')
+      eq(removed.variants.map((v) => [v.identifier, v.restorable]), [['K3', false]])
+    })
+  }
 }
 
 
@@ -7793,6 +9532,27 @@ check('a cost is kept as typed, with its currency', () => {
   eq(gs.costFields_({ cost: ' 3 ', cost_currency: 'SGD' }), { cost: '3', cost_currency: 'SGD' })
 })
 
+check('a cost in CNY (Brien, 9 Dec) is kept as typed, labelled CN¥, and keyed apart from SGD', () => {
+  eq(gs.costFields_({ cost: '52', cost_currency: 'cny' }), { cost: '52', cost_currency: 'CNY' })
+  eq(gs.costFields_({ cost: '52', cost_currency: ' CNY ' }), { cost: '52', cost_currency: 'CNY' })
+  eq(gs.costLabel_('21.8', 'CNY'), 'CN\u00a521.80')
+  eq(gs.costLabel_('3', 'usd'), 'US$3.00')
+  eq(gs.costLabel_('3', ''), 'S$3.00')
+  eq(gs.costKey_('5.2', 'cny'), '520 CNY')
+  eq(gs.costKey_('5.20', 'CNY') === gs.costKey_('5.2', 'SGD'), false, 'same figure, other currency: another cost')
+  eq(gs.COST_CURRENCY_PROBLEM, 'Cost currency must be SGD, USD or CNY.')
+  eq(gs.validateCost_('5.2'), '')
+})
+
+check('the app and the backend offer the same cost currencies', () => {
+  const rules = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'lib', 'tiktok-rules.ts'), 'utf8')
+  const m = /export const COST_CURRENCIES = \[([^\]]*)\]/.exec(rules)
+  eq(Boolean(m), true, 'COST_CURRENCIES in tiktok-rules.ts')
+  const app = m[1].split(',').map((x) => x.trim().replace(/'/g, '')).filter(Boolean)
+  eq(app, Object.keys(gs.COST_CURRENCIES))
+  eq(gs.SUMMARY_COST_CURRENCIES, app, 'and the Summary has a column for each, always')
+})
+
 check('no cost, or a bad one, is blank and never stops the push', () => {
   eq(gs.costFields_({}), { cost: '', cost_currency: '' })
   ;['abc', '-1', '1.234', '100000.01', '1e3'].forEach((bad) => {
@@ -7881,6 +9641,180 @@ check('the cost columns are always on the factory sheet, blank when nothing is c
   const tot2 = gs.itemTotalRow_(cols2, gs.addTally_(gs.addTally_(gs.emptyTally_(), CLEAN), MESSY), [CLEAN, costed])
   eq(tot2.slice(-3), ['SGD', '', 3])
   eq(tot2.length, gs.itemHeader_(cols2).length)
+})
+
+// ---------------------------------------------------------------------------
+// The Summary carries each listing's cost of goods too (Brien, 9 Dec: "the
+// cost of goods columns are not showing in the exported Summary tab"). Per
+// currency, never converted, always present, and equal to the factory sheet's
+// TOTAL because both are read from listingCost_ of the same costed rows.
+// ---------------------------------------------------------------------------
+console.log('\nthe Summary carries the cost of goods')
+
+const SUM_COST_HEAD = ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (CNY)', 'Sold variations with no cost']
+
+// One listing's variations, as listingOrders_ hands them to the export.
+function costVar(sku, sold, extra) {
+  return Object.assign(gs.emptyTally_(), {
+    seller_sku: sku, variation: sku, ordered_units: sold, sold_units: sold,
+    ordered_value: sold * 10, sold_value: sold * 10,
+  }, extra || {})
+}
+
+check('the Summary cost columns are always there, blank when nothing is costed', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  const cur = gs.summaryCostCurrencies_([])
+  eq(cur, ['SGD', 'USD', 'CNY'])
+  const head = gs.summaryHeader_(cols, cur)
+  eq(head.slice(-4), SUM_COST_HEAD)
+  eq(gs.summaryHeader_(cols).slice(-4), SUM_COST_HEAD, 'no currencies passed: still SGD, USD and CNY')
+  const lc = gs.listingCost_([costVar('A1', 2)])
+  const row = gs.summaryRow_(cols, CLEAN, cur, lc)
+  eq(row.slice(-4), ['', '', '', 1], 'nothing costed: blank figures, one sold variation without a cost')
+  eq(row.length, head.length)
+  const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 2, cur, [lc])
+  eq(tot.slice(-4), ['', '', '', 1])
+  eq(tot.length, head.length)
+})
+
+check("a listing's Summary cost equals its factory sheet's TOTAL", () => {
+  // Odd cents so per-row rounding matters: the Summary must sum the same
+  // rounded row figures the factory sheet shows, not re-derive them.
+  const vars = gs.applyCosts_([costVar('A1', 3), costVar('A2', 7), costVar('A3', 1)], {
+    A1: { cost: 1.335, currency: 'SGD' }, A2: { cost: 2.115, currency: 'SGD' },
+  })
+  const icols = gs.tallyColumns_(vars)
+  const itot = gs.itemTotalRow_(icols, vars.reduce((t, v) => gs.addTally_(t, v), gs.emptyTally_()), vars)
+  const r2 = (n) => Math.round(n * 100) / 100
+  const rowSum = vars.map((v) => gs.itemRow_(icols, v).slice(-1)[0])
+    .filter((x) => x !== '').reduce((a, b) => r2(a + b), 0)
+  eq(itot.slice(-1)[0], rowSum, 'factory TOTAL is the sum of its rows')
+  const lc = gs.listingCost_(vars)
+  const cur = gs.summaryCostCurrencies_([lc])
+  const srow = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, cur, lc)
+  eq(srow.slice(-4)[0], itot.slice(-1)[0], 'Summary SGD = factory sheet TOTAL')
+  eq(itot[itot.length - 3], 'SGD')
+  eq(srow.slice(-4)[1], '', 'no USD cost: blank')
+  eq(srow.slice(-4)[2], '', 'no CNY cost: blank')
+  eq(srow.slice(-1)[0], 1, 'A3 sold with no cost')
+})
+
+check('SGD and USD stay in separate Summary columns, never added', () => {
+  const vars = gs.applyCosts_([costVar('A1', 2), costVar('A2', 3)], {
+    A1: { cost: 4, currency: 'USD' }, A2: { cost: 2.5, currency: 'SGD' },
+  })
+  const lc = gs.listingCost_(vars)
+  eq(lc.by, { USD: 8, SGD: 7.5 })
+  const cur = gs.summaryCostCurrencies_([lc])
+  const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, cur, lc)
+  eq(row.slice(-4), [7.5, 8, '', 0])
+  // And the factory sheet says the same, in words.
+  eq(gs.costTotal_(vars), ['Mixed', '', 'SGD 7.50 + USD 8.00'])
+})
+
+check('CNY (9 Dec) has its own Summary column and factory-sheet wording, never added to SGD or USD', () => {
+  const vars = gs.applyCosts_([costVar('A1', 2), costVar('A2', 3), costVar('A3', 4)], {
+    A1: { cost: 4, currency: 'USD' }, A2: { cost: 2.5, currency: 'SGD' }, A3: { cost: 5.2, currency: 'CNY' },
+  })
+  const icols = gs.tallyColumns_(vars)
+  eq(gs.itemRow_(icols, vars[2]).slice(-3), ['CNY', 5.2, 20.8], 'the factory row says CNY, its cost, and cost x net sold')
+  const lc = gs.listingCost_(vars)
+  eq(lc.by, { USD: 8, SGD: 7.5, CNY: 20.8 })
+  const cur = gs.summaryCostCurrencies_([lc])
+  eq(cur, ['SGD', 'USD', 'CNY'], 'no extra column: CNY is one of the three always there')
+  const cols = gs.tallyColumns_([CLEAN])
+  eq(gs.summaryHeader_(cols, cur).slice(-4), SUM_COST_HEAD)
+  eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-4), [7.5, 8, 20.8, 0])
+  eq(gs.costTotal_(vars), ['Mixed', '', 'CNY 20.80 + SGD 7.50 + USD 8.00'])
+  const onlyCny = gs.applyCosts_([costVar('C1', 5)], { C1: { cost: 1.1, currency: 'CNY' } })
+  eq(gs.costTotal_(onlyCny), ['CNY', '', 5.5], 'one currency: the TOTAL is a figure, not words')
+  const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 2, cur, [lc, gs.listingCost_(onlyCny)])
+  eq(tot.slice(-4), [7.5, 8, 26.3, 0], 'TOTAL: CNY 20.80 + 5.50 summed in its own column')
+  const head = gs.summaryHeadRows_({ brand: 'HOUZE' }, 'w', 'brien', cols, {}).rows.map((r) => r[0]).join('\n')
+  eq(/SGD, USD and CNY apart, never converted/.test(head), true, head)
+})
+
+check('uncosted variations are counted only when they sold', () => {
+  const vars = gs.applyCosts_([
+    costVar('A1', 2), costVar('A2', 0, { ordered_units: 2, cancelled_units: 2 }),
+    costVar('A3', 1), costVar('A4', 5),
+  ], { A4: { cost: 0, currency: 'SGD' } })
+  const lc = gs.listingCost_(vars)
+  eq(lc.uncosted, 2, 'A1 and A3 sold uncosted; A2 sold nothing; A4 is costed at 0')
+  eq(lc.by, { SGD: 0 }, 'a cost of 0 is a cost')
+  const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, gs.summaryCostCurrencies_([lc]), lc)
+  eq(row.slice(-4), [0, '', '', 2])
+})
+
+check('the Summary TOTAL sums each currency apart', () => {
+  const a = gs.listingCost_(gs.applyCosts_([costVar('A1', 2), costVar('A2', 1)],
+    { A1: { cost: 1.1, currency: 'SGD' } }))
+  const b = gs.listingCost_(gs.applyCosts_([costVar('B1', 3), costVar('B2', 2)],
+    { B1: { cost: 2.2, currency: 'SGD' }, B2: { cost: 5, currency: 'USD' } }))
+  const c = gs.listingCost_(gs.applyCosts_([costVar('C1', 4)], {}))
+  const cols = gs.tallyColumns_([CLEAN, MESSY])
+  const cur = gs.summaryCostCurrencies_([a, b, c])
+  const totals = gs.addTally_(gs.addTally_(gs.emptyTally_(), CLEAN), MESSY)
+  const tot = gs.summaryTotalRow_(cols, totals, 3, cur, [a, b, c])
+  eq(tot.slice(-4), [8.8, 10, '', 2], 'SGD 2.20 + 6.60, USD 10, A2 and C1 uncosted')
+  eq(tot.length, gs.summaryHeader_(cols, cur).length)
+})
+
+check('a line with no listing id: blank cost cells, and the TOTAL still lines up', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  const a = gs.listingCost_(gs.applyCosts_([costVar('A1', 2)], { A1: { cost: 3, currency: 'USD' } }))
+  const listingCosts = [a, null]
+  const cur = gs.summaryCostCurrencies_(listingCosts)
+  const head = gs.summaryHeader_(cols, cur)
+  const orphan = Object.assign({}, CLEAN, { listing_id: '', product_name: 'Mystery' })
+  const row = gs.summaryRow_(cols, orphan, cur, null)
+  eq(row.slice(-4), ['', '', '', ''], 'no sheet, nothing to cost')
+  eq(row.length, head.length)
+  const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 1, cur, listingCosts)
+  eq(tot.slice(-4), ['', 6, '', 0])
+  const onlyOrphans = gs.summaryTotalRow_(cols, gs.emptyTally_(), 0, cur, [null])
+  eq(onlyOrphans.slice(-4), ['', '', '', ''])
+  eq(onlyOrphans.length, head.length)
+})
+
+check('a hand-typed other currency gets its own Summary column, not dropped', () => {
+  const lc = gs.listingCost_(gs.applyCosts_([costVar('A1', 2)], { A1: { cost: 3, currency: 'EUR' } }))
+  const cur = gs.summaryCostCurrencies_([lc])
+  eq(cur, ['SGD', 'USD', 'CNY', 'EUR'])
+  const cols = gs.tallyColumns_([CLEAN])
+  eq(gs.summaryHeader_(cols, cur).slice(-5),
+    ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (CNY)', 'Purchase cost (EUR)', 'Sold variations with no cost'])
+  eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-5), ['', '', '', 6, 0])
+})
+
+check('a renamed code (JP6 -> F6) is costed the same on the Summary as on its factory sheet', () => {
+  // The order line still says JP6; the cost is on record under F6, found by
+  // TikTok sku id the way listingOrders_ does it. A removed JP row with an
+  // older, different cost must not show through, on either sheet.
+  const skus = [
+    { identifier: 'JP6', status: 'removed', created_at: '2026-11-01T00:00:00Z', tiktok_sku_id: '9106', cost: '9.99', cost_currency: 'USD' },
+    { identifier: 'F6', status: 'pushed', created_at: '2026-12-07T00:00:00Z', tiktok_sku_id: '9106', cost: '1.25', cost_currency: 'USD' },
+    { identifier: 'F7', status: 'pushed', created_at: '2026-12-07T00:00:00Z', tiktok_sku_id: '9107', cost: '2', cost_currency: 'SGD' },
+  ]
+  const current = gs.currentIdentifiers_(skus.filter((r) => r.status === 'pushed'))
+  const vars = [
+    costVar('JP6', 4, { sku_id: '9106' }), costVar('F7', 3, { sku_id: '9107' }), costVar('X9', 1, { sku_id: '9999' }),
+  ].map((v) => gs.withCurrentIdentifier_(v, current))
+  eq(vars[0].seller_sku, 'F6')
+  gs.applyCosts_(vars, gs.costIndex_('L1', skus))
+  const icols = gs.tallyColumns_(vars)
+  const itot = gs.itemTotalRow_(icols, vars.reduce((t, v) => gs.addTally_(t, v), gs.emptyTally_()), vars)
+  eq(itot.slice(-1)[0], 'SGD 6.00 + USD 5.00')
+  const lc = gs.listingCost_(vars)
+  const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, gs.summaryCostCurrencies_([lc]), lc)
+  eq(row.slice(-4), [6, 5, '', 1], 'same SGD and USD as the factory TOTAL; X9 sold uncosted')
+})
+
+check('the head block says the Summary carries the cost totals', () => {
+  const text = gs.summaryHeadRows_({ brand: 'HOUZE' }, 'w', 'brien', gs.tallyColumns_([CLEAN]), {})
+    .rows.map((r) => r[0]).join('\n')
+  eq(/each listing’s total below/.test(text), true, text)
+  eq(/never converted/.test(text), true, text)
 })
 
 
@@ -8358,6 +10292,8 @@ console.log('\nself-deploy')
       if (thrower === 'before') throw new Error('Exception: Service invoked too many times for one day: urlfetch.')
       if (o.fail && o.fail[key]) return reply(o.fail[key].status, o.fail[key].body || { error: { message: 'stub ' + key } })
       if (url === gs.DEPLOY_MANIFEST_URL) return reply(200, manifest)
+      // Sister deploy (Sister.gs) runs after a current tick: nothing listed.
+      if (url === gs.SISTER_MANIFEST_URL) return reply(404, '404: Not Found')
       if (url === gs.BUNDLE_URL) return reply(200, null, bytes)
       if (url === gs.DEPLOY_REPO_API_URL) return reply(200, o.repo || { id: gs.DEPLOY_REPO_ID, full_name: 'brienchua818/tiktokshop' })
       if (key === 'get /content') return reply(200, { scriptId: 'SCRIPT1', files: w.files })
@@ -8416,6 +10352,11 @@ console.log('\nself-deploy')
     gs.__setSheetImpl(() => ({ appendRow: (r) => w.logRows.push(r) }))
     lockState.refused = false
     delete authState.props[gs.DEPLOY_STATE_KEY]
+    // A sister-deploy key and its Drive file already made, so a current tick's
+    // runSisterDeploy_ only reads its (absent) manifest.
+    authState.props[gs.SISTER_KEY_PROP] = 'f'.repeat(64)
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE', keyFileCheckedAt: Date.now(),
+      keyFp: require('crypto').createHmac('sha256', Buffer.from('f'.repeat(64), 'hex')).update('id').digest('hex').slice(0, 16) })
     Object.keys(CACHE.store).forEach((k) => { if (k.indexOf('warn:') === 0) delete CACHE.store[k] })
     w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
     w.writes = () => w.api().filter((c) => c.method !== 'get')
@@ -8847,7 +10788,8 @@ console.log('\nself-deploy')
     eq(w.versions, 1)
     eq(w.live.DEP1, 7, 'the live deployment moved by the tick, not by hand')
     eq([w.state().version, w.state().build, w.state().sha256], [7, BUILD, w.manifest.sha256])
-    eq(gs.autoDeployTick(TRIGGER).status, 'current')
+    const cur = gs.autoDeployTick(TRIGGER)
+    eq([cur.status, cur.sister && cur.sister.status], ['current', 'none'], 'a current tick also asks for sister work (none listed)')
     at(Date.now() + 2 * HOUR, () => eq(gs.autoDeployTick(TRIGGER).status, 'current', 'and the hourly live check agrees'))
     eq(w.versions, 1, 'no second version, ever')
   })
@@ -9148,7 +11090,7 @@ console.log('\nself-deploy')
   // starts with requireOwnerRun_. A new public function fails this until it
   // is one of the three.
   const ENTRY_POINTS = ['doGet', 'doPost']
-  const TRIGGER_HANDLERS = { autoDeployTick: /^\s*if \(!isTriggerRun_\(e, DEPLOY_TRIGGER_FN\)\) return/, syncRecentOrders: /^\s*(\/\/[^\n]*\n\s*)*if \(!isTriggerRun_\(e, SYNC_TRIGGER_FN\) && !isOwnerRun_\(\)\)/ }
+  const TRIGGER_HANDLERS = { exportQueueTick: /^\s*if \(!isTriggerRun_\(e, EXPORT_TRIGGER_FN\)\) return/, autoDeployTick: /^\s*if \(!isTriggerRun_\(e, DEPLOY_TRIGGER_FN\)\) return/, syncRecentOrders: /^\s*(\/\/[^\n]*\n\s*)*if \(!isTriggerRun_\(e, SYNC_TRIGGER_FN\) && !isOwnerRun_\(\)\)/ }
   const publicFns = []
   for (const f of FILES) {
     const text = fs.readFileSync(path.join(DIR, f), 'utf8')
@@ -9164,7 +11106,7 @@ console.log('\nself-deploy')
   check('public functions: the audited list', () => {
     eq(publicFns.map((p) => p.name).sort(), ['authorizeAll', 'authorizeHOUZE', 'authorizePaintingMatters',
       'authorizeTableMatters', 'autoDeployTick', 'checkSetup', 'checkStockSemantics', 'doGet', 'doPost',
-      'inspectOrders', 'inspectProduct', 'installAutoDeploy', 'installOrderSync', 'removeOrderSync',
+      'exportQueueTick', 'inspectOrders', 'inspectProduct', 'installAutoDeploy', 'installOrderSync', 'removeOrderSync',
       'setupSheets', 'syncRecentOrders', 'ttAuthorizeUrl', 'ttSelfTest', 'uninstallAutoDeploy', 'warmShop'])
   })
 
@@ -9739,6 +11681,2144 @@ console.log('\nword pad')
 
   gs.__setSheetImpl(savedSheet)
   reset()
+}
+
+
+// ── Factories and one purchase order per factory (Brien, 9 Dec) ─────────
+//
+// One shared table (the AWB data spreadsheet's Factories tab), read here;
+// a listing's factory from its id, else the "(X)" at the start of its title;
+// and a queue that builds one file per factory, one at a time, claimed under
+// the lock for milliseconds, with one TikTok check per batch.
+{
+  console.log('\nfactories and the per-factory export queue')
+  const savedSheet = gs.__getSheetImpl()
+  const savedScript = gs.__getScriptApp()
+  const savedFetch = gs.__getUrlFetch()
+  const SSA = gs.__spreadsheetApp
+
+  const HEAD = gs.FACTORIES_HEADERS
+  const table = (rows) => [HEAD].concat(rows.map((r) => [r[0], r[1], r[2] || '', '', r[3] === undefined ? 'Yes' : r[3], '']))
+  const idx = (rows) => gs.factoryIndex_(gs.factoryRowsFromValues_(table(rows)).rows)
+
+  // A Sheets layer that keeps the Log and answers the Listings tab.
+  let logRows = []
+  let listingsTab = []
+  const fakeSheets = () => gs.__setSheetImpl((name) => {
+    if (name === 'Log') return { appendRow: (r) => logRows.push(r), getLastRow: () => logRows.length + 1 }
+    const rows = name === 'Listings'
+      ? listingsTab.map((r) => gs.__realHeaders.Listings.map((h) => (r[h] === undefined ? '' : r[h])))
+      : []
+    return { getLastRow: () => rows.length + 1, getRange: (r, c, nr) => ({ getValues: () => rows.slice(0, nr) }) }
+  })
+  const resetFactories = () => {
+    gs.__resetFactoryMemo()
+    CACHE.store = {}
+    logRows = []
+    listingsTab = []
+    gs.invalidateRead_()
+    fakeSheets()
+  }
+
+  check('factory: a listing id in the table beats the title\'s letters', () => {
+    const i = idx([['A', 'Malani'], ['G', 'Arawali', '1734894427156678638']])
+    eq(gs.resolveFactory_('1734894427156678638', ['(A) INDIA Live Stream'], i), { factory: 'Arawali', via: 'listing_id', prefix: '' })
+    eq(gs.resolveFactory_('1734894427156678000', ['(A) INDIA Live Stream'], i).factory, 'Malani', 'another id: its letters')
+  })
+
+  check('factory: the longest prefix wins, so AA is never A and OA is never O', () => {
+    const i = idx([['A', 'Alpha'], ['AA', 'Double'], ['O', 'Oscar'], ['OA', 'Oscar Alpha']])
+    eq(gs.resolveFactory_('1', ['(AA) INDIA Live Stream | HOUZE Dec 2026'], i).factory, 'Double')
+    eq(gs.resolveFactory_('1', ['(A) INDIA Live Stream | HOUZE Dec 2026'], i).factory, 'Alpha')
+    eq(gs.resolveFactory_('1', ['(OA) Ashleah_Loi'], i).factory, 'Oscar Alpha')
+    eq(gs.resolveFactory_('1', ['( o ) lower case, spaced'], i).factory, 'Oscar')
+  })
+
+  check('factory: "(BRI)" is not B, and letters anywhere but the start are not a prefix', () => {
+    const i = idx([['B', 'Samarth'], ['N', 'KhatriTex']])
+    eq(gs.resolveFactory_('1', ['(BRI) Brass lamp'], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['Bright lamp (B)'], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['B: Mr Bigg'], i).factory, 'Unassigned', 'only the "(X)" form')
+    eq(gs.resolveFactory_('1', ['(B) Mr Bigg | Samarth Wooden Furnitures'], i).factory, 'Samarth')
+    eq(gs.resolveFactory_('1', ['(N) Ashleah_Loi INDIA Live Stream (2)'], i).factory, 'KhatriTex', 'a second copy keeps its letter')
+  })
+
+  check('factory: unknown, blank and inactive are Unassigned', () => {
+    const i = idx([['Z', 'Zed', '', 'No'], ['Y', 'Yes Co']])
+    eq(gs.resolveFactory_('1', ['(X) nobody'], i), { factory: 'Unassigned', via: '', prefix: '' })
+    eq(gs.resolveFactory_('', [''], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['(Z) inactive row'], i).factory, 'Unassigned')
+    eq(gs.resolveFactory_('1', ['(Y) blank Active is active'], idx([['Y', 'Yes Co', '', '']])).factory, 'Yes Co')
+  })
+
+  check('factory table: columns by name, a number in Listing IDs is reported and not matched', () => {
+    const values = [['Notes', 'Factory', 'Active', 'Prefix', 'Listing IDs'],
+      ['', 'Arawali', 'Yes', 'g', '1734904181862402030, 1734973177672599534'],
+      ['', 'Malani', 'Yes', 'A', 1.73489442715668e18],
+      ['', '', 'Yes', 'Q', '']]
+    const out = gs.factoryRowsFromValues_(values)
+    eq(out.rows.map((r) => [r.prefix, r.factory, r.listing_ids]), [['G', 'Arawali', ['1734904181862402030', '1734973177672599534']], ['A', 'Malani', []]])
+    eq(out.warnings.length, 1)
+    eq(/lost digits/.test(out.warnings[0]), true, out.warnings[0])
+    throws(() => gs.factoryRowsFromValues_([['Prefix', 'Name']]), /no "Factory" column/)
+  })
+
+  check('factory table: the 9 Dec defaults, one row per prefix', () => {
+    const i = gs.factoryIndex_(gs.defaultFactoryRows_())
+    eq(Object.keys(i.byPrefix).sort(), ['A', 'AA', 'B', 'C', 'D', 'E', 'F', 'G', 'J', 'K', 'M', 'N', 'O', 'OA', 'P', 'Q'])
+    eq([i.byPrefix.AA, i.byPrefix.Q, i.byPrefix.OA, i.byPrefix.F, i.byPrefix.P, i.byPrefix.K],
+      ['Malani', 'Natural Fibres', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob'])
+    eq(i.names, ['Malani', 'Samarth', 'Natural Fibres', 'Arawali', 'KhatriTex', 'Natural Fibres + Marble Supplier', 'Jodhpur Furniture Supplier', 'Door Knob'])
+  })
+
+  // The AWB data spreadsheet, as far as this backend touches it.
+  const fakeSpreadsheet = (start) => {
+    const st = { tab: start, inserted: 0, written: null, opened: 0, format: null }
+    const sheet = () => ({
+      getMaxRows: () => 1000,
+      getRange: (r, c, nr, nc) => ({
+        setValues: (v) => { st.written = v; st.tab = v.map((row) => row.slice()) },
+        setNumberFormat: (f) => { st.format = [r, c, nr, nc, f] },
+        setFontWeight: () => {},
+      }),
+      setFrozenRows: () => {},
+      getDataRange: () => ({ getValues: () => st.tab.map((row) => row.slice()) }),
+    })
+    st.ss = {
+      getSheetByName: (n) => (n === 'Factories' && st.tab ? sheet() : null),
+      insertSheet: (n) => { st.inserted++; st.tab = [[]]; return sheet() },
+    }
+    return st
+  }
+
+  check('factory table: a missing tab is created with the defaults, ids formatted as text first', () => {
+    resetFactories()
+    const st = fakeSpreadsheet(null)
+    SSA.openById = (id) => { st.opened++; eq(id, '1D4t3ejtfe5av0B5LOAV1jax0D4wny5VAMu6-eOa3XMs'); return st.ss }
+    const t = gs.factoryTable_()
+    eq(st.inserted, 1)
+    eq(st.written[0], gs.FACTORIES_HEADERS)
+    eq(st.written.length, gs.FACTORY_DEFAULTS.length + 1)
+    eq(st.written[1], ['A', 'Malani', '', '', 'Yes', ''])
+    eq(st.format && st.format[1] === 3 && st.format[4], '@', 'Listing IDs is plain text before anything is typed')
+    eq([t.source, t.created, t.rows.length], ['sheet', true, 16])
+    eq(logRows.some((r) => r[2] === 'factories_tab_created'), true)
+    delete SSA.openById
+  })
+
+  check('factory table: an existing tab is read and never written over; cached ten minutes', () => {
+    resetFactories()
+    const st = fakeSpreadsheet(table([['G', 'Arawali Edited']]))
+    SSA.openById = () => { st.opened++; return st.ss }
+    const t = gs.factoryTable_()
+    eq([st.inserted, st.written], [0, null], 'nothing written')
+    eq(t.rows.map((r) => r.factory), ['Arawali Edited'])
+    gs.__resetFactoryMemo()
+    gs.factoryTable_()
+    eq(st.opened, 1, 'the second request is served from the cache')
+    eq(CACHE.ttl[gs.FACTORIES_CACHE_KEY], 600)
+    delete SSA.openById
+  })
+
+  check('factory table: a spreadsheet that cannot be opened gives the defaults and a warning, never a failure', () => {
+    resetFactories()
+    SSA.openById = () => { throw new Error('You do not have permission to access the requested document.') }
+    const t = gs.factoryTable_()
+    eq(t.source, 'defaults')
+    eq(t.rows.length, 16)
+    eq(/permission/.test(t.error), true)
+    eq(logRows.some((r) => /TS-FAC-01/.test(r[4])), true, 'logged with its code')
+    const s = gs.summaryWithFactories_({ listings: [{ listing_id: '1', product_name: '(K) Door knob' }] })
+    eq([s.listings[0].factory, s.factories.source], ['Door Knob', 'defaults'])
+    delete SSA.openById
+  })
+
+  check('withFactories_: a title renamed after the order is placed from the Listings tab', () => {
+    resetFactories()
+    SSA.openById = () => { throw new Error('nope') }
+    listingsTab = [{ listing_id: '1738946745075009518', product_name: '(K) HOUZE Hand Made Ceramic Door Knob, 4 cm' }]
+    const s = gs.withFactories_({ listings: [
+      { listing_id: '1738946745075009518', product_name: 'HOUZE Hand Made Ceramic Door Knob, 4 cm' },
+      { listing_id: '1734904181862402030', product_name: '(G) INDIA Live Stream' },
+      { listing_id: '', product_name: '(G) no listing id' },
+      { listing_id: '9', product_name: 'Bowl' },
+    ] })
+    eq(s.listings.map((l) => [l.factory, l.factory_via]), [['Door Knob', 'prefix'], ['Arawali', 'prefix'], ['Arawali', 'prefix'], ['Unassigned', '']])
+    delete SSA.openById
+  })
+
+  // ── the queue ─────────────────────────────────────────────────────────
+  const WIN = { from_date: '2026-12-03', from_time: '00:00', to_date: '2026-12-08', to_time: '23:59' }
+  const SUMMARY = () => ({
+    listings: [
+      { listing_id: '1734904181862402030', product_name: '(G) INDIA Live Stream', units: 30 },
+      { listing_id: '1734973177672599534', product_name: '(E) INDIA Live Stream', units: 5 },
+      { listing_id: '1734894427156678638', product_name: '(A) INDIA Live Stream', units: 12 },
+      { listing_id: '1734000000000000001', product_name: 'Bowl with no letter', units: 2 },
+      { listing_id: '', product_name: '(G) unattributed', units: 1 },
+    ],
+  })
+  let q
+  const queueWorld = (opts = {}) => {
+    resetFactories()
+    SSA.openById = () => { throw new Error('offline in tests') }
+    authState.props = {}
+    lockState.refused = false
+    lockState.acquisitions = 0
+    q = { reconciles: 0, exports: [], fail: opts.fail || {}, skipped: opts.skipped || {}, triggers: [], deleted: 0, created: 0, folders: {} }
+    q.restore = [
+      ['orderSummary_', gs.__setFn('orderSummary_', () => SUMMARY())],
+      ['reconcileWindow_', gs.__setFn('reconcileWindow_', () => { q.reconciles++; return { checked: 40, missing: ['578000000000000001', '578000000000000002'], units: 3 } })],
+      ['exportOrders_', gs.__setFn('exportOrders_', (shopId, ids, fd, ft, td, tt, actor, o) => {
+        q.exports.push({ shopId, ids, actor, o, during: lockState.held })
+        if (q.fail[o.factory]) { const e = new Error(q.fail[o.factory]); e.code = 'TS-EXP-04'; throw e }
+        return { file_id: 'file-' + o.factory, photos_placed: 10, photos_missing: 1, photos_skipped: q.skipped[o.factory] || 0, listings: ids.length, units: 7 }
+      })],
+      ['datedExportFolder_', gs.__setFn('datedExportFolder_', () => ({
+        getId: () => 'day', getName: () => '2026-12-09', getParents: () => ({ hasNext: () => false }),
+        getFoldersByName: (n) => ({ hasNext: () => !!q.folders[n], next: () => q.folders[n] }),
+        createFolder: (n) => { q.created++; q.folders[n] = { getId: () => 'batch-folder', getName: () => n, getParents: () => ({ hasNext: () => false }) }; return q.folders[n] },
+      }))],
+    ]
+    gs.__setDriveApp({ getFolderById: (id) => ({ getId: () => id }) })
+    gs.__setScriptApp({
+      getProjectTriggers: () => q.triggers.map((h, i) => ({ getHandlerFunction: () => h, getUniqueId: () => 'export-' + i })),
+      newTrigger: (h) => ({ timeBased: () => ({ everyMinutes: (m) => ({ create: () => { eq(m, 1); q.triggers.push(h) } }) }) }),
+      deleteTrigger: (t) => { q.deleted++; q.triggers.splice(q.triggers.indexOf(t.getHandlerFunction()), 1) },
+    })
+  }
+  const queueDone = () => {
+    q.restore.forEach(([n, f]) => gs.__setFn(n, f))
+    delete SSA.openById
+    gs.__setScriptApp(savedScript)
+  }
+  const stored = () => JSON.parse(authState.props[gs.EXPORT_QUEUE_KEY])
+
+  check('queue: one job per factory with orders, one TikTok check, the batch folder, the timer', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani', 'Door Knob', 'Unassigned'], 'Brien Chua (b@x)')
+      eq(b.jobs.map((j) => [j.factory, j.listing_ids]), [
+        ['Arawali', ['1734904181862402030', '1734973177672599534']],
+        ['Malani', ['1734894427156678638']],
+        ['Unassigned', ['1734000000000000001']],
+      ], 'a line with no listing id is in no factory file')
+      eq(b.skipped, ['Door Knob'])
+      eq(q.reconciles, 1)
+      eq(q.created, 1)
+      eq(Object.keys(q.folders), ['Purchase orders 2026-12-03 to 2026-12-08'])
+      eq(q.triggers, ['exportQueueTick'])
+      eq([b.total, b.queued, b.finished, b.requester], [3, 3, false, 'Brien Chua (b@x)'])
+      eq(b.jobs[0].name, 'Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx')
+      eq(stored().batches[0].reconciliation, { checked: 40, missing: ['578000000000000001', '578000000000000002'], missing_count: 2, units: 3 })
+      eq(authState.props[gs.EXPORT_QUEUE_KEY].length < gs.EXPORT_QUEUE_MAX_CHARS, true)
+    } finally { queueDone() }
+  })
+
+  check('queue: the same factory and window is refused while it is pending; another window is not', () => {
+    queueWorld()
+    try {
+      gs.queueFactoryExports_('HZ', WIN, ['Arawali'], 'A')
+      let err = null
+      try { gs.queueFactoryExports_('HZ', WIN, ['Malani', 'Arawali'], 'B') } catch (e) { err = e }
+      eq(err && err.code, 'TS-FAC-09')
+      eq(/Arawali/.test(err.message), true)
+      eq(q.reconciles, 1, 'refused before the TikTok scan')
+      gs.queueFactoryExports_('HZ', Object.assign({}, WIN, { to_time: '20:00' }), ['Arawali'], 'B')
+      gs.queueFactoryExports_('TM', WIN, ['Arawali'], 'B')
+      eq(stored().batches.length, 3)
+      throws(() => gs.queueFactoryExports_('HZ', WIN, ['Door Knob'], 'B'), /No orders in that window/)
+      throws(() => gs.queueFactoryExports_('HZ', WIN, [], 'B'), /at least one factory/)
+    } finally { queueDone() }
+  })
+
+  check('queue: jobs run one at a time, outside the lock, with the batch\'s check, folder and name', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani'], 'Brien Chua (b@x)')
+      const first = gs.runNextExportJob_(b.batch_id)
+      eq([first.state, first.factory, first.ok], ['ran', 'Arawali', true])
+      eq(first.batch.done, 1)
+      const e = q.exports[0]
+      eq(e.during, false, 'the build ran with the lock released')
+      eq(e.ids, ['1734904181862402030', '1734973177672599534'])
+      eq(e.actor, 'Brien Chua (b@x)', 'the requester, also when the timer runs it')
+      eq([e.o.factory, e.o.filename, e.o.replace, e.o.folder.getId()],
+        ['Arawali', 'Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', true, 'batch-folder'])
+      eq(e.o.reconciliation.missing_count, 2)
+      gs.runNextExportJob_(b.batch_id)
+      const last = gs.runNextExportJob_(b.batch_id)
+      eq(last.state, 'empty')
+      eq(q.reconciles, 1, 'one TikTok check for the whole batch')
+      eq(q.triggers, [], 'the timer is off once nothing is pending')
+      const view = gs.exportBatchStatus_(b.batch_id).batch
+      eq([view.done, view.finished, view.jobs[1].url], [2, true, 'https://drive.google.com/file/d/file-Malani/view'])
+      eq([view.jobs[0].photos_placed, view.jobs[0].photos_skipped, typeof view.jobs[0].elapsed_s], [10, 0, 'number'])
+    } finally { queueDone() }
+  })
+
+  check('queue: a running job makes every other claim "busy"; a dead one is resumed, then failed', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani'], 'A')
+      const t0 = Date.now()
+      eq(gs.claimExportJob_(b.batch_id, t0).state, 'claimed')
+      eq(gs.claimExportJob_(b.batch_id, t0 + 1000).state, 'busy', 'the phone')
+      eq(gs.claimExportJob_('', t0 + 1000).state, 'busy', 'the timer')
+      // Killed at six minutes: claimed again (attempt 2) after seven.
+      const again = gs.claimExportJob_(b.batch_id, t0 + gs.EXPORT_JOB_STALE_MS + 1)
+      eq([again.state, again.index, again.batch.jobs[0].attempts], ['claimed', 0, 2])
+      const dead = gs.claimExportJob_(b.batch_id, t0 + 2 * gs.EXPORT_JOB_STALE_MS + 2)
+      eq([dead.state, dead.index], ['claimed', 1], 'the twice-dead job failed and the next one started')
+      const job0 = stored().batches[0].jobs[0]
+      eq([job0.status, job0.code], ['failed', 'TS-FAC-11'])
+    } finally { queueDone() }
+  })
+
+  check('queue: a failure never stops the batch; retry requeues failed only; a done one only when named', () => {
+    queueWorld({ fail: { Arawali: 'No orders in that window for those listings.' }, skipped: { Malani: 6 } })
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani', 'Unassigned'], 'A')
+      while (gs.runNextExportJob_(b.batch_id).state === 'ran') { /* drain */ }
+      let v = gs.exportBatchStatus_(b.batch_id).batch
+      eq(v.jobs.map((j) => j.status), ['failed', 'done', 'done'])
+      eq([v.jobs[0].code, v.jobs[1].photos_skipped], ['TS-EXP-04', 6])
+      eq(logRows.some((r) => r[2] === 'export_factory' && /TS-EXP-04/.test(r[4])), true, 'the failure is in the Log')
+      const runs = q.exports.length
+      v = gs.retryExportJobs_(b.batch_id, [], 'A')
+      eq([v.requeued, v.jobs.map((j) => j.status)], [['Arawali'], ['queued', 'done', 'done']])
+      eq(q.triggers, ['exportQueueTick'], 'the timer is back while something is queued')
+      delete q.fail.Arawali
+      while (gs.runNextExportJob_(b.batch_id).state === 'ran') { /* drain */ }
+      eq(q.exports.length, runs + 1, 'done jobs were not rebuilt')
+      v = gs.retryExportJobs_(b.batch_id, ['Malani'], 'A')
+      eq(v.requeued, ['Malani'], 'rebuild this one: the photos it skipped')
+      gs.runNextExportJob_(b.batch_id)
+      eq(q.exports.slice(-1)[0].o.filename, 'Malani - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', 'the same name, replaced')
+      eq(q.reconciles, 1)
+    } finally { queueDone() }
+  })
+
+  check('exportQueueTick: refused unless its own trigger; free and self-removing when the queue is empty', () => {
+    queueWorld()
+    try {
+      eq(gs.exportQueueTick({ triggerUid: 'nope' }), { status: 'refused' })
+      q.triggers.push('exportQueueTick')
+      const before = lockState.acquisitions
+      eq(gs.exportQueueTick({ triggerUid: 'export-0' }), { status: 'empty' })
+      eq(lockState.acquisitions, before, 'no lock taken')
+      eq(q.triggers, [])
+      gs.queueFactoryExports_('HZ', WIN, ['Malani'], 'Brien (b@x)')
+      eq(gs.exportQueueTick({ triggerUid: 'export-0' }), { status: 'ran' })
+      eq(q.exports[0].actor, 'Brien (b@x)')
+      eq(q.triggers, [])
+    } finally { queueDone() }
+  })
+
+  check('queue: a listing first ordered after the press goes in its factory\'s file, never in two', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Arawali', 'Malani'], 'A')
+      // Orders keep coming in an open window: a new (G) listing, and the
+      // (A) listing now also titled (G) must stay in Malani's file only.
+      gs.__setFn('orderSummary_', () => {
+        const s = SUMMARY()
+        s.listings.push({ listing_id: '1735000000000000777', product_name: '(G) First ordered after the press', units: 4 })
+        s.listings[2].product_name = '(G) renamed'
+        return s
+      })
+      gs.__resetFactoryMemo()
+      gs.runNextExportJob_(b.batch_id)
+      gs.runNextExportJob_(b.batch_id)
+      eq(q.exports[0].ids, ['1734904181862402030', '1734973177672599534', '1735000000000000777'])
+      eq(q.exports[1].ids, ['1734894427156678638'], 'already in Malani\'s job: not moved, not doubled')
+      const v = gs.exportBatchStatus_(b.batch_id).batch
+      eq([v.jobs[0].listings_added, v.jobs[1].listings_added], [1, 0])
+      eq(logRows.some((r) => r[2] === 'export_factory' && /1 listing\(s\) first ordered after/.test(r[4])), true)
+      // A summary that cannot be read adds nothing and fails nothing.
+      gs.retryExportJobs_(b.batch_id, ['Arawali'], 'A')
+      gs.__setFn('orderSummary_', () => { throw new Error('sheet down') })
+      eq(gs.runNextExportJob_(b.batch_id).ok, true)
+      eq(q.exports[2].ids, ['1734904181862402030', '1734973177672599534'])
+    } finally { queueDone() }
+  })
+
+  check('queue: a built job is recorded even when a push holds the lock for one wait', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Malani'], 'A')
+      const claim = gs.claimExportJob_(b.batch_id)
+      // The first try at recording meets a busy lock; the second gets it.
+      let refusals = 1
+      const realUpdate = gs.__setFn('updateExportQueue_', function (fn) {
+        if (refusals > 0) { refusals--; const e = new Error('BUSY: Another change is being saved right now.'); e.code = 'LISTING_BUSY'; throw e }
+        return realUpdate(fn)
+      })
+      try {
+        const out = gs.runClaimedExportJob_(claim)
+        eq([out.ok, out.batch.jobs[0].status], [true, 'done'])
+      } finally { gs.__setFn('updateExportQueue_', realUpdate) }
+      eq(stored().batches[0].jobs[0].status, 'done', 'not left "running" to be built again')
+    } finally { queueDone() }
+  })
+
+  check('queue: the timer is not taken away from a batch queued while it was being removed', () => {
+    queueWorld()
+    try {
+      const b = gs.queueFactoryExports_('HZ', WIN, ['Malani'], 'A')
+      // The last job finishes; between its "nothing pending" and the timer's
+      // removal, another phone queues a batch and finds the timer in place.
+      const realRemove = gs.__setFn('removeExportTrigger_', function () {
+        gs.__setFn('removeExportTrigger_', realRemove)
+        gs.queueFactoryExports_('HZ', WIN, ['Arawali'], 'B')
+        eq(q.triggers, ['exportQueueTick'], 'the second batch saw the timer and did not add one')
+        return realRemove()
+      })
+      try {
+        eq(gs.runNextExportJob_(b.batch_id).ok, true)
+      } finally { gs.__setFn('removeExportTrigger_', realRemove) }
+      eq(q.triggers, ['exportQueueTick'], 'put back: a batch is pending')
+      while (gs.runNextExportJob_('').state === 'ran') { /* drain */ }
+      eq(q.triggers, [], 'off once nothing is pending')
+    } finally { queueDone() }
+  })
+
+  check('queue: one property, measured; old finished batches go first, pending ones never', () => {
+    queueWorld()
+    try {
+      const done = (n) => ({ id: 'old' + n, shop_id: 'HZ', window: WIN, created: n, jobs: [{ factory: 'X', ids: ['1'], status: 'done' }] })
+      const pend = { id: 'now', shop_id: 'HZ', window: WIN, created: 99, jobs: [{ factory: 'Y', ids: ['2'], status: 'queued' }] }
+      gs.writeExportQueue_({ v: 1, batches: [done(1), done(2), done(3), done(4), done(5), pend] })
+      eq(stored().batches.map((b) => b.id), ['old3', 'old4', 'old5', 'now'], 'four kept: the oldest finished dropped, the pending one kept')
+      const big = { id: 'big', shop_id: 'HZ', window: WIN, created: 100, jobs: [{ factory: 'Z'.repeat(9000), ids: ['3'], status: 'queued' }] }
+      let err = null
+      try { gs.writeExportQueue_({ v: 1, batches: [pend, big] }) } catch (e) { err = e }
+      eq(err && err.code, 'TS-FAC-06')
+      eq(stored().batches.map((b) => b.id), ['old3', 'old4', 'old5', 'now'], 'nothing written when it does not fit')
+      authState.props[gs.EXPORT_QUEUE_KEY] = '{not json'
+      eq(gs.readExportQueue_().batches, [])
+      eq(logRows.some((r) => /TS-FAC-05/.test(r[4])), true)
+    } finally { queueDone() }
+  })
+
+  check('file and folder names: factory, brand, window; one date when the window is one day', () => {
+    eq(gs.factoryFilename_('Natural Fibres + Marble Supplier', 'HOUZE', WIN), 'Natural Fibres + Marble Supplier - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx')
+    eq(gs.factoryFilename_('A/B: "x"', 'HOUZE', { from_date: '2026-12-08', to_date: '2026-12-08' }), 'A B x - HOUZE - Purchase order 2026-12-08.xlsx')
+    eq(gs.batchFolderName_(WIN), 'Purchase orders 2026-12-03 to 2026-12-08')
+  })
+
+  check('summary head: names the factory, and reads the count of a cut-down missing list', () => {
+    const cols = gs.tallyColumns_([])
+    const shop = { brand: 'HOUZE' }
+    const r = { checked: 40, missing: ['1', '2'], missing_count: 30, units: 3 }
+    const block = gs.summaryHeadRows_(shop, 'w', 'Brien', cols, r, 'Arawali')
+    eq(block.rows[0][0], 'Purchase order \u2014 HOUZE \u2014 Arawali')
+    const text = block.rows.map((x) => x[0]).join('\n')
+    eq(/CHECK BEFORE PAYING: 30 recorded order/.test(text), true, text)
+    eq(/Orders: 1, 2 and 28 more/.test(text), true, text)
+    eq(gs.summaryHeadRows_(shop, 'w', 'Brien', cols, { checked: 2, missing: [], units: 0 }).rows[0][0], 'Purchase order \u2014 HOUZE', 'unchanged without a factory')
+  })
+
+  // exportOrders_ itself, with the queue's options: the real function, its
+  // Sheets/Drive/UrlFetch calls answered by fakes, the order data stood in.
+  check('exportOrders_ with a factory: no TikTok scan of its own, its folder and name, the older copy trashed', () => {
+    resetFactories()
+    const calls = { reconcile: 0, trashed: [], created: [], described: [], firstCell: null }
+    const book = (() => {
+      const sheetFake = () => new Proxy({}, { get: (t, k) => {
+        if (k === 'getRange') return (r, c) => {
+          // Chainable, as a Range is: every call answers the range again.
+          const range = new Proxy({}, { get: (t2, k2) => {
+            if (k2 === 'setValues') return (v) => { if (r === 1 && c === 1 && calls.firstCell === null) calls.firstCell = v[0][0]; return range }
+            return () => range
+          } })
+          return range
+        }
+        return () => sheetFake()
+      } })
+      return { getId: () => 'temp', getActiveSheet: () => sheetFake(), insertSheet: () => sheetFake(), getSheetByName: () => null }
+    })()
+    const restore = [
+      ['reconcileWindow_', gs.__setFn('reconcileWindow_', () => { calls.reconcile++; return { checked: 1, missing: [], units: 0 } })],
+      ['orderSummary_', gs.__setFn('orderSummary_', () => ({ from: '2026-12-03 00:00', to: '2026-12-08 23:59', total_units: 3, total_revenue: 30, total_orders: 2,
+        listings: [Object.assign(gs.emptyTally_(), { listing_id: '1734904181862402030', product_name: '(G) INDIA', order_count: 2, order_ids: ['o1', 'o2'], sold_units: 3, ordered_units: 3 })] }))],
+      ['listingOrders_', gs.__setFn('listingOrders_', () => ({ variations: [], totals: gs.emptyTally_() }))],
+      ['costIndex_', gs.__setFn('costIndex_', () => ({}))],
+      ['photoIndex_', gs.__setFn('photoIndex_', () => ({}))],
+    ]
+    SSA.create = () => book
+    gs.__setUrlFetch({ fetch: () => ({ getBlob: () => ({ setName: () => {} }) }) })
+    const old = { getId: () => 'old-file', setTrashed: (v) => calls.trashed.push(['old-file', v]) }
+    const folder = {
+      getId: () => 'batch-folder', getName: () => 'Purchase orders', getUrl: () => 'https://drive/folder', getParents: () => ({ hasNext: () => false }),
+      createFile: () => { const f = { getId: () => 'new-file', getUrl: () => 'https://drive/new', setDescription: (d) => calls.described.push(d), setTrashed: (v) => calls.trashed.push(['new-file', v]) }; calls.created.push(f); return f },
+      getFilesByName: () => { const list = [calls.created[0], old]; let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] } },
+    }
+    gs.__setDriveApp({ getFileById: (id) => ({ setTrashed: (v) => calls.trashed.push([id, v]) }) })
+    try {
+      const out = gs.exportOrders_('HZ', ['1734904181862402030'], '2026-12-03', '00:00', '2026-12-08', '23:59', 'Brien (b@x)', {
+        reconciliation: { checked: 40, missing: ['1'], missing_count: 1, units: 1 },
+        folder, filename: 'Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', factory: 'Arawali', replace: true,
+      })
+      eq(calls.reconcile, 0, 'the batch\'s check was used')
+      eq([out.name, out.file_id, typeof out.elapsed_s], ['Arawali - HOUZE - Purchase order 2026-12-03 to 2026-12-08.xlsx', 'new-file', 'number'])
+      eq(calls.firstCell, 'Purchase order \u2014 HOUZE \u2014 Arawali')
+      eq(calls.trashed, [['old-file', true], ['temp', true]], 'the older same-named copy, then the temporary workbook; never the new file')
+      eq(/^Requested by Brien \(b@x\) on /.test(calls.described[0]), true)
+      eq(logRows.some((r) => r[2] === 'export_orders' && /replaced 1 older copy, \d+s\)$/.test(r[4])), true, JSON.stringify(logRows.map((r) => r[4])))
+      // Without options it is the export it always was: its own check, its own name.
+      calls.trashed = []
+      const plain = gs.__setFn('datedExportFolder_', () => folder)
+      try {
+        const again = gs.exportOrders_('HZ', [], '2026-12-03', '00:00', '2026-12-08', '23:59', 'Brien (b@x)')
+        eq(calls.reconcile, 1)
+        eq(/^HOUZE - Purchase order 2026-12-03 to 2026-12-08 - requested /.test(again.name), true, again.name)
+        eq(calls.trashed, [['temp', true]], 'nothing else trashed')
+      } finally { gs.__setFn('datedExportFolder_', plain) }
+    } finally {
+      restore.forEach(([n, f]) => gs.__setFn(n, f))
+      delete SSA.create
+      gs.__setUrlFetch(savedFetch)
+    }
+  })
+
+  gs.__setSheetImpl(savedSheet)
+  gs.__setScriptApp(savedScript)
+  gs.__resetFactoryMemo()
+  CACHE.store = {}
+  authState.props = {}
+}
+
+// --- Sister deploy: the Scheduler and the AWB Generator (Sister.gs) ----------------
+//
+// The code of a PRIVATE repository reaches this PUBLIC one only encrypted,
+// by delivery-scheduler/tools/publish_sister.py. sister-vector.json is that
+// tool's output with a public TEST key: decrypting it here is the proof the
+// two languages agree byte for byte.
+{
+  const crypto = require('crypto')
+  const VEC = JSON.parse(fs.readFileSync(path.join(__dirname, 'sister-vector.json'), 'utf8'))
+  const SCHED = '1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM'
+  const AWB = '1veTZulNs9dT0MwhXDJ-FOrh4GLByt40r8-empZWOfsjniIqHSTyLwOER'
+  const KEY_HEX = 'a'.repeat(8) + '0123456789abcdef'.repeat(3) + 'f'.repeat(8)
+  const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest()
+  const fpOf = (hex) => hmac(Buffer.from(hex, 'hex'), 'id').toString('hex').slice(0, 16)
+  const KEY_FP = fpOf(KEY_HEX)
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
+  // The cipher again, written from the spec in plain node, to make blobs for
+  // the scenarios. The vector above is what ties it to the Python.
+  function seal(keyHex, plaintext, nonce) {
+    const key = Buffer.from(keyHex, 'hex')
+    const kenc = hmac(key, 'enc'), kmac = hmac(key, 'mac')
+    nonce = nonce || crypto.randomBytes(16)
+    const pt = Buffer.from(plaintext, 'utf8')
+    const ct = Buffer.alloc(pt.length)
+    for (let i = 0, n = 0; i < pt.length; i += 32, n++) {
+      const c = Buffer.alloc(4); c.writeUInt32BE(n)
+      const ks = hmac(kenc, Buffer.concat([nonce, c]))
+      for (let j = 0; j < 32 && i + j < pt.length; j++) ct[i + j] = pt[i + j] ^ ks[j]
+    }
+    const blob = Buffer.concat([Buffer.from('SDv1'), nonce, ct, hmac(kmac, Buffer.concat([nonce, ct]))])
+    return blob.toString('base64').replace(/(.{76})/g, '$1\n') + '\n'
+  }
+  const key = () => gs.bytesOfHex_(KEY_HEX)
+  const savedSheetSister = gs.__getSheetImpl()
+  const savedFetchSister = gs.__getUrlFetch()
+  const savedScriptAppSister = gs.__getScriptApp()
+
+  check('sister: the Python vector decrypts here to the very same plaintext (CRLF, non-ASCII kept)', () => {
+    const out = gs.sisterOpen_(gs.bytesOfHex_(VEC.keyHex), VEC.enc)
+    eq(out, VEC.plaintext)
+    eq(JSON.parse(out).files[0].source, 'function doGet() {\r\n  return "café ✓ 送货";\r\n}\r\n')
+    eq(sha(Buffer.from(VEC.enc, 'ascii')), VEC.manifest.blobSha256)
+    eq(VEC.manifest.blobSha256, '36871c839d4596f85b9109b7609ccfd2125cdd6ae02ce2b5990932eb3f1cac37', 'pinned in test_publish_sister.py too')
+  })
+
+  check('sister: Sister.gs computes the same key fingerprint as publish_sister.py (in the vector\'s plaintext and manifest)', () => {
+    const fp = gs.sisterKeyFp_(gs.bytesOfHex_(VEC.keyHex))
+    eq([fp, fp], [JSON.parse(VEC.plaintext).keyFp, VEC.manifest.keyFp])
+    eq(fp, '8adc89f941958303', 'pinned: test_publish_sister.py prints the same')
+  })
+
+  check('sister: node\'s seal from the spec gives the Python vector\'s exact bytes', () => {
+    const raw = Buffer.from(VEC.enc.replace(/\s+/g, ''), 'base64')
+    eq(seal(VEC.keyHex, VEC.plaintext, raw.slice(4, 20)), VEC.enc)
+  })
+
+  check('sister: a changed bit anywhere, another key, or no blob at all is refused before decrypting', () => {
+    const raw = Buffer.from(VEC.enc.replace(/\s+/g, ''), 'base64')
+    for (const at of [4, 19, 20, 100, raw.length - 1]) {
+      const bad = Buffer.from(raw); bad[at] ^= 1
+      let err = null
+      try { gs.sisterOpen_(gs.bytesOfHex_(VEC.keyHex), bad.toString('base64')) } catch (e) { err = e }
+      eq(err && err.code, 'TS-SIS-04', 'bit at ' + at)
+    }
+    let err = null
+    try { gs.sisterOpen_(key(), VEC.enc) } catch (e) { err = e }
+    eq(err && err.code, 'TS-SIS-04', 'another key')
+    err = null
+    try { gs.sisterOpen_(key(), Buffer.from('XXv1' + 'x'.repeat(60)).toString('base64')) } catch (e) { err = e }
+    eq(err && err.code, 'TS-SIS-25', 'not a blob')
+  })
+
+  check('sister: 800 KB (the Scheduler\'s size) decrypts; time printed', () => {
+    const big = JSON.stringify({ s: 'function f() {}\r\n'.repeat(42200) }).slice(0, 800000)
+    const enc = seal(KEY_HEX, big)
+    let calls = 0
+    const t = process.hrtime.bigint()
+    eq(gs.sisterOpen_(key(), enc), big)
+    const ms = Number(process.hrtime.bigint() - t) / 1e6
+    calls = Math.ceil(big.length / 32) + 3
+    console.log('         ' + Buffer.byteLength(big) + ' bytes, ' + calls + ' HMAC calls, ' + ms.toFixed(0) + ' ms in node')
+  })
+
+  // ── a world: GitHub raw, the two projects through the API, Drive, the Log ──
+  const OUR_SCRIPT = 'TIKSHOP'
+  const projectFiles = () => [
+    { name: 'appsscript', type: 'JSON', source: '{"timeZone":"Asia/Singapore","webapp":{"access":"DOMAIN"}}' },
+    { name: 'Code', type: 'SERVER_JS', source: 'function old() {}\r\n' },
+    { name: 'TikTokSync', type: 'SERVER_JS', source: 'function sync() {}' },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>old create</p>' },
+    { name: 'PageApp', type: 'HTML', source: '<p>untouched</p>' },
+  ]
+  const newFiles = [
+    { name: 'Code', type: 'SERVER_JS', source: 'function doGet() {}\r\n// café\r\n' },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>new create</p>' },
+    { name: 'PageJtWatch', type: 'HTML', source: '<p>watch</p>' },
+  ]
+  const dep = (id, v, extra) => Object.assign({ deploymentId: id, deploymentConfig: Object.assign({ scriptId: SCHED, versionNumber: v, manifestFileName: 'appsscript', description: 'desc ' + id }, extra || {}),
+    entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/' + id + '/exec' } }] })
+  function blobFor(o) {
+    const doc = { format: 'sister-deploy-v1', project: 'scheduler', scriptId: o.sealScript || SCHED, build: o.sealBuild || 'abc1234 2026-12-09',
+      branch: 'main', mode: o.sealMode || o.mode || 'apply', createdAt: o.createdAt || '2026-12-09T08:00:00Z',
+      keyFp: o.sealFp || fpOf(o.sealKey || KEY_HEX), deployments: o.sealCount || 2, deploymentIds: o.sealIds || ['STAFF', 'API'],
+      force: !!o.force, files: o.files || newFiles }
+    return seal(o.sealKey || KEY_HEX, JSON.stringify(doc))
+  }
+  function sisterWorld(o = {}) {
+    const files = o.files || newFiles
+    const enc = o.enc !== undefined ? o.enc : blobFor(o)
+    const entry = Object.assign({ name: 'scheduler', title: 'Scheduler', scriptId: SCHED, build: 'abc1234 2026-12-09', mode: o.mode || 'apply',
+      deployments: 2, deploymentIds: ['STAFF', 'API'], keyFp: o.sealKey ? fpOf(o.sealKey) : KEY_FP, branch: 'main',
+      blob: 'scheduler.enc', blobSha256: sha(Buffer.from(enc, 'ascii')),
+      files: files.map((f) => ({ name: f.name, type: f.type, sha256: sha(Buffer.from(f.source, 'utf8')) })) }, o.entry || {})
+    const manifest = o.manifest !== undefined ? o.manifest : { format: 'sister-deploy-v1', projects: [entry] }
+    const w = { calls: [], files: projectFiles(), deps: o.deps || [
+      { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
+      dep('STAFF', 40), dep('API', 40), { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 3 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }],
+      versions: 50, versionDescs: {}, versionFiles: { 40: projectFiles() }, logRows: [], driveFiles: o.driveFiles || [], puts: [] }
+    const reply = (status, body, raw) => ({
+      getResponseCode: () => status,
+      getContentText: () => (raw !== undefined ? raw : typeof body === 'string' ? body : JSON.stringify(body)),
+      getContent: () => Array.from(Buffer.from(raw !== undefined ? raw : JSON.stringify(body), 'utf8')).map((b) => (b > 127 ? b - 256 : b)),
+    })
+    gs.__setUrlFetch({ fetch: (url, opt = {}) => {
+      const method = String(opt.method || 'get').toLowerCase()
+      const payload = opt.payload ? JSON.parse(opt.payload) : undefined
+      w.calls.push({ url, method, payload, raw: opt.payload })
+      if (url === gs.SISTER_MANIFEST_URL) {
+        if (w.manifestHook) { const h = w.manifestHook(w); if (h) return reply(h[0], null, h[1]) }
+        return w.manifest === null ? reply(404, '404: Not Found') : reply(200, null, JSON.stringify(w.manifest))
+      }
+      if (url === gs.SISTER_BLOB_BASE + 'scheduler.enc') {
+        if (w.blobHook) { const h = w.blobHook(w); if (h) return reply(h[0], null, h[1]) }
+        return reply(200, null, w.enc)
+      }
+      if (url === gs.DEPLOY_REPO_API_URL) return reply(200, { id: gs.DEPLOY_REPO_ID })
+      const base = 'https://script.googleapis.com/v1/projects/' + SCHED
+      if (url.indexOf(base) !== 0) throw new Error('unexpected fetch ' + method + ' ' + url)
+      const key = method + ' ' + url.slice(base.length)
+      if (o.fail && o.fail(key, w)) return reply(500, { error: { message: 'stub ' + key } })
+      if (o.throwOn && o.throwOn(key, w)) throw new Error('Timeout: ' + key)
+      if (key === 'get /content') return reply(200, { scriptId: SCHED, files: w.files })
+      if (key.indexOf('get /content?versionNumber=') === 0) {
+        const v = Number(key.split('=')[1])
+        return w.versionFiles[v] ? reply(200, { scriptId: SCHED, files: w.versionFiles[v] }) : reply(404, { error: { message: 'no version ' + v } })
+      }
+      if (key === 'put /content') { w.puts.push(payload.files); w.files = payload.files; return reply(200, payload) }
+      if (key === 'post /versions') {
+        w.versions++; w.versionDescs[w.versions] = payload.description; w.versionFiles[w.versions] = JSON.parse(JSON.stringify(w.files))
+        return reply(200, { versionNumber: w.versions, description: payload.description })
+      }
+      if (key.indexOf('get /versions/') === 0) {
+        const n = Number(key.slice(14))
+        return w.versionDescs[n] !== undefined ? reply(200, { versionNumber: n, description: w.versionDescs[n] }) : reply(200, { versionNumber: n })
+      }
+      if (key.indexOf('get /deployments?') === 0) return reply(200, { deployments: w.deps })
+      if (key.indexOf('get /deployments/') === 0) {
+        const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
+        if (d && w.depGetHook) { const h = w.depGetHook(d, w); if (h) return reply(200, h) }
+        return d ? reply(200, d) : reply(404, { error: { message: 'no such deployment' } })
+      }
+      if (key.indexOf('put /deployments/') === 0) {
+        const d = w.deps.filter((x) => x.deploymentId === decodeURIComponent(key.slice(17)))[0]
+        d.deploymentConfig = Object.assign({}, payload.deploymentConfig)
+        if (w.moveHook) w.moveHook(d, w)
+        if (o.lostAnswer && o.lostAnswer(key, w)) return reply(503, { error: { message: 'backend error (the move landed)' } })
+        return reply(200, d)
+      }
+      throw new Error('unexpected ' + key)
+    } })
+    gs.__setScriptApp({ getOAuthToken: () => 'oauth-token', getScriptId: () => OUR_SCRIPT })
+    gs.__setDriveApp({ createFile: (name, content) => {
+      if (o.driveThrows) throw new Error('Drive is down')
+      w.driveFiles.push({ name, content }); return { getId: () => 'DRIVEFILE' + w.driveFiles.length } },
+    getFileById: (id) => {
+      const f = w.driveFiles.map((x, i) => Object.assign(x, { id: x.id || 'DRIVEFILE' + (i + 1) })).filter((x) => x.id === id)[0]
+      if (!f) throw new Error('File not found: ' + id)
+      return { setName: (n) => { f.name = n } }
+    },
+    getFilesByName: (name) => {
+      if (o.driveThrows) throw new Error('Drive is down')
+      const hits = w.driveFiles.map((f, i) => Object.assign({ id: f.id || 'DRIVEFILE' + (i + 1) }, f)).filter((f) => f.name === name)
+      let i = 0
+      return { hasNext: () => i < hits.length, next: () => { const f = hits[i++]; return {
+        getId: () => f.id, isTrashed: () => !!f.trashed, getBlob: () => ({ getDataAsString: () => f.content }) } } }
+    } })
+    gs.__setSheetImpl(() => ({ appendRow: (r) => w.logRows.push(r) }))
+    lockState.refused = false
+    delete authState.props[gs.SISTER_STATE_KEY]
+    if (o.noKey) delete authState.props[gs.SISTER_KEY_PROP]
+    else authState.props[gs.SISTER_KEY_PROP] = KEY_HEX
+    if (!o.noKey && !o.noKeyFile) authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE', keyFp: KEY_FP, keyFileCheckedAt: Date.now() })
+    authState.props.AUTO_DEPLOY = JSON.stringify({ repoCheckedAt: Date.now() })
+    w.entry = entry
+    w.manifest = manifest
+    w.enc = enc
+    w.api = () => w.calls.filter((c) => c.url.indexOf('script.googleapis.com') >= 0)
+    w.writes = () => w.api().filter((c) => c.method !== 'get')
+    // The 'start' row each claimed run writes (and its tests) are checked through allRows(); rows() is the rest.
+    w.allRows = () => w.logRows.filter((r) => r[1] === 'sister-deploy')
+    w.rows = () => w.allRows().filter((r) => r[2] !== 'start')
+    w.state = () => JSON.parse(authState.props[gs.SISTER_STATE_KEY] || '{}')
+    return w
+  }
+  const DONE = (w) => 'abc1234 2026-12-09|' + w.entry.mode + '|' + w.entry.blobSha256
+  const noKeyAnywhere = (w, keyHex) => {
+    const everywhere = JSON.stringify(w.logRows) + JSON.stringify(w.calls.map((c) => [c.url, c.raw])) + JSON.stringify(w.state())
+    eq(everywhere.indexOf(keyHex), -1, 'the key is in no log row, request or state')
+  }
+
+  check('sister: the first run makes the key, saves it to ONE private Drive file, logs only the file id', () => {
+    const w = sisterWorld({ noKey: true, manifest: null })
+    const r = gs.runSisterDeploy_()
+    const hex = authState.props[gs.SISTER_KEY_PROP]
+    eq(/^[0-9a-f]{64}$/.test(hex), true)
+    eq(r.status, 'none')
+    eq(JSON.stringify(r).indexOf(hex), -1, 'not in the result')
+    eq(w.driveFiles.length, 1)
+    eq(w.driveFiles[0].name, 'TikShop sister-deploy key (do not share)')
+    eq(w.driveFiles[0].content.indexOf('\n' + hex + '\n') >= 0, true, 'the Drive file holds the key on its own line')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+    eq(/file id DRIVEFILE1, fingerprint [0-9a-f]{16} /.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(w.driveFiles[0].content.indexOf('Fingerprint: ' + fpOf(hex)) >= 0, true, 'the Drive file says its fingerprint')
+    eq(w.state().keyFp, fpOf(hex))
+    eq(w.state().keyFileId, 'DRIVEFILE1')
+    noKeyAnywhere(w, hex)
+    eq(w.api().length, 0, 'nothing else done without a manifest')
+    // and never again: same key, no second file, no second row
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(authState.props[gs.SISTER_KEY_PROP], hex)
+    eq(w.driveFiles.length, 1)
+    eq(w.rows().length, 1)
+  })
+
+  check('sister: an empty manifest is a no-op that still bootstraps the key', () => {
+    const w = sisterWorld({ noKey: true, manifest: { format: 'sister-deploy-v1', projects: [] } })
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(w.driveFiles.length, 1)
+    eq(w.api().length, 0)
+  })
+
+  check('sister: the committed manifest is well formed (allowed projects, sealed ids, blobs present and matching)', () => {
+    const m = JSON.parse(fs.readFileSync(path.join(DIR, 'sister', 'DEPLOY.json'), 'utf8'))
+    eq(m.format, 'sister-deploy-v1')
+    eq(Array.isArray(m.projects), true)
+    m.projects.forEach((p) => {
+      eq(Object.prototype.hasOwnProperty.call(gs.SISTER_ALLOWED, p.scriptId), true, 'allowed ' + p.scriptId)
+      eq(['preview', 'apply'].indexOf(p.mode) >= 0, true, 'mode')
+      eq(/^[0-9a-f]{16}$/.test(p.keyFp || ''), true, 'keyFp')
+      eq(Array.isArray(p.deploymentIds) && p.deploymentIds.length === p.deployments, true, 'sealed ids')
+      const blob = fs.readFileSync(path.join(DIR, 'sister', p.blob), 'utf8')
+      eq(require('crypto').createHash('sha256').update(blob, 'utf8').digest('hex'), p.blobSha256, 'blob sha ' + p.blob)
+    })
+  })
+
+  check('sister: a Drive failure is logged without the key and tried again an hour later, never with a new key', () => {
+    const w = sisterWorld({ noKey: true, manifest: null, driveThrows: true })
+    gs.runSisterDeploy_()
+    const hex = authState.props[gs.SISTER_KEY_PROP]
+    eq(w.rows().map((x) => x[5]), ['error'])
+    eq(/TS-SIS-02/.test(w.rows()[0][4]), true)
+    gs.runSisterDeploy_()
+    eq(w.rows().length, 1, 'not every tick')
+    noKeyAnywhere(w, hex)
+    const s = w.state(); s.keyFileFailAt = Date.now() - gs.SISTER_RETRY_MS - 1
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s)
+    gs.__setDriveApp({ createFile: (name, content) => { w.driveFiles.push({ name, content }); return { getId: () => 'LATER' } } })
+    gs.runSisterDeploy_()
+    eq(authState.props[gs.SISTER_KEY_PROP], hex)
+    eq(w.driveFiles.length, 1)
+    eq(w.driveFiles[0].content.indexOf(hex) >= 0, true)
+  })
+
+  check('sister: a damaged key property is refused, never replaced', () => {
+    const w = sisterWorld({ manifest: null })
+    authState.props[gs.SISTER_KEY_PROP] = 'not a key'
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-01')
+    eq(authState.props[gs.SISTER_KEY_PROP], 'not a key')
+    eq(w.driveFiles.length, 0)
+  })
+
+  check('sister: preview verifies the blob, reads content and deployments, logs them, writes NOTHING', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    const r = gs.runSisterDeploy_()
+    eq(r.status, 'previewed')
+    eq(w.writes().length, 0)
+    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50', 'get /content?versionNumber=40'])
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['preview', 'ok'])
+    for (const want of ['MAC ok', 'Code (SERVER_JS', 'PageApp (HTML', 'PageJtWatch (new)', 'STAFF v40', 'API v40', 'Nothing changed']) {
+      if (row[4].indexOf(want) < 0) throw new Error('missing ' + want + ' in ' + row[4])
+    }
+    eq(row[4].indexOf('HEADDEP'), -1, 'HEAD is not a deployment to move')
+    eq(gs.runSisterDeploy_().status, 'current', 'done once per build and mode')
+  })
+
+  check('sister: apply replaces only the named files, keeps appsscript.json and the rest, moves BOTH web apps, reads back', () => {
+    const w = sisterWorld()
+    const before = projectFiles()
+    const r = gs.runSisterDeploy_()
+    eq(r.status, 'applied')
+    eq(r.version, 51)
+    eq(w.puts.length, 1)
+    const put = w.puts[0]
+    eq(put.map((f) => f.name), ['appsscript', 'Code', 'TikTokSync', 'PageJtCreate', 'PageApp', 'PageJtWatch'])
+    eq(put[0], before[0], 'appsscript.json sent back as it was')
+    eq(put[2], before[2]); eq(put[4], before[4])
+    eq(put[1].source, 'function doGet() {}\r\n// café\r\n', 'CRLF kept')
+    eq(put[3].source, '<p>new create</p>')
+    const moves = w.writes().filter((c) => c.method === 'put' && c.url.indexOf('/deployments/') >= 0)
+    eq(moves.map((c) => [c.url.replace(/^.*\/deployments\//, ''), c.payload.deploymentConfig]), [
+      ['STAFF', { scriptId: SCHED, versionNumber: 51, manifestFileName: 'appsscript', description: 'desc STAFF' }],
+      ['API', { scriptId: SCHED, versionNumber: 51, manifestFileName: 'appsscript', description: 'desc API' }]])
+    eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 3, 'not a web app: untouched')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['content', 'ok'], ['version', 'ok'], ['moved', 'ok'], ['moved', 'ok'], ['deploy', 'ok'], ['readback', 'ok']])
+    eq(/STAFF v40->v51 \(1 of 2\)/.test(w.rows()[2][4]), true, w.rows()[2][4])
+    eq(/API v40->v51 \(2 of 2\)/.test(w.rows()[3][4]), true, w.rows()[3][4])
+    eq(/STAFF v40->v51, API v40->v51/.test(w.rows()[4][4]), true, w.rows()[4][4])
+    eq(/confirmed: 3 files hash as published, 2 web-app deployments on v51 with their \/exec URLs unchanged/.test(w.rows()[5][4]), true, w.rows()[5][4])
+    eq(w.state().projects[SCHED].done, DONE(w))
+    eq(w.state().busyUntil, 0)
+    noKeyAnywhere(w, KEY_HEX)
+    const n = w.calls.length
+    eq(gs.runSisterDeploy_().status, 'current')
+    eq(w.calls.length, n + 1, 'the next tick reads the manifest only')
+  })
+
+  check('sister: a script id not on the allow-list is refused before any blob or API call', () => {
+    for (const id of ['1someOtherProjectId', 'constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf', 42, null]) {
+      const w = sisterWorld({ entry: { scriptId: id } })
+      const r = gs.runSisterDeploy_()
+      eq(r.code, 'TS-SIS-07', String(id))
+      eq(w.api().length, 0)
+      eq(w.calls.some((c) => c.url.indexOf('.enc') >= 0), false)
+    }
+  })
+
+  check('sister: the key file\'s id not saved (lock busy) is saved without the lock; never a second Drive file', () => {
+    const w = sisterWorld({ noKeyFile: true, manifest: null })
+    lockState.refused = true
+    gs.runSisterDeploy_()
+    lockState.refused = false
+    eq(w.driveFiles.length, 1)
+    eq(w.state().keyFileId, 'DRIVEFILE1', 'saved by the unlocked fallback')
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 1, 'no second copy of the key')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+  })
+
+  check('sister: a key file made earlier whose id was lost is found and reused, not made again', () => {
+    const w = sisterWorld({ noKeyFile: true, manifest: null, driveFiles: [
+      { id: 'TRASHED', name: 'TikShop sister-deploy key (do not share)', content: 'x\n\n' + KEY_HEX + '\n', trashed: true },
+      { id: 'STALE', name: 'TikShop sister-deploy key (do not share)', content: 'x\n\n' + 'c'.repeat(64) + '\n' },
+      { id: 'EARLIER', name: 'TikShop sister-deploy key (do not share)', content: 'x\n\n' + KEY_HEX + '\n' }] })
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 3, 'no file made')
+    eq(w.state().keyFileId, 'EARLIER')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+    eq(/file id EARLIER/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    noKeyAnywhere(w, KEY_HEX)
+  })
+
+  check('sister: a done that was not recorded is not applied again: already live, no version, nothing moved', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const s = w.state(); delete s.projects[SCHED]
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s)
+    const n = w.writes().length
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 51, 0])
+    eq(w.writes().length, n, 'no PUT, no version, no move')
+    eq(w.versions, 51)
+    eq(w.rows().slice(-1)[0][2], 'current')
+    eq(w.state().projects[SCHED].done, DONE(w))
+    eq(gs.runSisterDeploy_().status, 'current')
+  })
+
+  check('sister: same files but a version not made by sister-deploy for this build is still applied', () => {
+    const w = sisterWorld()
+    w.files = w.files.map((f) => { const n = newFiles.filter((x) => x.name === f.name)[0]; return n ? Object.assign({}, f, { source: n.source }) : f }).concat([newFiles[2]])
+    w.versionDescs[40] = 'by hand'
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 51, 2])
+  })
+
+  check('sister: done and failed are recorded even while the lock is busy', () => {
+    const w = sisterWorld({ fail: (key) => { if (key === 'get /deployments/API') lockState.refused = true; return false } })
+    eq(gs.runSisterDeploy_().status, 'applied')
+    lockState.refused = false
+    eq(w.state().projects[SCHED].done, DONE(w))
+    eq(w.state().busyUntil, 0, 'the claim released too')
+    const w2 = sisterWorld({ fail: (key) => { if (key === 'put /deployments/API') { lockState.refused = true; return true } return false } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    lockState.refused = false
+    eq(w2.state().projects[SCHED].failed, DONE(w2))
+    eq(gs.runSisterDeploy_().status, 'current', 'not retried for an hour')
+  })
+
+  check('sister: a read-back that times out after every move is a warning, not a failed deploy', () => {
+    const w = sisterWorld({ throwOn: (key) => key === 'get /deployments/STAFF' })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version], ['applied', 51])
+    eq(w.deps.filter((d) => d.deploymentId !== 'HEADDEP' && d.deploymentId !== 'EXEC').map((d) => d.deploymentConfig.versionNumber), [51, 51])
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(/STAFF not read back: .*Timeout/.test(rb[4]), true, rb[4])
+    eq(w.rows().some((x) => x[2] === 'refused' || x[2] === 'undo'), false)
+    eq(w.state().projects[SCHED].done, DONE(w))
+    eq(w.state().projects[SCHED].version, 51)
+    eq(gs.runSisterDeploy_().status, 'current', 'not applied again')
+  })
+
+  check('sister: the claim outlives a six-minute run; no write starts after three minutes', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    eq(/var SISTER_CLAIM_MS = 7 \* 60 \* 1000;/.test(src), true)
+    eq(/var SISTER_WRITE_BY_MS = 3 \* 60 \* 1000;/.test(src), true)
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_(Date.now() - 3 * 60 * 1000 - 1000).status, 'deferred')
+    eq(w.writes().length, 0)
+    const busy = w.state().busyUntil
+    eq(busy, 0)
+  })
+
+  check('sister: a tampered blob whose hash the manifest was edited to match is refused by the MAC; no API call; retried hourly', () => {
+    const good = blobFor({})
+    const raw = Buffer.from(good.replace(/\s+/g, ''), 'base64'); raw[60] ^= 4
+    const w = sisterWorld({ enc: raw.toString('base64') })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04')
+    eq(w.api().length, 0)
+    eq(/TS-SIS-04/.test(w.rows()[0][4]), true)
+    eq(gs.runSisterDeploy_().status, 'current', 'not again within the hour')
+    eq(w.rows().length, 1)
+    const s = w.state(); s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s)
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04', 'tried again after an hour')
+  })
+
+  check('sister: a blob sealed for the other project, another build or mode, or with another key is refused', () => {
+    for (const [o, code] of [[{ sealScript: AWB }, 'TS-SIS-12'], [{ sealBuild: 'old 2026-11-01' }, 'TS-SIS-12'],
+      [{ sealMode: 'preview' }, 'TS-SIS-12'], [{ sealKey: 'b'.repeat(64) }, 'TS-SIS-27'],
+      [{ sealKey: 'b'.repeat(64), entry: { keyFp: KEY_FP } }, 'TS-SIS-04']]) {
+      const w = sisterWorld(o)
+      eq(gs.runSisterDeploy_().code, code, JSON.stringify(o))
+      eq(w.api().length, 0)
+    }
+  })
+
+  check('sister: a file that does not hash to the manifest is refused', () => {
+    const w = sisterWorld({ entry: { files: newFiles.map((f) => ({ name: f.name, type: f.type, sha256: 'e'.repeat(64) })) } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-13')
+    eq(w.api().length, 0)
+  })
+
+  check('sister: an old blob replayed after a newer one is refused', () => {
+    const w = sisterWorld({ createdAt: '2026-12-01T00:00:00Z' })
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'K', projects: { [SCHED]: { createdAt: '2026-12-05T00:00:00Z', done: 'x|apply' } } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-18')
+    eq(w.writes().length, 0)
+  })
+
+  check('sister: a deployment count other than the manifest\'s is refused before any change', () => {
+    const w = sisterWorld({ deps: [dep('STAFF', 40)] })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-20')
+    eq(w.writes().length, 0)
+  })
+
+  check('sister: the second deployment refusing puts the first back and the old files back, and logs which moved', () => {
+    const w = sisterWorld({ fail: (key) => key === 'put /deployments/API' })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24')
+    eq(w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber, 40, 'STAFF back on v40')
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'old files back')
+    const undo = w.rows().filter((x) => x[2] === 'undo')[0]
+    eq(/moved before the failure: STAFF v40->v51 \| found: STAFF found on v51, put back on v40; API on v40 \(as it was\); Code, PageJtCreate, PageJtWatch put back as this run found them \| version 51 kept for the retry/.test(undo[4]), true, undo[4])
+    eq(w.state().projects[SCHED].inflight, null, 'everything back: not in flight')
+    eq(w.state().projects[SCHED].pending, { key: DONE(w), version: 51 })
+    eq(w.state().projects[SCHED].failed, DONE(w))
+  })
+
+  check('sister: a version that cannot be made puts the old files back; nothing moved', () => {
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq(w.writes().filter((c) => c.url.indexOf('/deployments/') >= 0).length, 0)
+  })
+
+  check('sister: appsscript.json in the blob is refused by the manifest check', () => {
+    const files = newFiles.concat([{ name: 'appsscript', type: 'HTML', source: '{}' }])
+    const w = sisterWorld({ files })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-08')
+    eq(w.api().length, 0)
+  })
+
+  check('sister: a broken manifest is logged once an hour, not every tick', () => {
+    const w = sisterWorld({ manifest: { format: 'nope' } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-06')
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().length, 1)
+  })
+
+  check('sister: never throws, even when the Log tab and the network both fail', () => {
+    sisterWorld()
+    gs.__setUrlFetch({ fetch: () => { throw new Error('network') } })
+    gs.__setSheetImpl(() => { throw new Error('Sheets down') })
+    eq(gs.runSisterDeploy_().status, 'retry', 'no answer from GitHub is asked again next tick')
+  })
+
+  check('sister: autoDeployTick runs it only on a current tick, beside the one-off job, guarded', () => {
+    const src = fs.readFileSync(path.join(DIR, 'AutoDeploy.gs'), 'utf8')
+    const body = src.slice(src.indexOf('function autoDeployTick'), src.indexOf('function runningBuild_'))
+    if (!/result\.status === 'current' && typeof runSisterDeploy_ === 'function'\) \{\s*try \{\s*result\.sister = runSisterDeploy_\(startedAt\);/.test(body)) throw new Error(body)
+    if (body.indexOf('runSisterDeploy_') < body.indexOf('runOneOffJob_()')) throw new Error('after the one-off job')
+  })
+
+  check('sister: the allow-list is exactly the Scheduler and the AWB Generator', () => {
+    eq(Object.keys(gs.SISTER_ALLOWED).sort(), [SCHED, AWB].sort())
+  })
+
+  // ── second review (9 Dec): every finding has its test ─────────────────
+  const setState = (fn) => { const s = JSON.parse(authState.props[gs.SISTER_STATE_KEY] || '{}'); fn(s); authState.props[gs.SISTER_STATE_KEY] = JSON.stringify(s) }
+  const sched = (w) => w.state().projects[SCHED]
+  const versionOf = (w, id) => w.deps.filter((d) => d.deploymentId === id)[0].deploymentConfig.versionNumber
+  const editFile = (files, name, source) => files.map((f) => (f.name === name ? Object.assign({}, f, { source }) : f))
+  const appliedThen = (o2) => {
+    // An applied build (v51 live, its hashes recorded), then a SECOND blob of another build to apply.
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const w2 = sisterWorld(Object.assign({ sealBuild: 'def5678 2026-12-10', entry: { build: 'def5678 2026-12-10' }, createdAt: '2026-12-10T08:00:00Z',
+      files: [{ name: 'Code', type: 'SERVER_JS', source: 'function v2() {}\r\n' }] }, o2 || {}))
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    w2.files = w.files; w2.versionFiles = w.versionFiles; w2.versions = w.versions; w2.versionDescs = w.versionDescs
+    w2.deps.forEach((d) => { if (d.deploymentConfig.versionNumber === 40) d.deploymentConfig.versionNumber = 51 })
+    return w2
+  }
+
+  check('sister #1: an undeployed edit in the editor to a file the blob does not carry is refused (TS-SIS-26), naming it; nothing written', () => {
+    const w = sisterWorld()
+    w.files = editFile(w.files, 'TikTokSync', 'function sync() { BROKEN( }')
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-26')
+    eq(w.writes().length, 0)
+    const row = w.rows().filter((x) => x[2] === 'refused')[0]
+    eq(/TS-SIS-26.*version 40: TikTokSync/.test(row[4]), true, row[4])
+  })
+
+  check('sister #1: an appsscript.json edited in the editor but not deployed is refused too, and preview says so (warn)', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    w.files = editFile(w.files, 'appsscript', '{"timeZone":"Asia/Singapore","webapp":{"access":"ANYONE"}}')
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    const row = w.rows()[0]
+    eq(row[5], 'warn')
+    eq(/An apply would REFUSE: TS-SIS-26: .*version 40: appsscript/.test(row[4]), true, row[4])
+    eq(w.writes().length, 0)
+    const w2 = sisterWorld()
+    w2.files = editFile(w2.files, 'appsscript', '{"timeZone":"Asia/Singapore","webapp":{"access":"ANYONE"}}')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(w2.writes().length, 0)
+  })
+
+  check('sister #1: the files going live are built from the deployed version, and a deleted or added file in HEAD counts', () => {
+    const w = sisterWorld()
+    w.files = w.files.concat([{ name: 'Scratch', type: 'SERVER_JS', source: '// half done' }])
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    const w2 = sisterWorld()
+    w2.files = w2.files.filter((f) => f.name !== 'PageApp')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(/PageApp/.test(w2.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+  })
+
+  check('sister #1: preview of a clean project says an apply would go ahead and that appsscript has a webapp section', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    gs.runSisterDeploy_()
+    const row = w.rows()[0]
+    eq(row[5], 'ok')
+    eq(/webapp section: yes\. An apply would go ahead\./.test(row[4]), true, row[4])
+    const w2 = sisterWorld({ mode: 'preview' })
+    w2.files = editFile(w2.files, 'appsscript', '{"timeZone":"Asia/Singapore"}'); w2.versionFiles[40] = editFile(w2.versionFiles[40], 'appsscript', '{"timeZone":"Asia/Singapore"}')
+    gs.runSisterDeploy_()
+    eq([w2.rows()[0][5], /webapp section: no/.test(w2.rows()[0][4])], ['warn', true])
+  })
+
+  check('sister #2: the CDN serving an older blob than DEPLOY.json is retried next tick: no failed record, no row; applied once it matches', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, blobFor({ sealBuild: 'older 2026-12-08' })]
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w.api().length, 0)
+    eq(w.rows().length, 0, 'no row in the first 30 minutes')
+    eq(sched(w).failed, undefined)
+    eq(gs.runSisterDeploy_().status, 'retry', 'tried again at once, not after an hour')
+    w.blobHook = null
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #2: still unmatched after 30 minutes: ONE waiting row (warn), then quiet; never a failure', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, 'x' + w.enc]
+    gs.runSisterDeploy_()
+    setState((s) => { s.projects[SCHED].retrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/TS-SIS-11.*CDN.*lasted 3\d minutes/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(sched(w).failed, undefined)
+  })
+
+  check('sister #2: GitHub 404 right after a merge, 0, 429, 5xx and a rate-limit 403 are retries; a plain 403 is a refusal', () => {
+    for (const st of [404, 429, 500, 503]) {
+      const w = sisterWorld()
+      w.blobHook = () => [st, 'nope']
+      eq(gs.runSisterDeploy_().status, 'retry', String(st))
+      eq(sched(w).failed, undefined)
+    }
+    const w = sisterWorld()
+    w.blobHook = () => [403, '{"message":"API rate limit exceeded"}']
+    eq(gs.runSisterDeploy_().status, 'retry')
+    const w2 = sisterWorld()
+    w2.blobHook = () => [403, 'Forbidden']
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-09')
+    eq(sched(w2).failed, DONE(w2), 'a real refusal: the hour back-off')
+  })
+
+  check('sister #2: the manifest not answering is a retry, with one waiting row after 30 minutes', () => {
+    const w = sisterWorld()
+    w.manifestHook = () => [502, 'bad gateway']
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w.rows().length, 0)
+    setState((s) => { s.manifestRetrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/TS-SIS-29/.test(w.rows()[0][4]), true)
+    w.manifestHook = null
+    eq(gs.runSisterDeploy_().status, 'applied')
+    eq(w.state().manifestRetrySince, 0)
+  })
+
+  check('sister #2: Google answering 503 to a read before any write is a retry; a 4xx is a refusal', () => {
+    const w = sisterWorld({ fail: (key) => key === 'get /content' })
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(sched(w).failed, undefined)
+    const w2 = sisterWorld({ throwOn: (key) => key.indexOf('get /deployments?') === 0 })
+    eq(gs.runSisterDeploy_().status, 'retry', 'no answer at all')
+    const w3 = sisterWorld()
+    gs.__setUrlFetch({ fetch: ((orig) => (url, opt) => (url.indexOf('/content?versionNumber=') > 0 ? { getResponseCode: () => 403, getContentText: () => '{"error":{"message":"denied"}}' } : orig(url, opt)))(gs.__getUrlFetch().fetch) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-15')
+    eq(w3.writes().length, 0)
+  })
+
+  check('sister #3: the key property deleted by hand (TS-SIS-01 recovery): new key, NEW Drive file with its fingerprint, old file renamed STALE, warn row', () => {
+    const w = sisterWorld({ manifest: null, driveFiles: [{ id: 'KEYFILE', name: gs.SISTER_KEY_FILE_NAME, content: 'x\nFingerprint: ' + KEY_FP + '\n\n' + KEY_HEX + '\n' }] })
+    delete authState.props[gs.SISTER_KEY_PROP]
+    gs.runSisterDeploy_()
+    const hex = authState.props[gs.SISTER_KEY_PROP]
+    eq(/^[0-9a-f]{64}$/.test(hex) && hex !== KEY_HEX, true)
+    eq(w.driveFiles.length, 2)
+    eq(w.driveFiles[1].content.indexOf('\n' + hex + '\n') >= 0 && w.driveFiles[1].content.indexOf('Fingerprint: ' + fpOf(hex)) >= 0, true)
+    eq(w.driveFiles[0].name, gs.SISTER_KEY_FILE_NAME + ' STALE ' + KEY_FP)
+    eq(w.state().keyFp, fpOf(hex))
+    eq(w.state().keyFileId, 'DRIVEFILE2')
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['key', 'warn'])
+    eq(row[4].indexOf(KEY_FP + ' -> ' + fpOf(hex)) >= 0 && /published again/.test(row[4]), true, row[4])
+    noKeyAnywhere(w, hex); noKeyAnywhere(w, KEY_HEX)
+    // and a blob still sealed with the OLD key is refused by name
+    const w2 = sisterWorld()
+    authState.props[gs.SISTER_KEY_PROP] = hex
+    setState((s) => { s.keyFp = fpOf(hex); s.keyFileId = 'NEWFILE' })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-27')
+    const ref = w2.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(ref.indexOf('fingerprint is ' + KEY_FP) >= 0 && ref.indexOf('key is fingerprint ' + fpOf(hex)) >= 0 && ref.indexOf('id NEWFILE') >= 0, true, ref)
+    eq(w2.calls.some((c) => c.url.indexOf('.enc') >= 0), false, 'not even fetched')
+  })
+
+  check('sister #3: the key Drive file trashed or gone is noticed by the daily check and written again (same key); a Drive outage is not', () => {
+    const w = sisterWorld({ manifest: null, driveFiles: [{ id: 'KEYFILE', name: gs.SISTER_KEY_FILE_NAME, content: '\n' + KEY_HEX + '\n', trashed: true }] })
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 1, 'checked once a day, not every tick')
+    setState((s) => { s.keyFileCheckedAt -= 25 * 3600 * 1000 })
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 2)
+    eq(w.driveFiles[1].content.indexOf('\n' + KEY_HEX + '\n') >= 0, true)
+    eq(authState.props[gs.SISTER_KEY_PROP], KEY_HEX)
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'warn']])
+    eq(/missing or in the trash.*fingerprint/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    gs.runSisterDeploy_()
+    eq(w.driveFiles.length, 2)
+    const w2 = sisterWorld({ manifest: null })
+    setState((s) => { s.keyFileCheckedAt -= 25 * 3600 * 1000 })
+    gs.__setDriveApp({ getFilesByName: () => { throw new Error('Drive is down') }, createFile: () => { throw new Error('no') } })
+    gs.runSisterDeploy_()
+    eq(w2.rows().length, 0, 'Drive down: nothing written, nothing logged')
+    eq(Date.now() - w2.state().keyFileCheckedAt > 22 * 3600 * 1000, true, 'asked again in an hour')
+  })
+
+  check('sister #3: a state from before fingerprints adopts the key\'s fingerprint with one key row', () => {
+    const w = sisterWorld({ manifest: null, driveFiles: [{ id: 'KEYFILE', name: gs.SISTER_KEY_FILE_NAME, content: '\n' + KEY_HEX + '\n' }] })
+    authState.props[gs.SISTER_STATE_KEY] = JSON.stringify({ keyFileId: 'KEYFILE' })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.state().keyFp, KEY_FP)
+    eq(w.rows().map((x) => [x[2], x[5]]), [['key', 'ok']])
+    eq(w.rows()[0][4].indexOf(KEY_FP) >= 0, true)
+    eq(w.driveFiles.length, 1)
+  })
+
+  check('sister #4: each applied file\'s hash is recorded; a file Brien edited in the editor since is refused (TS-SIS-28), unless --force', () => {
+    const w = appliedThen()
+    eq(Object.keys(sched(w).fileHashes).sort(), ['Code', 'PageJtCreate', 'PageJtWatch'])
+    w.files = editFile(w.files, 'Code', 'function handFix() {} // Brien\r\n')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-28')
+    eq(w.writes().length, 0)
+    eq(/Code in the editor/.test(w.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+    const w2 = appliedThen({ force: true })
+    w2.files = editFile(w2.files, 'Code', 'function handFix() {} // Brien\r\n')
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version], ['applied', 52])
+    eq(w2.rows().filter((x) => x[2] === 'force').map((x) => x[5]), ['warn'])
+  })
+
+  check('sister #4: a file hand-edited AND deployed by hand is refused naming the version; line endings Google changed are not an edit', () => {
+    const w = appliedThen()
+    w.versionFiles[52] = editFile(w.versionFiles[51], 'Code', 'function hand() {}'); w.versions = 52
+    w.files = w.versionFiles[52]
+    w.deps.forEach((d) => { if (d.deploymentConfig.versionNumber === 51) d.deploymentConfig.versionNumber = 52 })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-28')
+    eq(/Code in deployed version 52/.test(w.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+    const w2 = appliedThen()
+    const lf = (fs) => fs.map((f) => Object.assign({}, f, { source: f.source.replace(/\r\n/g, '\n') }))
+    w2.files = lf(w2.files); w2.versionFiles[51] = lf(w2.versionFiles[51])
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #4: the hourly drift check logs a hand edit and a hand-moved deployment ONCE, and again when it is back', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const n = w.rows().length
+    eq(gs.runSisterDeploy_().status, 'current', 'checked at the apply: not again within the hour')
+    eq(w.api().filter((c) => c.method === 'get').length > 0, true)
+    w.files = editFile(w.files, 'Code', 'function hand() {}')
+    w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber = 40
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    const r = gs.runSisterDeploy_()
+    eq(r.drift.drift.length > 0, true)
+    const rows = w.rows().slice(n)
+    eq(rows.map((x) => [x[2], x[5]]), [['drift', 'warn']])
+    eq(/TS-SIS-35.*deployment STAFF moved by hand: v51 -> v40; Code edited in the editor/.test(rows[0][4]), true, rows[0][4])
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().length, n + 1, 'the same drift is not logged twice')
+    w.files = w.versionFiles[51]; w.deps.filter((d) => d.deploymentId === 'STAFF')[0].deploymentConfig.versionNumber = 51
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().slice(-1).map((x) => [x[2], x[5]]), [['drift', 'ok']])
+    eq(w.writes().length, 4, 'the drift check never writes to the project (1 PUT, 1 version, 2 moves from the apply)')
+  })
+
+  check('sister #5/#6: the same build string published again with other files is a new blob, applied (done keyed on the blob)', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const files2 = [{ name: 'Code', type: 'SERVER_JS', source: 'function v2() {}\r\n' }]
+    const w2 = sisterWorld({ files: files2, createdAt: '2026-12-09T09:00:00Z' })
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    w2.files = w.files; w2.versionFiles = w.versionFiles; w2.versions = w.versions; w2.versionDescs = w.versionDescs
+    w2.deps.forEach((d) => { if (d.deploymentConfig.versionNumber === 40) d.deploymentConfig.versionNumber = 51 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version], ['applied', 52])
+    eq(w2.files.filter((f) => f.name === 'Code')[0].source, 'function v2() {}\r\n')
+  })
+
+  // The state and project as a run Apps Script cut off right after `at` landed.
+  function cutOffAt(at) {
+    let snap = null
+    const w = sisterWorld({ fail: (key, w) => {
+      if (key === at && !snap) { snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(w.files)), deps: JSON.parse(JSON.stringify(w.deps)) }; return true }
+      return false
+    } })
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    setState((st) => { st.busyUntil = 0 }) // the cut-off run's claim, seven minutes later
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps)
+    return w
+  }
+
+  check('sister #7: in flight is recorded BEFORE the content PUT (original hashes, deployed versions)', () => {
+    const w = sisterWorld({ fail: (key, w) => { if (key === 'put /content') { const inf = JSON.parse(authState.props[gs.SISTER_STATE_KEY]).projects[SCHED].inflight; w.seen = inf } return false } })
+    gs.runSisterDeploy_()
+    eq([w.seen.key, w.seen.base, w.seen.deployed, Object.keys(w.seen.original).sort()], [DONE(w), 40, { STAFF: 40, API: 40 }, ['Code', 'PageJtCreate', 'PageJtWatch']])
+    eq(sched(w).inflight, null, 'cleared once done')
+  })
+
+  check('sister #7: a run cut off after the PUT is carried FORWARD by the next run when that blob is still due', () => {
+    const w = cutOffAt('post /versions')
+    eq(sched(w).inflight.key, DONE(w))
+    eq(w.files.filter((f) => f.name === 'Code')[0].source, newFiles[0].source, 'the editor holds the new files')
+    const r = gs.runSisterDeploy_()
+    eq([r.status, versionOf(w, 'STAFF'), versionOf(w, 'API')], ['applied', r.version, r.version])
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #7: a cut-off run whose blob is no longer due is put BACK from the deployed version, and logged', () => {
+    const w = cutOffAt('post /versions')
+    setState((s) => { s.projects[SCHED].failed = DONE(w); s.projects[SCHED].failedAt = Date.now(); s.projects[SCHED].failCount = 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]).concat([]), 'files back as in v40')
+    eq(sched(w).inflight, null)
+    const row = w.rows().slice(-1)[0]
+    eq([row[2], row[5]], ['converge', 'ok'])
+    eq(/Code, PageJtCreate, PageJtWatch put back as in v40/.test(row[4]), true, row[4])
+  })
+
+  check('sister #7: a cut-off run whose moves had all landed is recorded as done, nothing moved back', () => {
+    const w = cutOffAt('get /deployments/STAFF')
+    eq([!!sched(w).inflight, sched(w).done, sched(w).pending.version], [true, undefined, 51])
+    w.manifest = { format: 'sister-deploy-v1', projects: [] }
+    const r2 = gs.runSisterDeploy_()
+    eq([r2.status, r2.direction], ['converged', 'forward'], 'even with the manifest emptied')
+    eq([versionOf(w, 'STAFF'), versionOf(w, 'API')], [51, 51])
+    eq(sched(w).done, DONE(w))
+  })
+
+  check('sister #8: a failure past POST /versions keeps the version; the retry reuses it (no second version)', () => {
+    let failMove = true
+    const w = sisterWorld({ fail: (key) => failMove && key === 'put /deployments/API' })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq(w.versions, 51)
+    failMove = false
+    setState((s) => { s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, w.versions], ['applied', 51, 51])
+    eq(/version 51 \(made by an earlier try of this blob, checked and reused\)/.test(w.rows().filter((x) => x[2] === 'version').slice(-1)[0][4]), true)
+    eq(sched(w).pending, null)
+  })
+
+  check('sister #8: a kept version that no longer holds these files is not reused', () => {
+    const w = sisterWorld({ fail: (key) => key === 'put /deployments/API' })
+    gs.runSisterDeploy_()
+    w.versionFiles[51] = editFile(w.versionFiles[51], 'Code', 'something else')
+    w.manifestHook = null
+    setState((s) => { s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24', 'still failing the move')
+    eq(w.versions, 52, 'a fresh version, not the altered one')
+  })
+
+  check('sister #8: refusals back off 1 h, 2 h, 4 h, then are given up with a TS-SIS-30 row; nothing after that', () => {
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(/Tried again in an hour \(try 1 of 4\)/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    for (const [h, want] of [[1, 'try 2 of 4'], [2, 'try 3 of 4']]) {
+      setState((s) => { s.projects[SCHED].failedAt -= h * gs.SISTER_RETRY_MS - 60000 })
+      eq(gs.runSisterDeploy_().status, 'current', 'not yet')
+      setState((s) => { s.projects[SCHED].failedAt -= 60001 })
+      gs.runSisterDeploy_()
+      eq(w.rows().slice(-1)[0][4].indexOf(want) >= 0, true, w.rows().slice(-1)[0][4])
+    }
+    setState((s) => { s.projects[SCHED].failedAt -= 4 * gs.SISTER_RETRY_MS + 1 })
+    eq(gs.runSisterDeploy_().status, 'gaveup')
+    eq(/TS-SIS-30.*Given up on this blob after 4 tries/.test(w.rows().slice(-1)[0][4]), true)
+    setState((s) => { s.projects[SCHED].failedAt -= 100 * gs.SISTER_RETRY_MS })
+    const n = w.calls.length
+    eq(gs.runSisterDeploy_().status, 'current')
+    eq(w.calls.length, n + 1, 'given up: the manifest read only')
+  })
+
+  check('sister #9: a move whose answer was lost but which landed is found by the undo and put back', () => {
+    let n = 0
+    const w = sisterWorld({ lostAnswer: (key) => key === 'put /deployments/API' && n++ === 0 })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq([versionOf(w, 'STAFF'), versionOf(w, 'API')], [40, 40])
+    const undo = w.rows().filter((x) => x[2] === 'undo')[0][4]
+    eq(/STAFF found on v51, put back on v40; API found on v51, put back on v40/.test(undo), true, undo)
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #9: a deployment that cannot be put back leaves the run in flight; the next tick puts it back', () => {
+    let stuck = true
+    const w = sisterWorld({ fail: (key, w) => (key === 'put /deployments/API') || (stuck && key === 'put /deployments/STAFF' && versionOf(w, 'STAFF') === 51) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq(versionOf(w, 'STAFF'), 51)
+    eq(/NOT everything is back/.test(w.rows().filter((x) => x[2] === 'undo')[0][4]), true)
+    eq(!!sched(w).inflight, true)
+    stuck = false
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(versionOf(w, 'STAFF'), 40)
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #10: deferrals are counted, a deferred row at most hourly, and the 12th is a TS-SIS-31 failure with the time', () => {
+    const w = sisterWorld()
+    const late = () => Date.now() - gs.SISTER_WRITE_BY_MS - 1000
+    eq(gs.runSisterDeploy_(late()).status, 'deferred')
+    eq(gs.runSisterDeploy_(late()).status, 'deferred')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['deferred', 'warn']])
+    setState((s) => { s.projects[SCHED].deferSince -= 55 * 60000; s.projects[SCHED].deferCount = 11 })
+    const r = gs.runSisterDeploy_(late())
+    eq(r.code, 'TS-SIS-31')
+    eq(/Deferred 12 times over 55 minutes/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    eq(w.writes().length, 0)
+  })
+
+  check('sister #11: the manifest must name the deployments; ids edited in the manifest are refused, a third web app is left alone', () => {
+    for (const entry of [{ deployments: undefined }, { deploymentIds: undefined }, { deploymentIds: ['STAFF'] }, { keyFp: undefined }]) {
+      const w = sisterWorld({ entry })
+      eq(gs.runSisterDeploy_().code, 'TS-SIS-08', JSON.stringify(entry))
+      eq(w.api().length, 0)
+    }
+    const w = sisterWorld({ entry: { deploymentIds: ['STAFF', 'EXTRA'] } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-32')
+    const w2 = sisterWorld({ entry: { deployments: 3, deploymentIds: ['STAFF', 'API', 'EXTRA'] } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-32', 'the count is sealed too')
+    const w3 = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 40), dep('EXTRA', 12)] })
+    w3.versionFiles[12] = projectFiles()
+    eq(gs.runSisterDeploy_().status, 'applied', 'a web app not sealed in the blob is not ours: left as it is')
+    eq(w3.writes().filter((c) => /\/deployments\/EXTRA/.test(c.url)).length, 0)
+    eq(w3.deps.filter((d) => d.deploymentId === 'EXTRA')[0].deploymentConfig.versionNumber, 12)
+    eq(/other web apps left as they are/.test(w3.rows().filter((x) => x[2] === 'version')[0][4]), true)
+  })
+
+  // ── the Scheduler as it really is (TikShop Data Log, 22:39 SGT): NINE versioned web apps, two of them ours ──
+  const SEAL_A = 'AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY'
+  const SEAL_B = 'AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI'
+  const LIVE_OTHERS = [['AKfycbyFvJhi-tr_0', 4, ''], ['AKfycbwH8su8-GGu', 1, 'Sheldon Delivery V2'],
+    ['AKfycbw3LIgP-ZW-', 3, 'Sheldon Delivery V2 Backend'], ['AKfycbxRjS4W-Jo2e', 10, 'Scheduler App v2 (staff) — roles + no popup'],
+    ['AKfycbzlSkNg-UsNP', 2, 'Sheldon Delivery API'], ['AKfycbxhalAC-JEsh', 8, ''], ['AKfycbwotg_W-CsZ2', 123, 'shares v123 with ours']]
+  const OTHER_IDS = LIVE_OTHERS.map((x) => x[0])
+  // The API's order, ours in the middle and at the end as on the live list; plus HEAD and an API executable.
+  function liveWorld(o = {}) {
+    const deps = [dep(OTHER_IDS[0], 4, { description: '' }), dep(OTHER_IDS[1], 1, { description: LIVE_OTHERS[1][2] }),
+      dep(SEAL_A, 123), dep(OTHER_IDS[2], 3, { description: LIVE_OTHERS[2][2] }), dep(OTHER_IDS[3], 10, { description: LIVE_OTHERS[3][2] }),
+      dep(OTHER_IDS[4], 2, { description: LIVE_OTHERS[4][2] }), dep(OTHER_IDS[5], 8, { description: '' }),
+      dep(OTHER_IDS[6], 123, { description: LIVE_OTHERS[6][2] }), dep(SEAL_B, 123),
+      { deploymentId: 'HEADDEP', deploymentConfig: { scriptId: SCHED, manifestFileName: 'appsscript' }, entryPoints: [{ entryPointType: 'WEB_APP' }] },
+      { deploymentId: 'EXEC', deploymentConfig: { versionNumber: 5 }, entryPoints: [{ entryPointType: 'EXECUTION_API' }] }]
+    const ids = o.sealIds || [SEAL_A, SEAL_B]
+    const w = sisterWorld(Object.assign({ deps, sealIds: ids, sealCount: ids.length, entry: { deployments: ids.length, deploymentIds: ids } }, o))
+    // Every old version holds other code than HEAD and v123: the old apply read them all and refused (TS-SIS-26/-28).
+    for (const [, v] of LIVE_OTHERS) if (v !== 123) w.versionFiles[v] = editFile(editFile(projectFiles(), 'TikTokSync', 'function sync() { /* v' + v + ' */ }'), 'Code', 'function old' + v + '() {}')
+    w.versionFiles[123] = projectFiles()
+    w.versions = 130
+    w.otherVersions = () => OTHER_IDS.map((id) => w.deps.filter((d) => d.deploymentId === id)[0].deploymentConfig.versionNumber)
+    w.depPuts = () => w.writes().filter((c) => c.method === 'put' && c.url.indexOf('/deployments/') >= 0).map((c) => decodeURIComponent(c.url.replace(/^.*\/deployments\//, '')))
+    w.noOtherTouched = () => {
+      eq(w.depPuts().filter((id) => [SEAL_A, SEAL_B].indexOf(id) < 0), [], 'no PUT ever to a deployment not sealed in the blob')
+      eq(w.otherVersions(), LIVE_OTHERS.map((x) => x[1]), 'the seven other web apps on their own versions')
+      eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 5)
+    }
+    return w
+  }
+
+  check('sister live 9: preview reads only the sealed deployments\' version, lists the 7 others as left as they are, would go ahead', () => {
+    const w = liveWorld({ mode: 'preview' })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.deployments, r.others, r.refusals], ['previewed', 2, 7, []])
+    eq(w.writes().length, 0)
+    eq(w.api().map((c) => c.method + ' ' + c.url.replace(/^.*\/projects\/[^/]+/, '')), ['get /content', 'get /deployments?pageSize=50', 'get /content?versionNumber=123'],
+      'no old version is read')
+    const row = w.rows()[0]
+    eq([row[2], row[5]], ['preview', 'ok'])
+    eq(row[4].indexOf('it manages (sealed in the blob): ' + SEAL_A + ' v123 "desc ' + SEAL_A + '", ' + SEAL_B + ' v123 "desc ' + SEAL_B + '"') >= 0, true, row[4])
+    const left = /left as they are: ([^.]*(?:\.[^ ][^.]*)*)\. /.exec(row[4])
+    eq(!!left, true, row[4])
+    for (const [id, v] of LIVE_OTHERS) if (left[1].indexOf(id + ' v' + v) < 0) throw new Error('missing ' + id + ' v' + v + ' in ' + left[1])
+    eq(left[1].indexOf(SEAL_A), -1); eq(left[1].indexOf('HEADDEP'), -1); eq(left[1].indexOf('EXEC'), -1)
+    eq(/An apply would go ahead/.test(row[4]), true, row[4])
+    eq(/TS-SIS-2[068]/.test(row[4]), false, row[4])
+  })
+
+  check('sister live 9: apply moves ONLY the two sealed web apps (2 PUTs), never one of the 7 others, reads back only those', () => {
+    const w = liveWorld()
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 131, 2])
+    eq(w.depPuts(), [SEAL_A, SEAL_B])
+    w.noOtherTouched()
+    eq(w.api().filter((c) => /versionNumber=(4|1|3|10|2|8)$/.test(c.url)).length, 0, 'no other web app\'s version read')
+    eq(w.api().filter((c) => c.method === 'get' && c.url.indexOf('/deployments/') >= 0).map((c) => decodeURIComponent(c.url.replace(/^.*\/deployments\//, ''))),
+      [SEAL_A, SEAL_B], 'read back only the sealed two')
+    eq(/moving the 2 sealed web-app deployments to it \(7 other web apps left as they are\)/.test(w.rows().filter((x) => x[2] === 'version')[0][4]), true)
+    eq(/2 web-app deployments on v131/.test(w.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+    eq(Object.keys(w.state().projects[SCHED].deployments).sort(), [SEAL_A, SEAL_B].sort())
+    // the next build, with the old versions still holding other Code: not a hand edit of ours (TS-SIS-28), not drift (TS-SIS-26)
+    const w2files = [{ name: 'Code', type: 'SERVER_JS', source: 'function doGet() { return 2 }' }]
+    const keep = authState.props[gs.SISTER_STATE_KEY]
+    const w2 = liveWorld({ files: w2files, createdAt: '2026-12-09T09:00:00Z' })
+    w2.deps.forEach((d) => { if (d.deploymentId === SEAL_A || d.deploymentId === SEAL_B) d.deploymentConfig.versionNumber = 131 })
+    w2.versionFiles[131] = w.versionFiles[131]; w2.files = w.files; w2.versions = 131
+    authState.props[gs.SISTER_STATE_KEY] = keep
+    const r2 = gs.runSisterDeploy_()
+    eq([r2.status, r2.version], ['applied', 132], JSON.stringify(r2))
+    eq(w2.depPuts(), [SEAL_A, SEAL_B])
+    w2.noOtherTouched()
+  })
+
+  check('sister live 9: a failed second move undoes only the sealed ones; the others never see a PUT', () => {
+    const w = liveWorld({ fail: (key) => key === 'put /deployments/' + SEAL_B })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq([SEAL_A, SEAL_B].map((id) => versionOf(w, id)), [123, 123], 'ours back on v123')
+    eq(w.depPuts().filter((id) => id === SEAL_A).length, 2, 'moved, then put back')
+    w.noOtherTouched()
+    const undo = w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]
+    for (const id of OTHER_IDS) eq(undo.indexOf(id), -1, 'the undo never looks at ' + id)
+  })
+
+  check('sister live 9: cut off mid-apply, the next tick converges only the sealed deployments', () => {
+    const w = liveWorld()
+    // the record a run killed after its first move leaves: SEAL_A moved, SEAL_B not
+    w.deps.filter((d) => d.deploymentId === SEAL_A)[0].deploymentConfig.versionNumber = 131
+    setState((s) => { s.projects = { [SCHED]: { inflight: { key: 'other|apply|x', build: 'b', at: Date.now(), base: 123,
+      deployed: { [SEAL_A]: 123, [SEAL_B]: 123 }, names: [], original: {}, newHashes: {} } } } })
+    const n = w.depPuts().length
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.depPuts().slice(n), [SEAL_A])
+    eq(versionOf(w, SEAL_A), 123)
+    w.noOtherTouched()
+  })
+
+  check('sister live 9: the hourly drift check watches only the sealed deployments (others moved or added are not drift)', () => {
+    const w = liveWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const n = w.rows().length
+    w.deps.filter((d) => d.deploymentId === OTHER_IDS[3])[0].deploymentConfig.versionNumber = 9
+    w.deps.push(dep('AKfycbNEW', 7))
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    const r = gs.runSisterDeploy_()
+    eq(r.drift.drift, '', 'nothing of ours changed')
+    eq(w.rows().length, n)
+    w.deps.filter((d) => d.deploymentId === SEAL_B)[0].deploymentConfig.versionNumber = 123
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    eq(gs.runSisterDeploy_().drift.drift, 'deployment ' + SEAL_B + ' moved by hand: v131 -> v123')
+    eq(w.depPuts(), [SEAL_A, SEAL_B], 'the drift check writes nothing')
+  })
+
+  check('sister live 9: TS-SIS-20 only when a sealed id is missing or not a versioned web app, before any change', () => {
+    const cases = [
+      [(w) => { w.deps.splice(w.deps.findIndex((d) => d.deploymentId === SEAL_B), 1) }, SEAL_B + ' is not a deployment of the project'],
+      [(w) => { w.deps.splice(0, w.deps.length, ...w.deps.filter((d) => d.deploymentId !== SEAL_A && d.deploymentId !== SEAL_B)) }, SEAL_A + ' is not a deployment of the project; ' + SEAL_B],
+      [(w) => { delete w.deps.find((d) => d.deploymentId === SEAL_A).deploymentConfig.versionNumber }, SEAL_A + ' is the HEAD (test) deployment'],
+      [(w) => { w.deps.find((d) => d.deploymentId === SEAL_B).entryPoints = [{ entryPointType: 'EXECUTION_API' }] }, SEAL_B + ' is a deployment of type EXECUTION_API, not a web app'],
+    ]
+    for (const [mutate, want] of cases) {
+      const w = liveWorld()
+      mutate(w)
+      eq(gs.runSisterDeploy_().code, 'TS-SIS-20', want)
+      eq(w.writes().length, 0)
+      const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+      eq(row.indexOf(want) >= 0, true, row)
+      eq(row.indexOf(OTHER_IDS[1] + ' v1 "Sheldon Delivery V2"') >= 0, true, 'the project\'s web apps listed: ' + row)
+      const wp = liveWorld({ mode: 'preview' })
+      mutate(wp)
+      gs.runSisterDeploy_()
+      eq(/An apply would REFUSE: TS-SIS-20: The blob was sealed for 2 web-app deployments/.test(wp.rows()[0][4]), true, wp.rows()[0][4])
+      eq(wp.writes().length, 0)
+    }
+  })
+
+  check('sister #12: read-back requires every deployment to stay a WEB_APP on its /exec URL', () => {
+    const w = sisterWorld()
+    w.moveHook = (d) => { if (d.deploymentId === 'API') d.entryPoints = [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/OTHER/exec' } }] }
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq([rb[5], /TS-SIS-33.*API web-app URL changed/.test(rb[4])], ['error', true], rb[4])
+    const w2 = sisterWorld()
+    w2.moveHook = (d) => { if (d.deploymentId === 'STAFF') d.entryPoints = [{ entryPointType: 'EXECUTION_API' }] }
+    gs.runSisterDeploy_()
+    eq(/STAFF is no longer a WEB_APP/.test(w2.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+  })
+
+  // Live, twice: "[TS-SIS-33] MISMATCH: <deployment> runs v127, not v128" right after a PUT that answered 200, while the
+  // deployment WAS on v128 (Google's reads lag). A mismatch is read again after 2 s, 4 s, 8 s before it is one.
+  function laggingReads(w, id, stale) {
+    // `stale` reads of deployment `id` after its move answer the version it had before (a stale copy, as Google did)
+    let left = 0, before = 0
+    w.moveHook = (d) => { if (d.deploymentId === id) { left = stale; before = before || 40 } }
+    w.depGetHook = (d) => {
+      if (d.deploymentId !== id || left <= 0) return null
+      left--
+      return Object.assign({}, d, { deploymentConfig: Object.assign({}, d.deploymentConfig, { versionNumber: before }) })
+    }
+  }
+  function withSleeps(fn) {
+    const waits = []
+    const prev = gs.__setFn('sisterSleep_', (ms) => { waits.push(ms) })
+    try { return [fn(), waits] } finally { gs.__setFn('sisterSleep_', prev) }
+  }
+  check('sister read-back: a lagging read is read again — "confirmed (after N re-reads)", not TS-SIS-33', () => {
+    const w = sisterWorld()
+    laggingReads(w, 'STAFF', 2)
+    const [r, waits] = withSleeps(() => gs.runSisterDeploy_())
+    eq(r.status, 'applied')
+    eq(waits, [2000, 4000], 'waited 2 s, then 4 s, then it matched')
+    const rb = w.rows().filter((x) => x[2] === 'readback')
+    eq(rb.length, 1)
+    eq(rb[0][5], 'ok', rb[0][4])
+    eq(/^Scheduler .*confirmed \(after 2 re-reads\): 3 files hash as published, 2 web-app deployments on v51 with their \/exec URLs unchanged \(Google lagged: STAFF read v40 first, v51 after 2 re-reads\)/.test(rb[0][4]), true, rb[0][4])
+    eq(/TS-SIS-33|MISMATCH/.test(rb[0][4]), false)
+    eq(w.state().projects[SCHED].done, DONE(w))
+    // one lagging read: "after 1 re-read"
+    const w1 = sisterWorld()
+    laggingReads(w1, 'API', 1)
+    const [, waits1] = withSleeps(() => gs.runSisterDeploy_())
+    eq(waits1, [2000])
+    eq(/confirmed \(after 1 re-read\): .*API read v40 first, v51 after 1 re-read\)/.test(w1.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+    // no lag: no wait, the row as before
+    const w0 = sisterWorld()
+    const [, waits0] = withSleeps(() => gs.runSisterDeploy_())
+    eq(waits0, [])
+    eq(/^Scheduler .*: confirmed: 3 files/.test(w0.rows().filter((x) => x[2] === 'readback')[0][4]), true, w0.rows().filter((x) => x[2] === 'readback')[0][4])
+  })
+
+  check('sister read-back: still on the old version after every re-read is a genuine TS-SIS-33 error', () => {
+    const w = sisterWorld()
+    laggingReads(w, 'STAFF', 99)
+    const [r, waits] = withSleeps(() => gs.runSisterDeploy_())
+    eq(r.status, 'applied', 'every deployment moved: a read-back trouble is reported, not a failed deploy')
+    eq(waits, [2000, 4000, 8000])
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(rb[5], 'error')
+    eq(/\[TS-SIS-33\] .*MISMATCH: STAFF runs v40, not v51 \(read 4 times over 14 s\)/.test(rb[4]), true, rb[4])
+    eq(/API runs/.test(rb[4]), false, 'API is on v51')
+  })
+
+  check('sister read-back: the re-reads stay inside the time guard', () => {
+    // The clock jumps to `left` ms before the guard the moment the read-back phase starts; each wait moves it by its
+    // length plus 5 s (the read itself).
+    function lateRun(left, stale) {
+      const w = sisterWorld()
+      laggingReads(w, 'STAFF', stale)
+      const realNow = Date.now, plain = authState.props
+      let jump = 0, shift = 0, t0 = 0
+      authState.props = new Proxy(plain, { set(t, k, v) {
+        t[k] = v
+        if (!jump && k === gs.SISTER_STATE_KEY) { const run = JSON.parse(v).run; if (run && run.phase === 'readback') jump = gs.SISTER_STOP_BY_MS - left - (realNow() - t0) }
+        return true
+      } })
+      Date.now = () => realNow() + jump + shift
+      const prev = gs.__setFn('sisterSleep_', (ms) => { shift += ms + 5000 })
+      let r
+      try { t0 = realNow(); r = gs.runSisterDeploy_(t0) } finally { authState.props = plain; Date.now = realNow; gs.__setFn('sisterSleep_', prev) }
+      eq(jump > 0, true, 'the clock jumped at the read-back')
+      return { w, r, shift, row: w.rows().filter((x) => x[2] === 'readback')[0][4] }
+    }
+    // 15 s left: no room for a wait and the rows after it — one read, and the row says why
+    const a = lateRun(15000, 1)
+    eq([a.r.status, a.shift], ['applied', 0])
+    eq(/\[TS-SIS-33\] .*STAFF runs v40, not v51 \(not read again: out of time\)/.test(a.row), true, a.row)
+    // 30 s left: the 2 s wait fits (2 + 20 spare); after it (7 s gone) the 4 s one does not
+    const b = lateRun(30000, 2)
+    eq([b.r.status, b.shift], ['applied', 7000])
+    eq(/STAFF runs v40, not v51 \(read 2 times over 2 s\)/.test(b.row), true, b.row)
+    // plenty of time: all it needs
+    const c = lateRun(200000, 2)
+    eq(c.shift, 2000 + 4000 + 10000)
+    eq(/confirmed \(after 2 re-reads\)/.test(c.row), true, c.row)
+  })
+
+  check('sister #9: while a cut-off run is being put back, no other blob is applied to that project', () => {
+    let stuck = true
+    const w = sisterWorld({ fail: (key, w) => (key === 'put /deployments/API') || (stuck && key === 'put /deployments/STAFF' && versionOf(w, 'STAFF') === 51) })
+    gs.runSisterDeploy_()
+    eq(!!sched(w).inflight, true)
+    gs.runSisterDeploy_() // put back fails again (STAFF stuck): restoreAt stamped
+    const n = w.writes().length
+    w.manifest = { format: 'sister-deploy-v1', projects: [Object.assign({}, w.entry, { build: 'other', blobSha256: 'f'.repeat(64) })] }
+    eq(gs.runSisterDeploy_().status, 'current', 'waits for the put-back instead')
+    eq(w.writes().length, n)
+  })
+
+  // ── third review: a run cut off, carried forward, and failing then ends where sister-deploy started ──
+  const liveOf = (w) => ['STAFF', 'API'].map((id) => versionOf(w, id))
+  const codeIn = (files) => files.filter((f) => f.name === 'Code')[0].source
+  // A world whose faults can be changed between ticks (w.fault), cut off right before `at` on tick 1.
+  function cutOffThen(at, o2) {
+    let snap = null
+    const w = sisterWorld(Object.assign({ fail: (key, ww) => (ww.fault ? ww.fault(key, ww) : false) }, o2 || {}))
+    if (o2 && o2.v39) w.versionFiles[39] = o2.v39
+    w.fault = (key, ww) => {
+      if (key === at && !snap) { snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(ww.files)), deps: JSON.parse(JSON.stringify(ww.deps)), rows: ww.logRows.length }; return true }
+      return false
+    }
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    setState((st) => { st.busyUntil = 0 })
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps); w.logRows.length = snap.rows
+    w.fault = null
+    return w
+  }
+
+  check('sister #7b: killed after the first move, the carried-forward run fails the second: both web apps back on their pre-run versions, the editor too', () => {
+    const w = cutOffThen('put /deployments/API', { deps: [dep('STAFF', 40), dep('API', 39)], v39: projectFiles() })
+    eq(liveOf(w), [51, 39], 'the cut-off: STAFF moved, API not')
+    eq(sched(w).inflight.deployed, { STAFF: 40, API: 39 })
+    let seen = null
+    w.fault = (key) => { if (key === 'put /deployments/API' && !seen) { seen = sched(w).inflight; return true } return false }
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-24')
+    eq(seen.deployed, { STAFF: 40, API: 39 }, 'the carried-forward run kept the record of what was live before sister-deploy')
+    eq(liveOf(w), [40, 39], 'every web app back where it was before sister-deploy touched it')
+    eq(codeIn(w.files), projectFiles()[1].source, 'the editor holds the pre-run code again (as in v40)')
+    eq(sched(w).inflight, null, 'all back: cleared')
+    const undo = w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]
+    eq(/STAFF found on v51, put back on v40; API on v39 \(as it was\); Code, PageJtCreate, PageJtWatch put back as in v40/.test(undo), true, undo)
+    eq(/moved before the failure: STAFF v40->v51 \(by the cut-off run\) \|/.test(undo), true, undo)
+    eq(w.rows().some((x) => x[2] === 'converge' && /carrying forward a run of this blob that was cut off.*STAFF v40, API v39/.test(x[4])), true)
+  })
+
+  check('sister #7b: killed after the content PUT, the carried-forward run fails POST /versions: the editor is put back (triggers run the live code)', () => {
+    const w = cutOffThen('post /versions')
+    eq(codeIn(w.files), newFiles[0].source, 'the cut-off: the editor holds the new files')
+    w.fault = (key) => key === 'post /versions'
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(w.files.map((f) => [f.name, f.source]), projectFiles().map((f) => [f.name, f.source]), 'HEAD equals the live v40 again')
+    eq(liveOf(w), [40, 40])
+    eq(sched(w).inflight, null)
+    eq(/Code, PageJtCreate, PageJtWatch put back as in v40/.test(w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]), true)
+    // the retry after the back-off applies, and is not mistaken for a hand edit (TS-SIS-28)
+    w.fault = null
+    setState((st) => { st.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, liveOf(w)], ['applied', [51, 51]])
+    eq(w.rows().some((x) => /TS-SIS-28/.test(x[4])), false)
+  })
+
+  check('sister #7b: a carried-forward run whose put-back of the editor fails keeps the record; the next tick restores it', () => {
+    const w = cutOffThen('post /versions')
+    let restoreFails = true
+    w.fault = (key) => key === 'post /versions' || (restoreFails && key === 'put /content')
+    gs.runSisterDeploy_()
+    eq(codeIn(w.files), newFiles[0].source, 'not put back yet')
+    eq(!!sched(w).inflight, true, 'still in flight while the editor holds this run\'s code')
+    eq(/NOT everything is back/.test(w.rows().filter((x) => x[2] === 'undo').slice(-1)[0][4]), true)
+    restoreFails = false
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.direction, r.complete], ['converged', 'back', true])
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister #7b: a first run whose own put-back of the editor fails is not cleared either', () => {
+    let restoreFails = true
+    let puts = 0
+    const w = sisterWorld({ fail: (key) => key === 'post /versions' || (key === 'put /content' && ++puts === 2 && restoreFails) })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-23')
+    eq(!!sched(w).inflight, true)
+    restoreFails = false
+    eq(gs.runSisterDeploy_().status, 'converged')
+    eq(w.files.map((f) => f.source), projectFiles().map((f) => f.source))
+  })
+
+  check('sister #7b: the failure is in the Log before the undo starts, so a run cut off inside the undo still says why', () => {
+    let rowsAtUndo = null
+    const w = sisterWorld({ fail: (key, ww) => {
+      if (key === 'put /deployments/API') return true
+      if (key === 'put /deployments/STAFF' && versionOf(ww, 'STAFF') === 51 && !rowsAtUndo) rowsAtUndo = ww.rows().map((x) => [x[2], x[5], x[4]])
+      return false
+    } })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    const failed = rowsAtUndo.filter((x) => x[0] === 'failed')
+    eq(failed.length, 1, 'already logged when the undo moves STAFF back')
+    eq([failed[0][1], /\[TS-SIS-24\] Could not move web-app deployment API.*undoing: putting back what was live before this blob \(STAFF v40, API v40\)/.test(failed[0][2])], ['error', true], failed[0][2])
+    eq(w.rows().map((x) => x[2]).slice(-3), ['failed', 'undo', 'refused'])
+  })
+
+  check('sister #1b: web apps on different versions are refused with what is really wrong (not "undeployed edits") and how to clear it', () => {
+    const v39 = editFile(projectFiles(), 'TikTokSync', 'function sync() { /* older */ }')
+    const w = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 39)] })
+    w.versionFiles[39] = v39
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(w.writes().length, 0)
+    const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(/run different versions: STAFF \(desc STAFF\) runs v40, API \(desc API\) runs v39\. v39 differs from v40 in TikTokSync/.test(row), true, row)
+    eq(/the editor matches v40, so nothing is undeployed/.test(row), true)
+    eq(/Manage deployments/.test(row), true)
+    eq(/holds changes that are not deployed/.test(row), false)
+    const wp = sisterWorld({ mode: 'preview', deps: [dep('STAFF', 40), dep('API', 39)] })
+    wp.versionFiles[39] = v39
+    gs.runSisterDeploy_()
+    eq(/An apply would REFUSE: TS-SIS-26: The web-app deployments run different versions/.test(wp.rows()[0][4]), true, wp.rows()[0][4])
+    // with API moved onto v40 by hand it goes ahead
+    sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister #1b: an editor matching no deployed version still says it holds undeployed changes', () => {
+    const w = sisterWorld({ deps: [dep('STAFF', 40), dep('API', 39)] })
+    w.versionFiles[39] = projectFiles()
+    w.files = editFile(w.files, 'TikTokSync', 'function sync() { BROKEN( }')
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    const row = w.rows().filter((x) => x[2] === 'refused')[0][4]
+    eq(/holds changes that are not deployed.*version 40: TikTokSync; version 39: TikTokSync/.test(row), true, row)
+    eq(/different versions/.test(row), false)
+  })
+
+  check('sister #3/#13: the recovery and branch docs say what the code does', () => {
+    const doc = fs.readFileSync(path.join(DIR, 'AUTO-DEPLOY.md'), 'utf8')
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    for (const want of ['--branch factory-awb', 'once PR #1', 'Fingerprint:', 'STALE', 'TS-SIS-27', 'TS-SIS-26', 'TS-SIS-28', 'waiting', 'drift']) {
+      if (doc.indexOf(want) < 0) throw new Error('AUTO-DEPLOY.md lacks ' + want)
+    }
+    const t01 = src.slice(src.indexOf("fail_('TS-SIS-01'"), src.indexOf("fail_('TS-SIS-01'") + 900)
+    for (const want of ['delete that property by hand', 'NEW Drive file', 'STALE', 'fingerprint', 'TS-SIS-27']) {
+      if (t01.indexOf(want) < 0) throw new Error('TS-SIS-01 text lacks ' + want)
+    }
+  })
+
+  // ── 10 Dec: the first real 1 MB preview went silent (killed by the six-minute limit in the keystream) ──
+  const L = (name) => gs.__lookup(name)
+  const realNow = Date.now
+  const bigFiles = (kb) => [{ name: 'Code', type: 'SERVER_JS', source: ('function big() { return "café ✓"; }\r\n').repeat(Math.ceil(kb * 1024 / 38)) },
+    { name: 'PageJtCreate', type: 'HTML', source: '<p>new create</p>' }]
+  // Jump the clock the moment a phase marker for `phase` is saved to the state (as the run would see time pass in it).
+  function jumpAtPhase(phase, ms) {
+    const plain = authState.props
+    let jumped = false
+    authState.props = new Proxy(plain, { set(t, k, v) {
+      t[k] = v
+      if (!jumped && k === gs.SISTER_STATE_KEY) {
+        const run = JSON.parse(v).run
+        if (run && run.phase === phase) { jumped = true; Date.now = () => realNow() + ms }
+      }
+      return true
+    } })
+    return () => { authState.props = plain; Date.now = realNow; return jumped }
+  }
+
+  check('sister speed: the pure-JS HMAC-SHA256 is node\'s, byte for byte, at every padding edge and for a long key', () => {
+    const mk = L('sisterHmacKey_'), mac = L('sisterHmac_')
+    for (const keyLen of [0, 1, 32, 64, 65, 200]) {
+      const k = crypto.randomBytes(keyLen)
+      const st = mk(new Uint8Array(k))
+      for (const n of [0, 1, 20, 31, 32, 55, 56, 57, 63, 64, 65, 119, 120, 128, 1000, 4097]) {
+        const m = crypto.randomBytes(n)
+        eq(Buffer.from(mac(st, new Uint8Array(m))).toString('hex'), hmac(k, m).toString('hex'), keyLen + '/' + n)
+      }
+    }
+    // signed bytes (Utilities' shape) for the key and a sub-range of a bigger buffer
+    const k = crypto.randomBytes(32), m = crypto.randomBytes(300)
+    const signed = Array.from(k).map((b) => (b > 127 ? b - 256 : b))
+    eq(Buffer.from(mac(mk(signed), new Uint8Array(m), 7, 250)).toString('hex'), hmac(k, m.subarray(7, 250)).toString('hex'))
+  })
+
+  check('sister speed: the keystream is HMAC(Kenc, nonce | uint32be(i)) for whole and partial blocks; the guard runs every 1024 blocks', () => {
+    const kenc = crypto.randomBytes(32), nonce = crypto.randomBytes(16)
+    for (const n of [0, 1, 31, 32, 33, 64, 1000, 32 * 1024 + 5]) {
+      const ct = crypto.randomBytes(n + 9)
+      const out = new Uint8Array(n)
+      let checks = 0
+      L('sisterKeystreamXor_')(L('sisterHmacKey_')(new Uint8Array(kenc)), new Uint8Array(nonce), new Uint8Array(ct), 4, 4 + n, out, () => checks++)
+      const want = Buffer.alloc(n)
+      for (let i = 0, b = 0; i < n; i += 32, b++) {
+        const c = Buffer.alloc(4); c.writeUInt32BE(b)
+        const ks = hmac(kenc, Buffer.concat([nonce, c]))
+        for (let j = 0; j < 32 && i + j < n; j++) want[i + j] = ct[4 + i + j] ^ ks[j]
+      }
+      eq(Buffer.from(out).toString('hex'), want.toString('hex'), String(n))
+      eq(checks, Math.max(0, Math.floor((Math.ceil(n / 32) - 1) / 1024)), 'checks at ' + n)
+    }
+  })
+
+  check('sister speed: base64 straight to bytes (whitespace skipped, strict), UTF-8 back to text exactly as Buffer does', () => {
+    const b64 = L('sisterBase64Bytes_'), utf8 = L('sisterUtf8_')
+    for (const n of [0, 1, 2, 3, 4, 5, 100, 1001]) {
+      const b = crypto.randomBytes(n)
+      eq(Buffer.from(b64(b.toString('base64').replace(/(.{7})/g, '$1\r\n '))).toString('hex'), b.toString('hex'), String(n))
+    }
+    for (const bad of ['QUJD!', 'QQ==QQ', 'Q', 'QUJD====', 'QUJé']) {
+      let err = null
+      try { gs.sisterOpen_(key(), bad) } catch (e) { err = e }
+      eq(err && err.code, 'TS-SIS-03', bad)
+    }
+    const text = 'a\r\nb café ✓ 送货 😀 \u0000 end' + 'x'.repeat(40000) + '😀'
+    eq(utf8(new Uint8Array(Buffer.from(text, 'utf8'))), text)
+    for (const raw of [[0xff], [0xc3], [0xe2, 0x9c], [0xed, 0xa0, 0x80], [0xc0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0x61, 0x80, 0x62],
+      [0xe0, 0x80, 0x80], [0xf0, 0x80, 0x80, 0x80], [0xe2, 0x41], [0xf0, 0x9f, 0x98], [0xf5, 0x80]]) {
+      eq(utf8(new Uint8Array(raw)), Buffer.from(raw).toString('utf8'), JSON.stringify(raw))
+    }
+  })
+
+  check('sister speed: no Utilities call per block, no getContent() byte array, no base64Decode array on the hot path', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    const open = src.slice(src.indexOf('function sisterOpen_'), src.indexOf('// ── the manifest'))
+    for (const bad of ['Utilities.', 'hmac_(', 'newBlob', 'base64Decode', '.concat(']) {
+      if (open.indexOf(bad) >= 0) throw new Error('sisterOpen_ uses ' + bad)
+    }
+    const files = src.slice(src.indexOf('function sisterVerifiedFiles_'), src.indexOf('function sisterApi_'))
+    if (files.indexOf('getContent()') >= 0) throw new Error('the blob is hashed through getContent()')
+    if (files.indexOf('textSha256_(body) !== p.blobSha256') < 0) throw new Error('the blob text is not hashed with computeDigest(text, UTF_8)')
+  })
+
+  check('sister speed: the preview counts file sizes in pure JS (no Blob.getBytes() byte array), byte-exact with Buffer', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    const fn = src.slice(src.indexOf('function bytesOfText_'), src.indexOf('function sisterFilesText_'))
+    for (const bad of ['Utilities.', 'newBlob', 'getBytes']) {
+      if (fn.indexOf(bad) >= 0) throw new Error('bytesOfText_ uses ' + bad)
+    }
+    const prev = src.slice(src.indexOf('function sisterPreview_'), src.indexOf('function sisterPreview_') + 3000)
+    if (/newBlob|getBytes/.test(prev)) throw new Error('sisterPreview_ builds a byte array')
+    for (const t of ['', 'abc', 'café', '✓ 送货', '😀x😀', '\ud800', 'a\udc00b', '\ud83d', '\u0000\u007f\u0080\u07ff\u0800\uffff',
+      'function f() { return "café ✓ 送货 😀"; }\r\n'.repeat(5000)]) {
+      eq(L('bytesOfText_')(t), Buffer.byteLength(t, 'utf8'), JSON.stringify(t.slice(0, 20)))
+    }
+    eq(L('bytesOfText_')(null), 4)
+    const big = 'x'.repeat(400000) + '送'.repeat(300000)
+    const t0 = process.hrtime.bigint()
+    eq(L('bytesOfText_')(big), 1300000)
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6
+    if (ms > 500) throw new Error('bytesOfText_ on 700k chars took ' + ms.toFixed(0) + ' ms')
+  })
+
+  check('sister speed: a 1 MB blob verifies and decrypts in node well inside the budget, and under 3 s with --jitless', () => {
+    const big = JSON.stringify({ s: 'function f() { return "café ✓ 送货"; }\r\n'.repeat(26000) })
+    const enc = seal(KEY_HEX, big)
+    const t = process.hrtime.bigint()
+    eq(gs.sisterOpen_(key(), enc), big)
+    const ms = Number(process.hrtime.bigint() - t) / 1e6
+    if (ms > 1500) throw new Error('1 MB took ' + ms.toFixed(0) + ' ms in node (JIT)')
+    const out = require('child_process').execFileSync(process.execPath, ['--jitless', path.join(__dirname, 'sister-bench.cjs'), String(1024 * 1024)],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const r = JSON.parse(out.trim().split('\n').pop())
+    eq([r.bytes, r.jitless], [1048576, true])
+    if (r.ms >= 3000) throw new Error('1 MB took ' + r.ms + ' ms --jitless: ' + out)
+    console.log('         ' + Buffer.byteLength(big) + ' bytes in ' + ms.toFixed(0) + ' ms (JIT); 1 MB --jitless ' + r.ms + ' ms ' + r.phases)
+  })
+
+  check('sister visibility: a claimed run logs a start row, saves every phase while it holds the claim, and times them in the row', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    const seen = []
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => { const r = w.state().run; seen.push([r && r.phase, w.state().busyUntil > Date.now()]); return real(url, opt) } })
+    eq(gs.runSisterDeploy_(Date.now() - 12000).status, 'previewed')
+    const start = w.allRows().filter((x) => x[2] === 'start')
+    eq(start.length, 1)
+    eq(/Scheduler \(1xXu1aHk…\) build abc1234 2026-12-09: preview of scheduler\.enc, claimed 1[12] s into the tick\./.test(start[0][4]), true, start[0][4])
+    eq(w.allRows()[0][2], 'start', 'first')
+    // the blob fetch ran in phase 'fetch', the reads in 'content' / 'deployments', all while the claim was held
+    eq(seen.filter((x) => x[0]).map((x) => x.join(':')), ['fetch:true', 'content:true', 'deployments:true', 'deployments:true'])
+    const run = w.state().run
+    eq([run.phase, run.outcome, run.mode, run.blob, run.name], ['done', 'previewed', 'preview', 'scheduler.enc', 'Scheduler'])
+    const names = run.phases.split(', ').map((x) => x.split(' ')[0])
+    for (const want of ['repo', 'fetch', 'sha', 'base64', 'mac', 'keystream', 'parse', 'filehash', 'content', 'deployments', 'assess']) {
+      if (names.indexOf(want) < 0) throw new Error('no phase ' + want + ' in ' + run.phases)
+    }
+    eq(run.ms >= 12000, true)
+    eq(/\[timings: repo \d+ ms, fetch \d+ ms, sha \d+ ms, base64 \d+ ms, mac \d+ ms, keystream \d+ ms, parse \d+ ms, filehash \d+ ms, content \d+ ms, deployments \d+ ms, assess \d+ ms; 1[23]\.\d s since the tick started\]$/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(w.state().busyUntil, 0)
+  })
+
+  check('sister visibility: applied and failed rows carry the timings too', () => {
+    const w = sisterWorld()
+    eq(gs.runSisterDeploy_().status, 'applied')
+    eq(/confirmed: .*\[timings: .*keystream \d+ ms.*move \d+ ms.*readback \d+ ms; \d+\.\d s since the tick started\]$/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    const good = blobFor({}); const raw = Buffer.from(good.replace(/\s+/g, ''), 'base64'); raw[60] ^= 4
+    const w2 = sisterWorld({ enc: raw.toString('base64') })
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-04')
+    eq(/FAILED.*TS-SIS-04.*\[timings: .*mac \d+ ms; /.test(w2.rows()[0][4]), true, w2.rows()[0][4])
+    eq(w2.state().run.outcome, 'failed')
+  })
+
+  check('sister visibility: a run Apps Script killed mid-phase is reported by the next run: last phase, when, how far in', () => {
+    // The state as a killed run leaves it: snapshot taken INSIDE the run (phase 'content', claim held), never finished.
+    const w = sisterWorld({ mode: 'preview' })
+    let snap = null
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => { if (!snap && /\/content$/.test(url)) snap = authState.props[gs.SISTER_STATE_KEY]; return real(url, opt) } })
+    gs.runSisterDeploy_(Date.now() - 200000)
+    gs.__setUrlFetch({ fetch: real })
+    const killed = JSON.parse(snap)
+    eq([killed.run.phase, killed.busyUntil > Date.now()], ['content', true])
+    // its claim still holds: one busy row, then quiet
+    authState.props[gs.SISTER_STATE_KEY] = snap
+    w.logRows.length = 0
+    eq(gs.runSisterDeploy_().status, 'busy')
+    eq(gs.runSisterDeploy_().status, 'busy')
+    eq(w.allRows().map((x) => [x[2], x[5]]), [['busy', 'warn']])
+    eq(/another run holds the claim until .*Scheduler preview, started .*phase content at 20\d s/.test(w.allRows()[0][4]), true, w.allRows()[0][4])
+    // the claim lapses (seven minutes): the next run says where the killed one stopped, then does its work
+    setState((s) => { s.busyUntil = Date.now() - 1 })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    const err = w.allRows().filter((x) => x[2] === 'error')
+    eq(err.length, 1)
+    eq(/^\[TS-SIS-36\] previous run started \d{4}-\d\d-\d\dT[\d:.]+Z \(Scheduler preview scheduler\.enc\) never finished; last phase content after 20\d s \(likely killed by the 6-min limit\)\. Phases done: repo \d+ ms, .*keystream \d+ ms/.test(err[0][4]), true, err[0][4])
+    eq(err[0][5], 'error')
+    eq(w.allRows().map((x) => x[2]), ['busy', 'error', 'start', 'preview'])
+    eq(/never finished/.test(w.state().lastError), true)
+    // and not again: that run finished
+    setState((s) => { s.projects[SCHED].done = '' })
+    gs.runSisterDeploy_()
+    eq(w.allRows().filter((x) => x[2] === 'error').length, 1)
+  })
+
+  check('sister visibility: a new stuck claim gets its own busy row; a claim released normally is no killed run', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    setState((s) => { s.busyUntil = Date.now() + 60000; s.run = { name: 'Scheduler', mode: 'preview', phase: 'mac', ms: 5000, startedAt: Date.now() } })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    setState((s) => { s.busyUntil = Date.now() + 90000 })
+    gs.runSisterDeploy_()
+    eq(w.allRows().map((x) => x[2]), ['busy', 'busy'])
+    setState((s) => { s.busyUntil = 0; s.run.phase = 'done' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    eq(w.allRows().filter((x) => x[2] === 'error').length, 0)
+  })
+
+  check('sister time guard: out of time in the keystream: TS-SIS-36 row, claim released, NOT the hour back-off; next tick goes ahead', () => {
+    const files = bigFiles(80)
+    const w = sisterWorld({ mode: 'preview', files })
+    const undo = jumpAtPhase('keystream', gs.SISTER_STOP_BY_MS + 1000)
+    let r
+    try { r = gs.runSisterDeploy_() } finally { eq(undo(), true, 'the clock jumped in the keystream') }
+    eq([r.status, r.code, r.phase], ['timeout', 'TS-SIS-36', 'keystream'])
+    eq(w.api().length, 0, 'nothing read from the project')
+    const row = w.rows().filter((x) => x[2] === 'timeout')[0]
+    eq(/^Scheduler .*: \[TS-SIS-36\] out of time in phase keystream after 27\d s .*tried again next tick\. \(1 in a row; .*\[timings: .*mac \d+ ms, keystream \d+ ms; /.test(row[4]), true, row[4])
+    eq(row[5], 'error')
+    eq([sched(w).failed, sched(w).timeoutCount, w.state().busyUntil, w.state().run.phase, w.state().run.outcome], [undefined, 1, 0, 'done', 'timeout'])
+    eq(/TS-SIS-36/.test(sched(w).lastError), true)
+    eq(gs.runSisterDeploy_().status, 'previewed', 'the very next tick, not an hour later')
+    eq(sched(w).timeoutCount, 0)
+  })
+
+  check('sister time guard: between phases and before each write: a tick already 4.5 min in stops at once; a late write is undone', () => {
+    const src = fs.readFileSync(path.join(DIR, 'Sister.gs'), 'utf8')
+    eq(/var SISTER_STOP_BY_MS = 4\.5 \* 60 \* 1000;/.test(src), true)
+    const w = sisterWorld()
+    const r = gs.runSisterDeploy_(Date.now() - gs.SISTER_STOP_BY_MS - 1000)
+    eq([r.status, r.code, r.phase], ['timeout', 'TS-SIS-36', 'repo'])
+    eq(w.calls.filter((c) => c.url === gs.SISTER_BLOB_BASE + 'scheduler.enc').length, 0)
+    // past the content PUT, the clock runs out before the version: nothing more is written, the PUT is undone
+    let jumped = false
+    const w2 = sisterWorld({ fail: (k) => {
+      if (k === 'put /content' && !jumped) { jumped = true; Date.now = () => realNow() + gs.SISTER_STOP_BY_MS + 1000 }
+      return false
+    } })
+    let r2
+    try { r2 = gs.runSisterDeploy_() } finally { Date.now = realNow }
+    eq([r2.status, r2.phase], ['timeout', 'version'])
+    eq(w2.writes().filter((c) => c.method === 'post').length, 0, 'no version made')
+    eq(w2.writes().filter((c) => /\/deployments\//.test(c.url)).length, 0, 'nothing moved')
+    eq(w2.puts.length, 2, 'the PUT, and the undo putting the files back')
+    eq(w2.files.map((f) => f.source), projectFiles().map((f) => f.source))
+    eq([sched(w2).inflight, sched(w2).failed, w2.state().busyUntil], [null, undefined, 0])
+    eq(w2.rows().map((x) => x[2]), ['content', 'failed', 'undo', 'timeout'])
+    eq(gs.runSisterDeploy_().status, 'applied')
+  })
+
+  check('sister time guard: the same blob out of time SISTER_MAX_TIMEOUTS runs in a row becomes a refusal with the back-off', () => {
+    const w = sisterWorld()
+    const late = () => Date.now() - gs.SISTER_STOP_BY_MS - 1000
+    for (let i = 1; i < gs.SISTER_MAX_TIMEOUTS; i++) eq(gs.runSisterDeploy_(late()).status, 'timeout', String(i))
+    const r = gs.runSisterDeploy_(late())
+    eq([r.status, r.code], ['failed', 'TS-SIS-36'])
+    eq(sched(w).failed, DONE(w))
+    eq(gs.runSisterDeploy_().status, 'current', 'backing off')
+  })
+
+  check('sister visibility: retries are never silent for long: the CDN and manifest waits repeat hourly, the repository check logs hourly', () => {
+    const w = sisterWorld()
+    w.blobHook = () => [200, 'x' + w.enc]
+    gs.runSisterDeploy_()
+    setState((s) => { s.projects[SCHED].retrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().length, 1)
+    setState((s) => { s.projects[SCHED].retryWarned -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w.rows().map((x) => x[2]), ['waiting', 'waiting'])
+    eq(w.allRows().filter((x) => x[2] === 'start').length, 1, 'start once an hour while it retries, not every tick')
+    // the manifest
+    const w2 = sisterWorld()
+    w2.manifestHook = () => [502, 'bad gateway']
+    gs.runSisterDeploy_()
+    setState((s) => { s.manifestRetrySince -= gs.SISTER_WAIT_WARN_MS + 1000 })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    setState((s) => { s.manifestRetryWarned -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w2.rows().map((x) => x[2]), ['waiting', 'waiting'])
+    // the repository check (it was silent): a row at once, then at most hourly
+    const w3 = sisterWorld({ mode: 'preview' })
+    authState.props.AUTO_DEPLOY = JSON.stringify({ repoCheckedAt: 0 })
+    const real = gs.__getUrlFetch().fetch
+    gs.__setUrlFetch({ fetch: (url, opt) => (url === gs.DEPLOY_REPO_API_URL ? { getResponseCode: () => 503, getContentText: () => 'busy' } : real(url, opt)) })
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(gs.runSisterDeploy_().status, 'retry')
+    eq(w3.rows().map((x) => [x[2], x[5]]), [['waiting', 'warn']])
+    eq(/repository check.*TS-DEP-19.*HTTP 503.*at most hourly/.test(w3.rows()[0][4]), true, w3.rows()[0][4])
+    setState((s) => { s.repoRetryLoggedAt -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w3.rows().length, 2)
+    gs.__setUrlFetch({ fetch: real })
+  })
+
+  check('sister visibility: DEPLOY.json answering 404 after a manifest was seen is a row at most hourly; never seen: quiet', () => {
+    const w = sisterWorld({ mode: 'preview' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    eq(w.state().manifestSeenAt > 0, true)
+    w.manifest = null
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(gs.runSisterDeploy_().status, 'none')
+    eq(w.rows().filter((x) => x[2] === 'none').map((x) => x[5]), ['warn'])
+    eq(/DEPLOY\.json answered 404 on main/.test(w.rows().slice(-1)[0][4]), true)
+    setState((s) => { s.noneLoggedAt -= gs.SISTER_QUIET_LOG_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().filter((x) => x[2] === 'none').length, 2)
+    const w2 = sisterWorld({ manifest: null })
+    gs.runSisterDeploy_(); gs.runSisterDeploy_()
+    eq(w2.rows().length, 0)
+  })
+
+  check('sister visibility: autoDeployTick logs a runSisterDeploy_ that throws; deployStatus_ has a sister block without the key', () => {
+    const src = fs.readFileSync(path.join(DIR, 'AutoDeploy.gs'), 'utf8')
+    const body = src.slice(src.indexOf('function autoDeployTick'), src.indexOf('function runningBuild_'))
+    if (!/result\.sister = \{ status: 'error' \};\s*\/\/[^\n]*\n\s*try \{\s*logEvent_\('sister-deploy', 'error'/.test(body)) throw new Error(body)
+    const w = sisterWorld()
+    setState((s) => { s.projects = { [SCHED]: { failed: 'x|apply|y', failCount: 2, lastError: '[TS-SIS-04] bad', failedAt: Date.now() } } })
+    gs.runSisterDeploy_()
+    const st = gs.deployStatus_().sister
+    eq([st.run.project, st.run.mode, st.run.phase, st.run.outcome, st.busy_until], ['Scheduler', 'apply', 'done', 'applied', ''])
+    eq(/keystream \d+ ms/.test(st.run.phases), true)
+    eq([st.projects.Scheduler.done, st.projects.Scheduler.failed, st.projects.Scheduler.version], [DONE(w), '', 51])
+    eq(typeof st.projects.Scheduler.done_at, 'string')
+    eq(JSON.stringify(gs.deployStatus_()).indexOf(KEY_HEX), -1, 'never the key')
+    setState((s) => { s.busyUntil = Date.now() + 60000; s.run.phase = 'keystream' })
+    eq([!!gs.deployStatus_().sister.busy_until, gs.deployStatus_().sister.run.phase], [true, 'keystream'])
+  })
+
+  gs.__setSheetImpl(savedSheetSister)
+  gs.__setUrlFetch(savedFetchSister)
+  gs.__setScriptApp(savedScriptAppSister)
+  delete authState.props[gs.SISTER_KEY_PROP]
+  delete authState.props[gs.SISTER_STATE_KEY]
+  delete authState.props.AUTO_DEPLOY
+  gs.__setDriveApp({})
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')

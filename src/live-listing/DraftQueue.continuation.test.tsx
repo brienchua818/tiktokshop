@@ -140,3 +140,36 @@ describe('queue thumbnails (29 Nov audit)', () => {
     expect(vi.mocked(q.getPhoto)).not.toHaveBeenCalled()
   })
 })
+
+describe('the full banner names the cap the listing actually stopped at (6 Dec)', () => {
+  it('says the figure the backend answered with, learned or tried', async () => {
+    const at100 = d({ draft_id: 'f1', identifier: 'A101', status: 'failed', attempts: q.MAX_AUTO_ATTEMPTS,
+      retryAfter: q.PARKED, error: `${LISTING_FULL_MARKER} This listing is full at 100 variations. Start a continuation listing to carry on.` })
+    await mount([at100])
+    expect(el.textContent).toContain('This listing is full at 100 variations. 1 SKU waiting.')
+    expect(el.textContent).not.toContain('Singapore')
+    await act(async () => root?.unmount())
+    const at150 = { ...at100, error: `${LISTING_FULL_MARKER} This listing is full at 150 variations. Start a continuation listing to carry on.` }
+    await mount([at150])
+    expect(el.textContent).toContain('This listing is full at 150 variations.')
+  })
+
+  it('falls back to the documented 100, never the 150 only tried, when an older answer gives no figure', async () => {
+    await mount([parkedFull('f2', 'A9')])
+    expect(el.textContent).toContain('This listing is full at 100 variations.')
+  })
+})
+
+describe('a name the backend shortened after it was typed (review, 6 Dec)', () => {
+  it('says so on the row: what buyers see, and to how many characters', async () => {
+    await mount([d({ draft_id: 'n1', identifier: 'A7', status: 'pushed', settled: true,
+      name_shortened_to: 'A7 Hand thrown reactive glaze stoneware dinner' })])
+    expect(el.querySelector('[data-testid="name-shortened"]')?.textContent).toBe(
+      'Buyers see: “A7 Hand thrown reactive glaze stoneware dinner” (shortened to 46 characters)')
+  })
+
+  it('says nothing on a row whose name went whole', async () => {
+    await mount([d({ draft_id: 'n2', identifier: 'A8', status: 'pushed', settled: true })])
+    expect(el.querySelector('[data-testid="name-shortened"]')).toBeNull()
+  })
+})

@@ -422,24 +422,29 @@ function ttParse_(res) {
  * ACTIVATE and its siblings only: a draft or a deleted product is not something
  * a livestream can add variations to, and offering one is offering a dead end.
  */
-function ttSearchProducts_(prefix, pageToken) {
+function ttSearchProducts_(prefix, pageToken, status) {
   var query = { page_size: '50' };
   if (pageToken) query.page_token = pageToken;
 
+  // `status`: ACTIVATE unless a caller asks for another (the one-off product
+  // finder, OneOff.gs, also looks at listings that are not live).
   var r = ttFetch_(prefix, 'post', '/product/202502/products/search', query, {
-    status: 'ACTIVATE'
+    status: status || 'ACTIVATE'
   });
   if (r.code !== 0) throw fail_('TS-TT-07', ttReason_(r) || 'Could not read products from TikTok.');
 
   var data = r.data || {};
+  var maxSkus = maxSkusFor_(prefix);
   var products = (data.products || []).map(function (p) {
     // A product carries its variation count in its skus array; showing it is
-    // what tells someone at a glance whether a listing is nearly full at 100.
+    // what tells someone at a glance whether a listing is nearly full.
     var skus = p.skus || [];
     return {
       listing_id: String(p.id),
       product_name: p.title || '',
       sku_count: skus.length,
+      // This shop's cap (150 tried, or learned), so "full" is judged against it.
+      max_skus: maxSkus,
       status: p.status || '',
       image: (p.main_images && p.main_images[0] && p.main_images[0].thumb_urls &&
               p.main_images[0].thumb_urls[0]) || ''

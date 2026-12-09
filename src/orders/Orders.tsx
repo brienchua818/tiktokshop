@@ -11,11 +11,17 @@ import {
 } from '../lib/api'
 import type { Shop } from '../types'
 import Icon from '../ui/Icon'
+import CopyId from '../ui/CopyId'
 import BarSpacer from '../ui/BarSpacer'
 import { useDismiss } from '../ui/useDismiss'
 import { useAutoRefresh } from '../hooks/useAutoRefresh'
 import { useSkin } from '../lib/skin'
-import { compactMoney, money } from '../live-sales/liveSales'
+import { money } from '../live-sales/liveSales'
+import { salesBreakdown, type Breakdown } from './breakdown'
+import { SalesTile, StatTile } from './StatTiles'
+import FactoryExport from './FactoryExport'
+import SkuSummary from './SkuSummary'
+import { COST_CURRENCIES, COST_SYMBOL, costCurrencyOf } from '../lib/tiktok-rules'
 
 /**
  * Orders, grouped by listing, inside a date and time window.
@@ -484,21 +490,10 @@ export default function Orders({ shop }: { shop: Shop }) {
       win.from_date === win.to_date
         ? `${win.from_time}–${end}`
         : `${shortDate(win.from_date)} ${win.from_time} – ${shortDate(win.to_date)} ${end}`
-    const tile = (label: string, shown: string, exact?: string) => (
-      <div className="bg-raised border border-line2 rounded-[20px] p-3 min-[400px]:p-3.5 min-w-0" title={exact}>
-        <p className="text-xs text-muted truncate">{label}</p>
-        <p className="studio-pixel mt-1.5 text-[26px] min-[400px]:text-[32px] font-bold tracking-tight tabular-nums leading-none text-fg truncate">
-          {exact ? (
-            <>
-              <span aria-hidden="true">{shown}</span>
-              <span className="sr-only">{exact}</span>
-            </>
-          ) : (
-            shown
-          )}
-        </p>
-      </div>
-    )
+    const breakdown = salesBreakdown(summary)
+    const countChars = summary
+      ? Math.max(countText(summary.total_orders).length, countText(summary.total_units).length)
+      : 0
 
     return (
       <div className="space-y-3">
@@ -536,10 +531,14 @@ export default function Orders({ shop }: { shop: Shop }) {
         {summary && (
           <>
             <div className="grid grid-cols-3 gap-2">
-              {tile('Orders', String(summary.total_orders))}
-              {tile('Units', String(summary.total_units))}
-              {tile('Sales', compactMoney(summary.total_revenue), money(summary.total_revenue))}
+              {/* Grouped as the breakdown groups them, and sized together so the
+                  two counts stay one size when one of them has to shrink. */}
+              <StatTile label="Orders" value={countText(summary.total_orders)} chars={countChars} />
+              <StatTile label="Units" value={countText(summary.total_units)} chars={countChars} />
+              {/* Net: kept sales, after cancellations and refunds (total_revenue = sold_value). */}
+              <SalesTile label="Net sales" amount={summary.total_revenue} />
             </div>
+            {breakdown && <SalesBreakdownCard breakdown={breakdown} />}
             <p className="text-xs text-muted px-1">
               {error || readError ? (
                 // As in Classic: the figures above are from an earlier read.
@@ -590,6 +589,9 @@ export default function Orders({ shop }: { shop: Shop }) {
               </p>
             </div>
 
+            {/* One file per factory (9 Dec), beside the ticked-listing export. */}
+            <FactoryExport shop={shop} summary={summary} win={win} studio />
+
             <div className="flex items-center gap-2 px-0.5">
               <button
                 onClick={toggleAll}
@@ -608,6 +610,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                 const name = l.product_name || l.listing_id
                 const extra = [
                   `${l.order_count} order${l.order_count === 1 ? '' : 's'}`,
+                  grossHint(l),
                   l.unsold_units > 0 ? unsoldText(l.unsold_units, l) : '',
                   bucketText(tallyOf(l)) || '',
                   l.latest_order_sgt ? `last ${l.latest_order_sgt}` : '',
@@ -615,21 +618,50 @@ export default function Orders({ shop }: { shop: Shop }) {
                 return (
                   <li key={l.listing_id || l.product_name} className="bg-raised border border-line2 rounded-[18px]">
                     <div className="flex items-center">
-                      <button
+                      {/* A tap anywhere on the card still opens it: it bubbles
+                          to this div, the name is the real button (keyboard,
+                          screen readers), and only Copy stops the tap (Brien,
+                          9 Dec: a copy button next to the listing ID). The
+                          name alone is the button so Copy's 44px target, which
+                          reaches above its line, overlaps no other control. */}
+                      <div
                         onClick={() => void openDetail(l.listing_id)}
-                        aria-expanded={openListing === l.listing_id}
-                        className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-3"
+                        className="flex-1 min-w-0 text-left pl-3.5 pr-1 py-3 cursor-pointer"
                       >
-                        <p className="text-[15px] font-semibold text-fg truncate">{name}</p>
+                        <button
+                          type="button"
+                          aria-expanded={openListing === l.listing_id}
+                          className="flex items-center w-full min-h-11 -my-2.5 text-left"
+                        >
+                          {/* 44px to tap, without adding to the row. */}
+                          <span className="min-w-0 truncate text-[15px] font-semibold text-fg">{name}</span>
+                        </button>
                         <p className="mt-1 text-xs text-muted">
                           {l.units} {l.units === 1 ? 'unit' : 'units'} · <span className="tabular-nums">{money(l.revenue)}</span>
                           <CostNote l={l} />
                         </p>
                         <p className="mt-0.5 text-xs text-faint">
-                          {extra.join(' · ')}
-                          {l.listing_id && <span className="font-mono text-faint"> · {l.listing_id}</span>}
+                          {/* Each piece stays whole ("last 2026-12-09 20:47"
+                              never splits): the line breaks only at a " · ". */}
+                          {extra.map((x, i) => (
+                            <span key={i}>
+                              {i > 0 ? ' · ' : ''}
+                              <span className="whitespace-nowrap">{x}</span>
+                            </span>
+                          ))}
+                          {l.listing_id && (
+                            // The ID and its Copy wrap as one, so Copy is never
+                            // stranded at the start of a line on its own.
+                            <>
+                            {' · '}
+                            <span className="whitespace-nowrap">
+                              <span className="font-mono text-faint">{l.listing_id}</span>
+                              <CopyId id={l.listing_id} label="listing ID" inline />
+                            </span>
+                            </>
+                          )}
                         </p>
-                      </button>
+                      </div>
                       {l.listing_id ? (
                         <button
                           onClick={() => toggle(l.listing_id)}
@@ -650,7 +682,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                         {!detail ? (
                           <p className="text-xs text-faint">Loading variations…</p>
                         ) : (
-                          <VariationTable detail={detail} />
+                          <SkuSummary detail={detail} win={readWin} />
                         )}
                       </div>
                     )}
@@ -755,6 +787,7 @@ export default function Orders({ shop }: { shop: Shop }) {
     )
   }
 
+  const classicBreakdown = salesBreakdown(summary)
   return (
     <div className="space-y-2.5">
       {/*
@@ -788,13 +821,19 @@ export default function Orders({ shop }: { shop: Shop }) {
       {summary && (
         <div className="flex items-baseline gap-3 flex-wrap text-[13px] px-0.5">
           <span className="text-fg2">
-            <span className="font-semibold text-fg">{summary.total_orders}</span> orders
+            <span className="font-semibold text-fg">{countText(summary.total_orders)}</span> orders
           </span>
           <span className="text-fg2">
-            <span className="font-semibold text-fg">{summary.total_units}</span> items
+            <span className="font-semibold text-fg">{countText(summary.total_units)}</span> items
           </span>
-          <span className="font-semibold text-fg font-mono">
-            ${summary.total_revenue.toFixed(2)}
+          {/* Net: kept sales, after cancellations and refunds (total_revenue =
+              sold_value), as Studio's tile. Grouped and whole, never cut: on
+              a 320 px phone the line wraps before the amount does. */}
+          <span className="text-fg2 whitespace-nowrap">
+            <span data-net-total className="font-semibold text-fg font-mono">
+              {money(summary.total_revenue)}
+            </span>{' '}
+            net sales
           </span>
           <span className="flex-1" />
           {/* When the last read failed, the numbers beside it are from an
@@ -813,6 +852,8 @@ export default function Orders({ shop }: { shop: Shop }) {
       {offsetNote && (
         <p className="text-xs text-muted px-0.5 -mt-1">Times are Singapore time ({offsetNote})</p>
       )}
+      {/* Gross to net, as Studio has it under its tiles (6 Dec; Classic 7 Dec). */}
+      {classicBreakdown && <SalesBreakdownCard breakdown={classicBreakdown} classic />}
 
       {(error || readError) && (
         <p className="text-sm text-bad bg-bad-tint border border-bad-line rounded-lg px-4 py-2">
@@ -859,7 +900,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                 <p className="break-words">{exported.name}</p>
                 <p className="text-ok/70">
                   {exported.listings} listing{exported.listings === 1 ? '' : 's'} ·{' '}
-                  {exported.units} units · ${exported.revenue.toFixed(2)}
+                  {exported.units} units · {money(exported.revenue)}
                   {exported.folder ? ` · in ${exported.folder}` : ''}
                 </p>
                 {/* Said here so nobody has to open the file to learn a photo
@@ -904,6 +945,9 @@ export default function Orders({ shop }: { shop: Shop }) {
             )}
           </div>
 
+          {/* One file per factory (9 Dec), beside the ticked-listing export. */}
+          <FactoryExport shop={shop} summary={summary} win={win} studio={false} />
+
           <div className="flex items-center gap-2 px-0.5">
             <button
               onClick={toggleAll}
@@ -935,17 +979,28 @@ export default function Orders({ shop }: { shop: Shop }) {
                   <span className="min-w-11 ml-1.5 shrink-0" />
                 )}
                 <div className="flex-1 min-w-0">
-                <button
+                {/* As Studio: a tap anywhere on the card opens it, the name
+                    line is the real button, and Copy beside the listing ID
+                    stops its own tap (Brien, 9 Dec). */}
+                {/* The name button keeps its 44px target without adding to
+                    the row (negative margins), and the gaps between the lines
+                    are a few px wider than they were so that target and
+                    Copy's do not overlap. */}
+                <div
                   onClick={() => void openDetail(l.listing_id)}
-                  className="w-full text-left pl-1 pr-4 py-3"
+                  className="w-full text-left pl-1 pr-4 pt-3 pb-3.5 cursor-pointer"
                 >
-                  <div className="flex items-baseline gap-2">
-                    <p className="text-sm text-fg font-medium truncate flex-1">
+                  <button
+                    type="button"
+                    aria-expanded={openListing === l.listing_id}
+                    className="flex items-center gap-2 w-full min-h-11 -my-3 text-left"
+                  >
+                    <span className="block text-sm text-fg font-medium truncate flex-1">
                       {l.product_name || l.listing_id}
-                    </p>
-                    <p className="text-sm text-fg shrink-0">${l.revenue.toFixed(2)}</p>
-                  </div>
-                  <p className="text-xs text-faint mt-0.5">
+                    </span>
+                    <span className="block text-sm text-fg shrink-0">{money(l.revenue)}</span>
+                  </button>
+                  <p className="text-xs text-faint mt-1">
                     {/* "sold" not "units", to match the table below it. The
                         card said "60 units" and the table said "Units", and
                         neither said that cancelled ones were excluded from
@@ -953,6 +1008,8 @@ export default function Orders({ shop }: { shop: Shop }) {
                         the figure is lower than what was called out on air. */}
                     {l.units} sold · {l.order_count} order
                     {l.order_count === 1 ? '' : 's'}
+                    {/* What was ordered, when some of it did not stay sold (as Studio). */}
+                    {grossHint(l) && <span> · {grossHint(l)}</span>}
                     {/* Shown rather than hidden: a factory asking why the number
                         is lower than what was called out on air deserves this. */}
                     {l.unsold_units > 0 && (
@@ -972,15 +1029,20 @@ export default function Orders({ shop }: { shop: Shop }) {
                       <span className="text-ghost"> · last {l.latest_order_sgt}</span>
                     )}
                   </p>
-                  <p className="text-xs font-mono text-ref/70 mt-0.5">{l.listing_id}</p>
-                </button>
+                  {l.listing_id && (
+                    <div className="flex items-center min-w-0 mt-1">
+                      <p className="text-xs font-mono text-ref/70 truncate">{l.listing_id}</p>
+                      <CopyId id={l.listing_id} label="listing ID" inline />
+                    </div>
+                  )}
+                </div>
 
                 {openListing === l.listing_id && (
                   <div className="border-t border-line2 pl-1 pr-4 py-3">
                     {!detail ? (
                       <p className="text-xs text-faint">Loading variations…</p>
                     ) : (
-                      <VariationTable detail={detail} />
+                      <SkuSummary detail={detail} win={readWin} />
                     )}
                   </div>
                 )}
@@ -1170,6 +1232,76 @@ function Tick({ on }: { on: boolean }) {
   )
 }
 
+/**
+ * Studio's gross-to-net card under the tiles (6 Dec): Gross, what came off it
+ * and why, and Net — the same figure as the Net sales tile. Built by
+ * `salesBreakdown`; this only draws it. One row per line, label left and
+ * amount right, so it reads down like a receipt on a 320 px phone.
+ */
+function SalesBreakdownCard({ breakdown, classic = false }: { breakdown: Breakdown; classic?: boolean }) {
+  return (
+    <section
+      aria-label="Gross to net sales"
+      // Classic: its own card (rounded-xl, as its listing cards); the rows are the same.
+      className={classic ? 'bg-raised border border-line2 rounded-xl px-3 py-2.5' : 'bg-raised border border-line2 rounded-[20px] px-3.5 py-3'}
+    >
+      <dl className="md:max-w-md grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2.5 gap-y-1.5 items-baseline text-[13px]">
+        {breakdown.rows.map((r) => {
+          const total = r.key === 'gross' || r.key === 'net'
+          const tone = total ? 'font-semibold text-fg' : 'text-fg2'
+          return (
+            <div key={r.key} data-row={r.key} className="contents">
+              {r.key === 'net' && <span aria-hidden="true" className="col-span-3 border-t border-line2" />}
+              {/* Wraps rather than truncates: at 320 px with a seven-figure amount
+                  "Return pending 1.5%" takes two lines, and that is the honest fit. */}
+              <dt className={`min-w-0 break-words ${tone}`}>
+                {r.label}
+                {/* One piece: at 320 px with seven-figure amounts "6.4%" broke as "6.4" / "%". */}
+                {r.pct && (
+                  <span className="ml-1.5 inline-block whitespace-nowrap text-xs font-normal text-muted tabular-nums">
+                    {r.pct}
+                  </span>
+                )}
+              </dt>
+              <dd className="text-xs text-muted tabular-nums text-right whitespace-nowrap">
+                {r.units.toLocaleString('en-SG')} {r.units === 1 ? 'unit' : 'units'}
+              </dd>
+              <dd className={`tabular-nums text-right whitespace-nowrap ${tone}`}>{r.amount}</dd>
+            </div>
+          )
+        })}
+      </dl>
+      {/* The same width as the rows on an iPad, so the card reads as one column. */}
+      {classic ? (
+        // Classic: the note behind a tap. Six lines of it at 320 px pushed
+        // Sheerah's listings two screens down (review, 7 Dec).
+        <details className="mt-1 md:max-w-md">
+          <summary className="min-h-11 flex items-center text-xs text-muted cursor-pointer">What these figures mean</summary>
+          <p className="text-[11px] leading-snug text-faint">{breakdown.note}</p>
+        </details>
+      ) : (
+        <p className="mt-2 md:max-w-md text-[11px] leading-snug text-faint">{breakdown.note}</p>
+      )}
+    </section>
+  )
+}
+
+/** A count for a stat tile, grouped as the breakdown groups it: "10,200". */
+export function countText(n: number): string {
+  return (Number.isFinite(n) ? n : 0).toLocaleString('en-SG')
+}
+
+/**
+ * "gross $2,010.00" on a listing card when some of what was ordered did not
+ * stay sold; '' otherwise, and from a backend that sends no ordered_value.
+ * The units that went where are already on the same line (cancelled,
+ * refunded…), so this is only the money they took with them.
+ */
+export function grossHint(l: ListingTotals): string {
+  if (typeof l.ordered_value !== 'number' || !Number.isFinite(l.ordered_value)) return ''
+  return Math.round(l.ordered_value * 100) > Math.round(l.revenue * 100) ? `gross ${money(l.ordered_value)}` : ''
+}
+
 /** Studio's big title for a preset: "Tonight" for a stream still going. */
 const STUDIO_TITLES: Record<string, string> = {
   'Last 6 hours (to now)': 'Tonight',
@@ -1182,24 +1314,24 @@ const STUDIO_CHIPS: Record<string, string> = {
 
 /**
  * What a listing's sold units cost us (Studio, 29 Nov), from the cost typed
- * on each variation. SGD and USD are never added together: 'mixed' shows the
- * SGD part and says some were in USD. Units with no cost typed are counted
- * aloud in amber, because a purchase order short of a cost is short of money.
+ * on each variation. SGD, USD and CNY are never added together: 'mixed'
+ * shows each currency's part ("cost S$10.00 + CN¥52.00"), or, from an older
+ * backend that sends only the SGD part, that part and "some USD". Units with
+ * no cost typed are counted aloud in amber, because a purchase order short of
+ * a cost is short of money.
  */
 export function costNote(l: ListingTotals): { text: string; cls: string }[] {
   if (!l.units) return []
   const c = l.cost_total
   if (!c || (c.amount === 0 && c.costed_units === 0)) return [{ text: 'no costs typed', cls: 'text-warn' }]
-  const out = [
-    {
-      text: `cost ${c.currency === 'USD' ? 'US$' : 'S$'}${c.amount.toLocaleString('en-SG', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`,
-      cls: 'text-fg',
-    },
-  ]
-  if (c.currency === 'mixed') out.push({ text: 'some USD', cls: 'text-muted' })
+  const fmt = (cur: string, v: number) =>
+    `${COST_SYMBOL[costCurrencyOf(cur)]}${v.toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const parts =
+    c.currency === 'mixed' && c.amounts
+      ? COST_CURRENCIES.filter((k) => c.amounts?.[k] !== undefined).map((k) => fmt(k, c.amounts![k]!))
+      : null
+  const out = [{ text: `cost ${parts && parts.length ? parts.join(' + ') : fmt(c.currency, c.amount)}`, cls: 'text-fg' }]
+  if (c.currency === 'mixed' && !(parts && parts.length)) out.push({ text: 'some USD', cls: 'text-muted' })
   const missing = (c.units || l.units) - c.costed_units
   if (missing > 0) out.push({ text: `${missing} without cost`, cls: 'text-warn' })
   return out
@@ -1236,79 +1368,3 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 
-/**
- * What the factory has to supply, by variation.
- *
- * Grouped rather than listed per order: two hundred order rows is not a
- * purchase order, and "A7 × 14" is. Scrolls inside its own container so a
- * long run cannot push the page sideways on a phone.
- */
-function VariationTable({ detail }: { detail: ListingOrders }) {
-  return (
-    <div className="space-y-2">
-      <div className="overflow-x-auto -mx-1 px-1">
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-faint text-left">
-              <th className="font-normal pb-1.5 pr-3">SKU</th>
-              <th className="font-normal pb-1.5 pr-3">Variation</th>
-              {/* "Sold" rather than "Units", because the column carries two
-                  figures and only one of them is what a factory is paid. */}
-              <th className="font-normal pb-1.5 pr-3 text-right">Sold</th>
-              <th className="font-normal pb-1.5 text-right">Revenue</th>
-            </tr>
-          </thead>
-          <tbody>
-            {detail.variations.map((v) => (
-              <tr key={v.seller_sku || v.variation} className="border-t border-hair">
-                <td className="py-1.5 pr-3 font-mono text-identifier whitespace-nowrap">
-                  {v.seller_sku || '—'}
-                </td>
-                <td className="py-1.5 pr-3 text-muted">{v.variation}</td>
-                {/**
-                  * Each number says what it is, in the cell.
-                  *
-                  * It read "2 (+1)", and Brien asked whether that meant three
-                  * sold with one cancelled netting two, or two sold with one
-                  * cancelled netting one. It is the second — the counters are
-                  * disjoint, a unit lands in one or the other, and `units` was
-                  * never the larger figure. But "+" reads as an addition, and
-                  * on the column a factory is paid from, having to work out
-                  * which reading applies is a defect rather than a nuance.
-                  *
-                  * The table already scrolls sideways on a phone, so the width
-                  * costs almost nothing and buys an unmisreadable number.
-                  */}
-                <td className="py-1.5 pr-3 text-right whitespace-nowrap">
-                  <span className="text-fg">{v.units} sold</span>
-                  {v.unsold_units > 0 && (
-                    <span className="text-warn/70"> · {unsoldText(v.unsold_units, v)}</span>
-                  )}
-                  {bucketText(tallyOf(v)) && (
-                    <span className="text-warn/70"> · {bucketText(tallyOf(v))}</span>
-                  )}
-                </td>
-                <td className="py-1.5 text-right text-fg2">${v.revenue.toFixed(2)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="text-xs text-faint">
-        {detail.total_units} units across {detail.order_count} orders · $
-        {detail.total_revenue.toFixed(2)}
-        {tallyOf(detail.totals).ordered_units > tallyOf(detail.totals).sold_units && (
-          // No longer explaining a notation — the cells say it themselves. This
-          // says the one thing the cells cannot: that the buckets never overlap,
-          // and that the sold figure is what is left after all of them.
-          <span className="text-ghost">
-            {' '}
-            · {tallyOf(detail.totals).ordered_units} ordered, of which{' '}
-            {tallyOf(detail.totals).ordered_units - tallyOf(detail.totals).sold_units} did not
-            stick
-          </span>
-        )}
-      </p>
-    </div>
-  )
-}

@@ -158,12 +158,36 @@ var BUILD_STAMP_RE = /^var BACKEND_BUILD = '([^'\n]*)';$/m;
  */
 function autoDeployTick(e) {
   if (!isTriggerRun_(e, DEPLOY_TRIGGER_FN)) return { status: 'refused' };
+  var startedAt = Date.now();
+  var result;
   try {
-    return checkForDeploy_();
+    result = checkForDeploy_();
   } catch (err) {
     console.error('auto-deploy: ' + err);
     return { status: 'error', error: String(err) };
   }
+  // A pending one-off job (OneOff.gs) runs only on code that is current, so
+  // never half way through a deploy. It never throws.
+  if (result && result.status === 'current' && typeof runOneOffJob_ === 'function') {
+    result.oneOff = runOneOffJob_();
+  }
+  // The Scheduler and the AWB Generator (Sister.gs), on the same terms: only
+  // on current code, and a failure there never touches this deploy. It never
+  // throws either; the try is for a bundle that predates it.
+  if (result && result.status === 'current' && typeof runSisterDeploy_ === 'function') {
+    try {
+      result.sister = runSisterDeploy_(startedAt);
+    } catch (err) {
+      console.error('sister-deploy: ' + err);
+      result.sister = { status: 'error' };
+      // It never throws by design; if it ever does, the Log says so rather than only the execution log.
+      try {
+        logEvent_('sister-deploy', 'error', '', 'runSisterDeploy_ threw (a bug; nothing it did after that is known): ' +
+          String((err && err.message) || err).slice(0, 500), 'error', 1000);
+      } catch (ignored) { /* never throw from the trigger */ }
+    }
+  }
+  return result;
 }
 
 /** The build of the code this run is executing: the project's HEAD. */
@@ -1067,6 +1091,8 @@ function deployStatus_() {
     last_retry: s.lastRetryAt ? new Date(s.lastRetryAt).toISOString() : '',
     last_retry_rate_limited: !!s.lastRetryRateLimited,
     in_flight: !!s.inflight,
-    trigger: trigger
+    trigger: trigger,
+    // The Scheduler and the AWB Generator (Sister.gs): where the last run got to. Never the key.
+    sister: typeof sisterStatus_ === 'function' ? sisterStatus_() : null
   };
 }

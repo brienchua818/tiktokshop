@@ -71,7 +71,7 @@ export interface Draft {
    * The listing this one continues, when the previous filled up.
    *
    * Set only on the drafts that move across after a listing hits TikTok's
-   * 100-variation ceiling. The server reads that product's own title and
+   * variation cap (150 tried, or learned). The server reads that product's own title and
    * derives the new listing's — so nobody has to invent a product name
    * mid-broadcast.
    */
@@ -94,7 +94,7 @@ export interface Draft {
    * before it existed.
    */
   cost?: string | null
-  cost_currency?: 'SGD' | 'USD' | null
+  cost_currency?: 'SGD' | 'USD' | 'CNY' | null
   stock: number
   /** Mandatory for TikTok in Singapore, in kilograms. */
   weight_kg: string

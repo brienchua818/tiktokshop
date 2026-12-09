@@ -111,12 +111,20 @@ describe('Bulk Add', () => {
     expect(button(el, /^Close$/)).toBeDefined()
   })
 
-  it('defaults stock to 1, still editable', async () => {
+  it('each photo’s quantity starts at 1, still editable, and there is no shared stock (Classic, 7 Dec)', async () => {
     const { el } = await render()
-    const stock = byPlaceholder(el, '50')!
-    expect(stock.value).toBe('1')
-    await act(async () => type(stock, '3'))
-    expect(stock.value).toBe('3')
+    expect(byPlaceholder(el, '50')).toBeNull()
+    await pick(el, ['a.jpg', 'b.jpg'])
+    const qty = el.querySelector<HTMLInputElement>('input[aria-label="Qty for BRI5"]')!
+    expect(qty.value).toBe('1')
+    await act(async () => type(qty, '3'))
+    expect(qty.value).toBe('3')
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="One more for BRI6"]')!.click())
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Qty for BRI6"]')!.value).toBe('2')
+    await fill(el)
+    await act(async () => listButton(el).click())
+    await flush()
+    expect((enqueue.mock.calls as unknown as [{ stock: number }][]).map((c) => c[0].stock)).toEqual([3, 2])
   })
 
   it('labels List with the count and the range, en dash', async () => {
@@ -127,19 +135,25 @@ describe('Bulk Add', () => {
 
   it('says why List is greyed out, but not "add a photo" over an empty grid', async () => {
     const { el } = await render()
-    await act(async () => type(byPlaceholder(el, '50')!, '0'))
     expect(listButton(el).disabled).toBe(true)
-    const why = el.querySelector('ul[aria-label="Why List is not ready"]')!
+    let why = el.querySelector('ul[aria-label="Why List is not ready"]')!
     expect(why.textContent).toMatch(/Variant name is required/)
     expect(why.textContent).toMatch(/price/i)
-    expect(why.textContent).toMatch(/stock/i)
     expect(why.textContent).not.toMatch(/Add at least one photo/)
+    // A photo's quantity that is not a whole number from 1, named by its photo.
+    await pick(el, ['a.jpg'])
+    await act(async () => type(el.querySelector<HTMLInputElement>('input[aria-label="Qty for BRI5"]')!, '0'))
+    why = el.querySelector('ul[aria-label="Why List is not ready"]')!
+    expect(why.textContent).toMatch(/BRI5: Qty must be a whole number/)
   })
 
   it('shows a small copy in the grid and queues the full photo', async () => {
     const { el } = await render()
     await pick(el, ['a.jpg'])
-    expect(toSquareJpeg).toHaveBeenCalledWith(expect.any(Blob), { target: 300, quality: 0.7 })
+    expect(toSquareJpeg).toHaveBeenCalledWith(expect.any(Blob), { target: 300, quality: 0.7, enhance: false })
+    // The full photo from the gallery goes through the upload encode, which
+    // enhances it (capture/autoEnhance.ts): no options that turn that off.
+    expect(vi.mocked(toSquareJpeg).mock.calls[0]).toEqual([expect.any(File)])
     const img = el.querySelector('img')!
     expect(img.getAttribute('decoding')).toBe('async')
     expect(await created.get(img.getAttribute('src')!)!.text()).toBe('small:full:a.jpg')
@@ -166,13 +180,22 @@ describe('Bulk Add', () => {
     expect(draft.bulk).toBe(true)
   })
 
-  it('frees a photo’s image when it is removed', async () => {
+  it('a removed photo can be put back with Undo; its image is freed once that Undo is gone', async () => {
     const { el } = await render()
     await pick(el, ['a.jpg', 'b.jpg'])
     const src = el.querySelector('img')!.getAttribute('src')
     await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove photo BRI5"]')!.click())
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith(src)
     expect(el.querySelectorAll('img')).toHaveLength(1)
+    // Kept while Undo can still bring it back.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(src)
+    await act(async () => button(el, /^Undo$/)!.click())
+    expect(el.querySelectorAll('img')).toHaveLength(2)
+    expect(el.querySelector('img')!.getAttribute('src')).toBe(src)
+    // Removed again, then another: the first Undo is replaced and its image freed.
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove photo BRI5"]')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label="Remove photo BRI5"]')!.click())
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(src)
+    expect(el.querySelectorAll('img')).toHaveLength(0)
   })
 
   it('shows reading progress, adds each photo as it is read, and blocks the pickers meanwhile', async () => {
@@ -327,7 +350,6 @@ describe('Bulk Add', () => {
     expect(el.querySelectorAll('img')).toHaveLength(0)
     expect(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!.value).toBe('Brass Tray')
     expect(byPlaceholder(el, '18.90')!.value).toBe('1200')
-    expect(byPlaceholder(el, '50')!.value).toBe('1')
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('300')
     expect(details.at(-1)).toMatchObject({ name: 'Brass Tray', price: '1200', stock: '1', cost: '300' })
   })
@@ -339,12 +361,10 @@ describe('Bulk Add', () => {
     })
     expect(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!.value).toBe('Brass Tray')
     expect(byPlaceholder(el, '18.90')!.value).toBe('1200')
-    expect(byPlaceholder(el, '50')!.value).toBe('2')
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('300')
     await act(async () => button(el, /^Clear details$/)!.click())
     expect(byPlaceholder(el, 'e.g. Reactive Glaze Bowl')!.value).toBe('')
     expect(byPlaceholder(el, '18.90')!.value).toBe('')
-    expect(byPlaceholder(el, '50')!.value).toBe('1')
     expect(byPlaceholder(el, 'Cost each')!.value).toBe('')
   })
 
@@ -353,7 +373,7 @@ describe('Bulk Add', () => {
     await pick(el, ['a.jpg', 'b.jpg'])
     await fill(el)
     const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!
-    expect(design.placeholder).toBe('design (optional)')
+    expect(design.placeholder).toBe('design')
     await act(async () => type(design, 'peacock'))
     // The preview shows the longest name of the batch.
     expect(el.textContent).toContain('BRI6 Brass Tray peacock')
@@ -376,15 +396,44 @@ describe('Bulk Add', () => {
   })
 
   it('flags a design that makes its name too long, and holds List', async () => {
-    const { el } = await render()
+    const { el } = await render({ nameMax: 80 })
+    await pick(el, ['a.jpg', 'b.jpg'])
+    await fill(el)
+    const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI5"]')!
+    await act(async () => type(design, 'hand-beaten with peacock and lotus inlay, gold rim and a matching stand'))
+    expect(design.getAttribute('aria-invalid')).toBe('true')
+    expect(el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!.getAttribute('aria-invalid')).toBeNull()
+    expect(el.textContent).toMatch(/BRI5: Variant name must be at most 80 characters/)
+    expect(listButton(el).disabled).toBe(true)
+  })
+
+  it('holds a design to the shop\'s learned 50 when TikTok refused longer names', async () => {
+    const { el } = await render({ nameMax: 50 })
     await pick(el, ['a.jpg', 'b.jpg'])
     await fill(el)
     const design = el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI5"]')!
     await act(async () => type(design, 'hand-beaten with peacock and lotus inlay'))
     expect(design.getAttribute('aria-invalid')).toBe('true')
-    expect(el.querySelector<HTMLInputElement>('input[aria-label="Design for BRI6"]')!.getAttribute('aria-invalid')).toBeNull()
     expect(el.textContent).toMatch(/BRI5: Variant name must be at most 50 characters/)
-    expect(listButton(el).disabled).toBe(true)
+    expect(el.textContent).toMatch(/\/50 max/)
+  })
+
+  it('with no stated name length, counts to the proven 50, never a guessed 80', async () => {
+    const { el } = await render()
+    await pick(el, ['a.jpg'])
+    await fill(el, 'Hand beaten brass tray with peacock and lotus inlay')
+    expect(el.querySelector('[data-testid="buyer-sees-note"]')?.textContent).toMatch(/^Buyers will see: “BRI5 Hand beaten/)
+    expect(el.textContent).toMatch(/\/50 max/)
+  })
+
+  it('says what buyers will see when the shared name will be shortened, and only then', async () => {
+    const { el } = await render({ nameMax: 80 })
+    await pick(el, ['a.jpg'])
+    await fill(el, 'Brass Tray')
+    expect(el.querySelector('[data-testid="buyer-sees-note"]')).toBeNull()
+    await fill(el, 'Hand beaten brass tray with peacock and lotus inlay, gold rim and a matching stand')
+    expect(el.querySelector('[data-testid="buyer-sees-note"]')?.textContent).toMatch(/^Buyers will see: “BRI5 Hand beaten/)
+    expect(el.textContent).toMatch(/\/80 max/)
   })
 
   it('warns, without blocking, when the batch is more than the listing has room for', async () => {

@@ -8,13 +8,12 @@ import {
   validateStock,
   validateWeight,
   variantValueName,
+  buyerSeesNote,
   cleanPrefix,
   DEFAULT_WEIGHT_KG,
   DEFAULT_DIMENSIONS,
-  VALUE_NAME_MAX,
+  VALUE_NAME_PROVEN,
   PREFIX_MAX,
-  MAX_SKUS_PER_PRODUCT,
-  COST_CURRENCIES,
 } from '../lib/tiktok-rules'
 import { toBase64 } from '../lib/bytes'
 import { allDrafts, enqueue, isStuck, removeDraft } from '../offline/queue'
@@ -22,10 +21,11 @@ import type { QueuedDraft } from '../offline/queue'
 import type { Draft, Listing, Shop } from '../types'
 import PhotoBlock, { ActionButton } from './PhotoBlock'
 import VoiceCapture from './VoiceCapture'
-import CostField, { useCost, useCostSupported } from './CostField'
+import CostField, { useCost, useCostCurrenciesFromRead, useCostSupported, useOfferedCostCurrencies } from './CostField'
 import { useIdentifierClaim } from './useIdentifierClaim'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import { rememberLiveListing } from '../live-sales/liveListing'
+import { lastLimits, rememberLimits, statedLimits } from '../lib/shopLimits'
 import { useSkin } from '../lib/skin'
 import type { EarlierName } from '../wordpad/WordPad'
 import { stripIdentifier } from '../wordpad/identifier'
@@ -36,6 +36,7 @@ import BarSpacer from '../ui/BarSpacer'
 import BulkAdd, { type BulkDetails } from './BulkAdd'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
+import { offerRepeat, previousName, REPEAT_PAD, RepeatNameButton, type SavedName } from './RepeatName'
 
 /**
  * Build SKUs against one factory stream.
@@ -217,6 +218,8 @@ export default function ListingDetail({
   const next = pickNext(claimed, local)
   // A read says so; until one comes back, what the last one said.
   const costSupported = useCostSupported(live ? live.cost_supported === true : undefined)
+  // Which currencies it takes: CNY only once the backend says so (9 Dec).
+  useCostCurrenciesFromRead(live ? (live.cost_currencies ?? []) : undefined)
 
   // One claim per listing and prefix, and a fresh one after each SKU is saved.
   // Not before the prefix is seeded: a claim for the default 'A' on a BRI
@@ -250,11 +253,22 @@ export default function ListingDetail({
 
   const productStatus = live?.product_status ?? null
   const onTikTok = live?.variations_on_tiktok ?? null
+  // This listing's caps, as the backend states them (150 / 80 tried, or what
+  // TikTok taught it). Never assumed: an older backend states no name length
+  // and clips at 50, and before the first read (or offline) nothing is stated,
+  // so the last figures this phone was told stand in, else the PROVEN 100 / 50
+  // (shopLimits.ts). The note can then only over-warn, never miss a clip.
+  const { maxSkus, nameMax } = live
+    ? statedLimits(live)
+    : lastLimits(shop.shop_id, listing.listing_id)
+  useEffect(() => {
+    if (live) rememberLimits(shop.shop_id, listing.listing_id, statedLimits(live))
+  }, [live, shop.shop_id, listing.listing_id])
   // Room on this listing, counted as the bar counts it plus what is still
   // waiting to go. Only for Bulk Add's warning: a batch past it is not
   // refused, its overflow moves to a continuation listing.
   const roomLeft =
-    MAX_SKUS_PER_PRODUCT -
+    maxSkus -
     (onTikTok === null
       ? drafts.length
       : // Stuck drafts are not counted: they will not take a slot unless retried.
@@ -301,7 +315,7 @@ export default function ListingDetail({
           {listingName}
         </span>
         <span className="text-xs text-muted shrink-0 whitespace-nowrap">
-          {onTikTok === null ? `${drafts.length}` : `${onTikTok}`}/{MAX_SKUS_PER_PRODUCT}
+          {onTikTok === null ? `${drafts.length}` : `${onTikTok}`}/{maxSkus}
         </span>
         <ListingPill status={productStatus} />
       </div>
@@ -347,6 +361,7 @@ export default function ListingDetail({
             onBulkAdd={() => setBulkOpen(true)}
             costSupported={costSupported}
             earlier={earlierNames}
+            nameMax={nameMax}
             // The claim is not awaited. It is one Apps Script round trip (up
             // to 30 s on weak 4G), and holding the form on 'Listing…' for it
             // meant the next item's photo and fields, entered meanwhile, were
@@ -397,6 +412,7 @@ export default function ListingDetail({
             initial={bulkDefaults}
             onDetailsChange={setBulkDefaults}
             roomLeft={roomLeft}
+            nameMax={nameMax}
             heldSeq={claimed && claimed.prefix === next.prefix ? claimed.seq : undefined}
             onStateChange={setBulkState}
             earlier={earlierNames}
@@ -592,10 +608,13 @@ function SkuForm({
   onSaved,
   costSupported,
   earlier,
+  nameMax = VALUE_NAME_PROVEN,
 }: {
   shop: Shop
   listing: Listing
   identifier: string
+  /** This shop's value-name length (listingState.value_name_max). */
+  nameMax?: number
   /** The backend has not yet confirmed this number for this phone; List waits. */
   reserving?: boolean
   prefix: string
@@ -619,9 +638,35 @@ function SkuForm({
   /** The field as it is now, for an answer that comes back after a wait. */
   const variantNow = useRef(variant)
   variantNow.current = variant
+  /** The Variant name box, for the in-box "Same" button to refocus. */
+  const nameInput = useRef<HTMLInputElement | null>(null)
+  /**
+   * The last variation saved from this form, for "Same" (Brien, 6 Dec). Kept
+   * with its listing so another listing never offers this one's name.
+   */
+  const [lastSaved, setLastSaved] = useState<(SavedName & { listingId: string }) | null>(null)
+  const repeatName = previousName(lastSaved?.listingId === listing.listing_id ? lastSaved : null, earlier)
+  const showRepeat = offerRepeat(repeatName, variant)
+  /**
+   * The name "Same" last put in the box, until the operator types. While the
+   * box still holds exactly that, Studio's "Same name as ..." warning stays
+   * quiet: the button would otherwise draw a warning about the very thing it
+   * just did, and the new row would push List down under their thumb.
+   * Typing anything clears it, so a name they type themselves still warns.
+   */
+  const [sameFill, setSameFill] = useState('')
+  const fillSame = (name: string) => {
+    setVariant(name)
+    setSameFill(name)
+  }
+  const typeVariant = (value: string) => {
+    setVariant(value)
+    setSameFill('')
+  }
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const unitCost = useCost()
+  const costCurrencies = useOfferedCostCurrencies()
   // The photo, base64-encoded once when it is taken. Encoding here rather
   // than at push time means the cost is paid while the operator is still
   // framing the next product, not while they are waiting for a queue to drain.
@@ -649,17 +694,19 @@ function SkuForm({
   // What the buyer will actually see in the variant picker. The identifier
   // leads it because that is the shared vocabulary of the broadcast — the host
   // says "A7 is the blue one" and the buyer looks for A7.
-  const valueName = variantValueName(identifier, variant)
-  const variantProblems = variant ? validateVariantName(valueName) : []
+  const valueName = variantValueName(identifier, variant, nameMax)
+  const variantProblems = variant ? validateVariantName(valueName, nameMax) : []
+  // Never a silent clip: when the name will be shortened, say to what, under
+  // the box it is typed in (Studio and Classic). Null when it fits.
+  const shortenedNote = buyerSeesNote(identifier, variant, nameMax)
   // With the word pad off (flag.ts), the Studio plain box keeps the pad
-  // field's own warnings: the full name past TikTok's 50 (valueName is
-  // already clipped, so validateVariantName cannot see it) and a name an
-  // earlier variation of this listing already has.
+  // field's other warning: a name an earlier variation of this listing
+  // already has.
   const plainName = variant.replace(/\s+/g, ' ').trim()
-  const plainTooLong = plainName.length > 0 && `${identifier} ${plainName}`.length > VALUE_NAME_MAX
-  const plainDup = plainName
-    ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
-    : undefined
+  const plainDup =
+    plainName && plainName.toLowerCase() !== sameFill.toLowerCase()
+      ? earlier.find((e) => e.name.replace(/\s+/g, ' ').trim().toLowerCase() === plainName.toLowerCase())
+      : undefined
 
   // The product title comes from the listing, unchanged per SKU.
   const productTitle = listing.product_name ?? shop.brand
@@ -763,7 +810,7 @@ function SkuForm({
     const same = (a: string) => a.replace(/\s+/g, ' ').trim()
     setSnapNote(same(name) === same(result.variant_name) ? null : { raw: result.variant_name.trim(), name, from: 'ai' })
     // Checked as the buyer will see it, identifier and all.
-    const problems = validateVariantName(variantValueName(identifier, name))
+    const problems = validateVariantName(variantValueName(identifier, name, nameMax), nameMax)
     if (problems.length > 0) setError(problems[0]!.message)
   }
 
@@ -914,6 +961,7 @@ function SkuForm({
         created_at: new Date().toISOString(),
       }
       await enqueue(draft, photo)
+      setLastSaved({ listingId: listing.listing_id, identifier, name: draft.variant_name ?? '' })
 
       // Clear everything that varies per product. Weight and dimensions are
       // constants now, so there is nothing to preserve between SKUs.
@@ -925,6 +973,7 @@ function SkuForm({
       setPhotoUrl(null)
       setPhotoBase64(null)
       setVariant('')
+      setSameFill('')
       setPrice('')
       setStock('')
       unitCost.setCost('')
@@ -1030,20 +1079,27 @@ function SkuForm({
             Switched off for now (wordpad/flag.ts): the plain box alone. Either
             way the value is the same variant state typing sets. */}
         {(() => {
+          // "Same" sits inside the box's right end (Brien, 6 Dec): no new
+          // row, and the box takes right padding only while it shows.
           const plain = (
             <label className={label}>
               Variant name
-              <input
-                value={variant}
-                onChange={(e) => setVariant(e.target.value)}
-                inputMode="text"
-                autoComplete="off"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="Say it, or type it"
-                aria-label="Variant name"
-                className={field}
-              />
+              <div className="relative">
+                <input
+                  ref={nameInput}
+                  value={variant}
+                  onChange={(e) => typeVariant(e.target.value)}
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="Say it, or type it"
+                  aria-label="Variant name"
+                  className={field}
+                  style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
+                />
+                {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={fillSame} tone="studio" />}
+              </div>
             </label>
           )
           return WORDPAD_ON ? (
@@ -1053,6 +1109,7 @@ function SkuForm({
                 value={variant}
                 onChange={setVariant}
                 earlier={earlier}
+                nameMax={nameMax}
                 inputClassName={field}
                 labelClassName={label}
               />
@@ -1068,13 +1125,13 @@ function SkuForm({
             Same name as {plainDup.identifier} — change a word so buyers can tell them apart.
           </p>
         )}
-        {!WORDPAD_ON && plainTooLong && (
-          <p className="text-xs text-warn -mt-1.5">
-            Too long for TikTok: buyers see the first {VALUE_NAME_MAX} characters. Try “w/” for “with”, or drop a word.
+        {!WORDPAD_ON && shortenedNote && (
+          <p className="text-xs text-warn -mt-1.5 break-words" data-testid="buyer-sees-note">
+            {shortenedNote}
           </p>
         )}
-        {/* TikTok's own 50-character ceiling, shown as it is approached rather
-            than discovered on rejection. */}
+        {/* TikTok's own ceiling, shown as it is approached rather than
+            discovered on rejection. */}
         {variantProblems.map((p) => (
           <p key={p.message} className="text-xs text-warn -mt-1.5">
             {p.message}
@@ -1135,14 +1192,14 @@ function SkuForm({
             {variant.trim() && (
               <span className="text-ghost">
                 {' '}
-                · {valueName.length}/{VALUE_NAME_MAX}
+                · {valueName.length}/{nameMax}
               </span>
             )}
             .{costSupported && ' Cost stays with us, never on TikTok.'}
           </p>
           {costSupported && (
             <div role="group" aria-label="Cost currency" className="flex shrink-0 rounded-[12px] bg-sunken border border-line p-0.5">
-              {COST_CURRENCIES.map((c) => (
+              {costCurrencies.map((c) => (
                 <button
                   key={c}
                   type="button"
@@ -1249,23 +1306,37 @@ function SkuForm({
           padding and a background between them made it read as a separate
           fact. */}
       <div className="space-y-1">
-        <input
-          value={variant}
-          onChange={(e) => setVariant(e.target.value)}
-          placeholder="Variant name — say it, or type it"
-          aria-label="Variant name"
-          className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
-        />
-        {variant.trim() ? (
+        {/* "Same" repeats the last name, inside the box (Brien, 6 Dec). */}
+        <div className="relative">
+          <input
+            ref={nameInput}
+            value={variant}
+            onChange={(e) => typeVariant(e.target.value)}
+            placeholder="Variant name — say it, or type it"
+            aria-label="Variant name"
+            className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
+            style={showRepeat ? { paddingRight: REPEAT_PAD } : undefined}
+          />
+          {showRepeat && <RepeatNameButton name={repeatName} input={nameInput} onFill={fillSame} tone="classic" />}
+        </div>
+        {/* The preview IS what buyers see, so when the name will be shortened
+            it becomes the note itself (warn colour, "Buyers will see:")
+            rather than a second copy of the same words underneath. */}
+        {variant.trim() && shortenedNote ? (
+          <p className="text-xs text-warn break-words no-inflate pl-0.5" data-testid="buyer-sees-note">
+            {shortenedNote}
+            <span className="text-ghost font-mono"> · {valueName.length}/{nameMax}</span>
+          </p>
+        ) : variant.trim() ? (
           <p className="text-xs font-mono text-muted break-words no-inflate pl-0.5">
             {valueName}
-            <span className="text-ghost"> · {valueName.length}/{VALUE_NAME_MAX}</span>
+            <span className="text-ghost"> · {valueName.length}/{nameMax}</span>
           </p>
         ) : (
           <p className="text-xs font-mono text-ghost pl-0.5">{identifier} · name it above</p>
         )}
-        {/* TikTok's own 50-character ceiling, shown as it is approached rather
-            than discovered on rejection. */}
+        {/* TikTok's own ceiling, shown as it is approached rather than
+            discovered on rejection. */}
         {variantProblems.map((p) => (
           <p key={p.message} className="text-xs text-warn pl-0.5">
             {p.message}

@@ -16,6 +16,8 @@ const ctl = vi.hoisted(() => ({
   enqueue: vi.fn(async (..._a: unknown[]) => {}),
   reserve: vi.fn(async (..._a: unknown[]): Promise<unknown> => { throw new Error('offline') }),
   onTikTok: 26,
+  /** The shop's cap as listingState states it; undefined is an older backend. */
+  maxSkus: undefined as number | undefined,
 }))
 vi.mock('../lib/api', async (orig) => {
   const real = await orig<typeof import('../lib/api')>()
@@ -46,7 +48,7 @@ vi.mock('./DraftQueue', async () => {
   return {
     default: ({ onLive }: { onLive?: (s: unknown) => void }) => {
       useEffect(() => {
-        onLive?.({ product_status: 'ACTIVATE', variations_on_tiktok: ctl.onTikTok, variants: [] })
+        onLive?.({ product_status: 'ACTIVATE', variations_on_tiktok: ctl.onTikTok, max_skus: ctl.maxSkus, variants: [] })
       }, [onLive])
       return null
     },
@@ -177,20 +179,52 @@ describe('Bulk Add in the listing sheet', () => {
     await openBulk(el)
     await pick(2)
     await fill()
-    await act(async () => type(byPlaceholder(sheet()!, '50'), '2'))
+    await act(async () => {
+      for (const q of sheet()!.querySelectorAll<HTMLInputElement>('input[aria-label^="Qty for"]')) type(q, '2')
+    })
     await act(async () => listButton().click())
     await flush()
     expect(sheet()).toBeUndefined()
     await openBulk(el)
     expect(byPlaceholder(sheet()!, 'e.g. Reactive Glaze Bowl').value).toBe('Brass Tray')
     expect(byPlaceholder(sheet()!, '18.90').value).toBe('1200')
-    expect(byPlaceholder(sheet()!, '50').value).toBe('2')
+    // Quantities belong to the photos, so the next batch starts each at 1.
+    expect(sheet()!.querySelector('input[aria-label^="Qty for"]')).toBeNull()
     expect(sheet()!.querySelectorAll('img')).toHaveLength(0)
   })
 
   it('warns when the batch is more than the listing has room for', async () => {
+    // A shop TikTok capped at 100 (learned): its own figure, not the 150 tried.
+    ctl.onTikTok = 98
+    ctl.maxSkus = 100
+    try {
+      const el = await render()
+      await openBulk(el)
+      await pick(3)
+      expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')
+    } finally {
+      ctl.maxSkus = undefined
+    }
+  })
+
+  it('counts room against the 150 the backend states', async () => {
+    ctl.onTikTok = 148
+    ctl.maxSkus = 150
+    try {
+      const el = await render()
+      expect(el.textContent).toContain('148/150')
+      await openBulk(el)
+      await pick(3)
+      expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')
+    } finally {
+      ctl.maxSkus = undefined
+    }
+  })
+
+  it('an older backend that states no cap is counted at the proven 100, never a guessed 150', async () => {
     ctl.onTikTok = 98
     const el = await render()
+    expect(el.textContent).toContain('98/100')
     await openBulk(el)
     await pick(3)
     expect(sheet()!.textContent).toContain('Only 2 fit on this listing. The other')

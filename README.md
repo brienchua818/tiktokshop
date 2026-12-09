@@ -153,7 +153,8 @@ rather than at push time.
 | Title length | **25–255** characters for Singapore |
 | Title language | **English only** — Chinese characters and emoji are rejected |
 | `seller_sku` | 1–50 characters, no spaces |
-| SKUs per product | 100 |
+| SKUs per product | 100 documented; 150 tried, the cap learned per shop if TikTok refuses (see `apps-script/LIMITS.md`) |
+| Variant (value) name | 50 proven; 80 tried, falling back to 50 once if refused, never clipped silently |
 | Stock per SKU | 1–99,999 |
 | Currency / weight / dimensions | `SGD` / `KILOGRAM` / `CENTIMETER` |
 | Category version | `v2`, required for Singapore |

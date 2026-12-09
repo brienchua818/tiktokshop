@@ -43,8 +43,8 @@ HEADERS[TAB_SKUS] = [
   /**
    * What one unit cost us, and in which currency, as typed when the variation
    * was added (Brien, 29 Nov). Never sent to TikTok. The purchase order
-   * multiplies it by units sold. USD and SGD are kept apart, never converted:
-   * there is no rate on record to convert with.
+   * multiplies it by units sold. SGD, USD and CNY (9 Dec) are kept apart,
+   * never converted: the purchase order is paid in the currency typed.
    */
   'cost', 'cost_currency'
 ];

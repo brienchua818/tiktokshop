@@ -223,21 +223,29 @@ describe('Studio single listing, word pad off', () => {
     await act(async () => type(field, 'Seat cushion velvet blue'))
     expect(field.value).toBe('Seat cushion velvet blue')
     expect(document.body.textContent).toContain('Buyers see “A1 Seat cushion velvet blue”')
-    // Still checked against TikTok's 50-character ceiling.
+    // Still counted against TikTok's ceiling. No backend has stated a figure
+    // on this phone yet, so the proven 50 (shopLimits.ts), never a guess at 80.
     await act(async () => type(field, 'x'.repeat(60)))
-    expect(document.body.textContent).toMatch(/50/)
+    expect(document.body.textContent).toMatch(/\b50\/50\b/)
     expectNoPad()
     expect(wordPadEdit).not.toHaveBeenCalled()
   })
 
-  it('warns when the full name runs past TikTok’s 50, though the preview is already clipped', async () => {
+  it('says what buyers will see only when the name will be shortened (past 80)', async () => {
     setSkin('studio')
+    // The backend told this phone 80 for HZ on an earlier read (shopLimits.ts).
+    localStorage.setItem('tikshop.nameMax.HZ', '80')
     await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
     const field = document.querySelector<HTMLInputElement>('input[aria-label="Variant name"]')!
-    await act(async () => type(field, 'Seat cushion velvet blue with tassels'))
-    expect(document.body.textContent).not.toContain('Too long for TikTok')
+    // 63 characters with the identifier: sent whole now, so no note.
     await act(async () => type(field, 'Seat cushion velvet blue with tassels extra large set of two'))
-    expect(document.body.textContent).toContain('Too long for TikTok: buyers see the first 50 characters')
+    expect(document.body.textContent).not.toContain('Buyers will see')
+    await act(async () =>
+      type(field, 'Seat cushion velvet blue with tassels extra large set of two in a gift box with ribbon'),
+    )
+    expect(document.querySelector('[data-testid="buyer-sees-note"]')?.textContent).toBe(
+      'Buyers will see: “A1 Seat cushion velvet blue with tassels extra large set of two in a gift box”',
+    )
     expectNoPad()
   })
 
@@ -282,6 +290,7 @@ describe('Studio single listing, word pad off', () => {
     await mount(<ListingDetail shop={shop} listing={listing} onBack={() => {}} onQueueChange={() => {}} />)
     expect(wordPad).not.toHaveBeenCalled()
     expect(document.body.textContent).not.toContain('Too long for TikTok')
+    expect(document.body.textContent).not.toContain('Buyers will see')
   })
 
   it('voice still fills the field, tidied, with Undo snap', async () => {

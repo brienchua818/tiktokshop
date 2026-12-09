@@ -122,15 +122,18 @@ afterEach(async () => {
   setSkin('classic')
 })
 
-describe('Classic Bulk Add is untouched', () => {
-  it('the same inputs, no strip, no word pad, and no request for the shared words', async () => {
+describe('Classic Bulk Add: its own look, no word pad', () => {
+  it('Classic’s inputs, no strip, no word pad, and no request for the shared words', async () => {
     setSkin('classic')
     await render()
     await pick(['a.jpg', 'b.jpg'])
     expect(el.querySelector('input[placeholder="e.g. Reactive Glaze Bowl"]')).not.toBeNull()
     expect(el.textContent).toContain('Variant name — used for every photo')
-    expect(design('BRI5').placeholder).toBe('design (optional)')
-    expect(design('BRI5').className).toContain('h-8')
+    expect(design('BRI5').placeholder).toBe('design')
+    // Classic's box (sunken, rounded-lg, text-sm), 44 px since it has a row of its own (7 Dec).
+    expect(design('BRI5').className).toContain('h-11')
+    expect(design('BRI5').className).toContain('rounded-lg')
+    expect(design('BRI5').className).toContain('text-sm')
     expect(strip()).toBeNull()
     expect(btn('Switch to word pad')).toBeUndefined()
     expect(btn(/^Photo BRI5/)).toBeUndefined()

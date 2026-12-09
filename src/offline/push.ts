@@ -229,6 +229,9 @@ async function pushWatched(draft: QueuedDraft, watch: WriteWatch): Promise<boole
         ok: true,
         tiktokProductId: result.product_id,
         listingId: result.listing_id,
+        // The backend shortened the name (a refusal retried at 50, or past
+        // the shop's limit): kept on the draft so its row says so.
+        nameShortenedTo: result.name_truncated && result.variant_name ? result.variant_name : null,
       }),
     )
 
@@ -289,8 +292,8 @@ async function pushWatched(draft: QueuedDraft, watch: WriteWatch): Promise<boole
       return false
     }
 
-    // The stream has outgrown one product. Singapore allows 100 variations per
-    // product, so this is expected on a long run rather than a fault — but
+    // The stream has outgrown one product (its cap: 150 tried, or what TikTok
+    // refused above — the backend learns it), so this is expected on a long run rather than a fault — but
     // creating a second listing is visible in the seller's shop, so it waits
     // for a person to accept it.
     if (api_error?.isListingFull) {

@@ -242,6 +242,55 @@ html {
   overscroll-behavior-x: none;
 }
 
+/* Brien, 7 Dec, on the iPad: "after it takes the photo the screen seems to
+   zoom in and my product becomes zoomed in". html's `manipulation` above
+   does not reach inside a box that scrolls: touch-action is worked out from
+   the tapped element up to the nearest scrolling box only, and that box
+   starts again from `auto` (Pointer Events, "determining supported touch
+   behavior"; WebKit Style::Adjuster, computeUsedTouchAction). On the iPad
+   both cameras sit in one: Studio's form panel (overflow-y: auto, "Studio
+   iPad" below) and the Bulk add sheet. So Camera then Take tapped quickly,
+   or Take twice, was a double tap, and Safari zoomed the page in on the
+   photo square, with pinch locked (main.tsx) so there was no way back out.
+   Every element says `manipulation` itself, so no scrolling box brings
+   double-tap zoom back. Unlayered, so it beats any utility; the inline
+   touch-action styles (Profit, the word pad) still win and are stricter.
+   Guarded by tools/double-tap-zoom.test.ts and the UI audit. */
+*,
+*::before,
+*::after {
+  touch-action: manipulation;
+}
+
+/* Text boxes keep the phone's own long press (Brien, 9 Dec: "on mobile, I
+   am not able to long press and paste into this field", the Add a listing
+   search). The rule above gave every text box `manipulation` too, so the
+   box itself told the browser to handle its touches the non-default way,
+   and a long press on it is exactly the gesture that must stay the
+   browser's: loupe, caret, then the Paste menu. A text box is never zoomed
+   by a double tap (iOS selects a word there instead) and its 16px type
+   stops the focus zoom, so it gives nothing back to the iPad zoom fix.
+   Selection and the callout are said outright as well, so no ancestor's
+   `user-select: none` or `-webkit-touch-callout: none` (the word pad's
+   keys have both) can ever reach one by inheritance. Guarded by the UI
+   audit's "paste" check. */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+textarea,
+[contenteditable='true'],
+[contenteditable=''] {
+  touch-action: auto;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+:root {
+  --sa-top: env(safe-area-inset-top, 0px);
+  --sa-right: env(safe-area-inset-right, 0px);
+  --sa-bottom: env(safe-area-inset-bottom, 0px);
+  --sa-left: env(safe-area-inset-left, 0px);
+}
+
 body {
   margin: 0;
   overflow-x: clip;
@@ -250,9 +299,11 @@ body {
   color: var(--c-fg);
   font-family:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  /* Respect the notch when installed to the home screen. */
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
+  /* Respect the notch when installed to the home screen. Through variables
+     so the version label (VersionLabel.tsx) uses the same offsets, and the UI
+     audit can stand in for an installed iPhone or iPad, since Chromium does
+     not emulate env(safe-area-inset-*). */
+  padding: var(--sa-top) var(--sa-right) var(--sa-bottom) var(--sa-left);
 }
 
 /* 16px minimum on form controls, or iOS Safari zooms the viewport on focus —
@@ -499,6 +550,29 @@ button {
   font-family: 'Doto', 'Geist Mono', ui-monospace, monospace;
   font-weight: 900;
   letter-spacing: 0;
+}
+
+/* Studio's stat tiles (Orders, 6 Dec): each figure shrinks to fit its third
+   of the row instead of being cut off. The tile is a size container; the
+   figure is min(design size, tile width / (characters x 0.62 em)). 0.62 is
+   FIT_EM in src/orders/StatTiles.tsx — change both together. */
+.fit-tile {
+  container-type: inline-size;
+}
+.fit-figure {
+  --fit-max: 26px;
+  font-size: min(var(--fit-max), calc(100cqw / (var(--fit-chars, 1) * 0.62)));
+}
+@media (min-width: 400px) {
+  .fit-figure {
+    --fit-max: 32px;
+  }
+}
+/* The cents of a fitted figure: Doto's full stop reads as its comma at phone
+   sizes ("$29,412,55"), Geist Mono's does not, and it is no wider. */
+:root[data-skin='studio'] .fit-cents {
+  font-family: 'Geist Mono', ui-monospace, monospace;
+  font-weight: 600;
 }
 
 /* ---------------------------------------------------------------------------
@@ -863,6 +937,26 @@ html.wp-open .wp-sheet-spacer {
   }
 }
 
+/* Tap to focus (FocusTap, 6 Dec): a ring where the tap landed that closes in
+   and fades, as a phone's own camera shows it. Only rendered where the camera
+   takes a focus point (Chrome on Android). */
+.focus-ring {
+  transform: translate(-50%, -50%);
+  /* A dark edge inside and out, so the accent ring still shows on a bright
+     or same-coloured fabric (review, 6 Dec: lime on a yellow print). */
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), inset 0 0 0 1px rgb(0 0 0 / 0.6);
+  animation: focus-ring 900ms ease-out forwards;
+}
+@keyframes focus-ring {
+  0% { transform: translate(-50%, -50%) scale(1.4); opacity: 0; }
+  20% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  75% { opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .focus-ring { animation: none; }
+}
+
 /* ===========================================================================
    Studio Bulk Add's camera square, in the 85dvh sheet (review, 5 Dec).
    26 rem at most, as before, and no taller than the sheet less its padding,
@@ -872,6 +966,13 @@ html.wp-open .wp-sheet-spacer {
    =========================================================================== */
 .bulk-camera-square {
   width: min(100%, 26rem, max(12rem, 85dvh - 3rem));
+}
+
+/* Classic's Bulk Add viewfinder (7 Dec): the square beside its buttons, as
+   Classic's single listing has it. Capped by the screen's height too, so on
+   a phone held sideways the whole square is in view with Take beside it. */
+.bulk-camera-classic {
+  max-width: min(26rem, max(8rem, 80dvh - 6rem));
 }
 
 /* ===========================================================================
@@ -966,3 +1067,4 @@ html.wp-open .wp-sheet-spacer {
     overflow: visible;
   }
 }
+

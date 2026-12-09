@@ -91,6 +91,9 @@ var WRITE_ACTIONS = {
   // doing that at once would each compare against a price the other is about
   // to replace.
   setPrice: 1,
+  // Read, compare with what the phone showed, write every listed row of the
+  // variation. Two phones correcting one cost must not interleave.
+  setCost: 1,
   // Hands out a number two phones must never share. See reserveIdentifier_.
   reserveIdentifier: 1,
   // Rebuilds the product from a read, exactly as pushSku does; two at once
@@ -242,14 +245,14 @@ function handle_(e, method) {
     // burns the shop's daily allowance, while NOT retrying a busy one loses a
     // SKU mid-livestream.
 
-    // The listing filled up. Singapore allows 100 variations per product, so a
-    // long factory run simply outgrows one; the client offers a continuation
-    // listing rather than showing an error.
+    // The listing filled up at its cap (maxSkusFor_: 150 tried, or the figure
+    // TikTok taught us for this shop), so a long factory run simply outgrows
+    // one; the client offers a continuation listing rather than an error.
     if (err && err.code === 'LISTING_FULL') {
       return json_({
         error: message, code: 'LISTING_FULL',
         product_id: err.listingId || '', sku_count: err.skuCount || 0,
-        max_skus: MAX_SKUS_PER_PRODUCT, next: 'start_new_listing'
+        max_skus: err.maxSkus || MAX_SKUS_PER_PRODUCT, next: 'start_new_listing'
       }, 409);
     }
 
@@ -419,11 +422,48 @@ function route_(action, params, body, user) {
 
     // Per-listing totals inside a window. The window applies to every line
     // item, so a listing used on two streams reports only the one asked about.
+    // Each listing carries its factory (Factories.gs) for the Orders screen's
+    // factory chips. Added after the summary's own cache, so a factory table
+    // edit shows within its ten minutes; and never a failure of the summary.
     case 'orderSummary':
-      return json_(orderSummary_(
+      return json_(summaryWithFactories_(orderSummary_(
         params.shop_id || body.shop_id,
         params.from_date || body.from_date, params.from_time || body.from_time,
         params.to_date || body.to_date, params.to_time || body.to_time
+      )));
+
+    // The shared factory table (the AWB data spreadsheet's Factories tab).
+    case 'factories':
+      return json_(factoriesForClient_());
+
+    /**
+     * One purchase order per factory (9 Dec). Not in WRITE_ACTIONS: the
+     * queue takes the script lock itself, for the milliseconds of a claim,
+     * never across a build. The client treats them as writes (a timeout is
+     * an unknown outcome, never replayed as a GET).
+     */
+    case 'queueFactoryExports':
+      return json_(queueFactoryExports_(
+        params.shop_id || body.shop_id,
+        {
+          from_date: params.from_date || body.from_date, from_time: params.from_time || body.from_time,
+          to_date: params.to_date || body.to_date, to_time: params.to_time || body.to_time
+        },
+        body.factories || (params.factories ? String(params.factories).split(',') : []),
+        requester_(user)
+      ));
+
+    case 'runNextExportJob':
+      return json_(runNextExportJob_(params.batch_id || body.batch_id || ''));
+
+    case 'exportBatchStatus':
+      return json_(exportBatchStatus_(params.batch_id || body.batch_id || '', params.shop_id || body.shop_id || ''));
+
+    case 'retryExportJobs':
+      return json_(retryExportJobs_(
+        params.batch_id || body.batch_id,
+        body.factories || (params.factories ? String(params.factories).split(',') : []),
+        requester_(user)
       ));
 
     // What each LIVE room has sold in the last few hours (29 Nov, for India:
@@ -442,6 +482,21 @@ function route_(action, params, body, user) {
         params.listing_id || body.listing_id,
         params.from_date || body.from_date, params.from_time || body.from_time,
         params.to_date || body.to_date, params.to_time || body.to_time
+      ));
+
+    /**
+     * The orders behind one variation (9 Dec). Anyone signed in sees order
+     * id, time, quantity and status; buyer name, TikTok nickname and phone
+     * are customer PII, fetched from TikTok on this request for ADMINS ONLY
+     * (a fresh role read, isAdminNow_) and never stored. See skuOrders_.
+     */
+    case 'skuOrders':
+      return json_(skuOrders_(
+        params.listing_id || body.listing_id,
+        params.sku_key || body.sku_key,
+        params.from_date || body.from_date, params.from_time || body.from_time,
+        params.to_date || body.to_date, params.to_time || body.to_time,
+        isAdminNow_(user)
       ));
 
     // The purchase order: one workbook, a summary and a sheet per listing,
@@ -497,6 +552,27 @@ function route_(action, params, body, user) {
         params.tiktok_sku_id || body.tiktok_sku_id,
         params.price || body.price,
         params.expected_before || body.expected_before,
+        user
+      ));
+
+    /**
+     * Set, change or clear one listed variation's unit cost. Ours alone: the
+     * SKUs tab and the Log, never TikTok. Absolute and checked against the
+     * cost the phone showed; see setVariationCost_. A blank `cost` clears
+     * it and a blank `expected_before` means "showed no cost": `'' || ''`
+     * is still '', while a field that never arrived is undefined, which
+     * setVariationCost_ refuses for the cost and reads as "no check" for the
+     * expected one.
+     */
+    case 'setCost':
+      return json_(setVariationCost_(
+        params.listing_id || body.listing_id,
+        params.identifier || body.identifier,
+        params.tiktok_sku_id || body.tiktok_sku_id,
+        params.cost || body.cost,
+        params.cost_currency || body.cost_currency,
+        params.expected_before || body.expected_before,
+        params.expected_currency || body.expected_currency,
         user
       ));
 

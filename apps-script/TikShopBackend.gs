@@ -10710,7 +10710,8 @@ function summaryHeadRows_(shop, window, actor, cols, reconciliation) {
   var rows = [
     ['Purchase order \u2014 ' + shop.brand],
     [window],
-    ['Purchase cost: as typed for each variation, on its factory sheet (SGD or USD, never converted)'],
+    ['Purchase cost: as typed for each variation, on its factory sheet, with each listing\u2019s total ' +
+     'below (SGD and USD apart, never converted)'],
     ['Requested by ' + actor + ' on ' + sgtStamp_()],
     [netExplainer_(cols)],
     ['']
@@ -10800,16 +10801,63 @@ function summaryOrderCount_(chosen, summary) {
   return Object.keys(seen).length;
 }
 
-function summaryHeader_(cols) {
+function summaryHeader_(cols, currencies) {
   // The id is a link (HYPERLINK survives the xlsx conversion; a rich-text link
   // may not) and the URL is also written out in plain text, so it can be
   // copied from a phone or a printout where a link cannot be tapped.
   var head = ['Listing', 'TikTok listing ID', 'Listing URL', 'Orders']
-    .concat(tallyHeader_(cols));
+    .concat(tallyHeader_(cols))
+    .concat(summaryCostHeader_(currencies));
   return head;
 }
 
-function summaryRow_(cols, l) {
+/**
+ * The Summary's cost columns (Brien, 9 Dec: "the cost of goods columns are not
+ * showing in the exported Summary tab"). One column per currency, always SGD
+ * and USD — the same always-there rule as the factory sheet's — and never
+ * added together. Then how many variations that sold have no cost typed, so a
+ * part-costed listing's figure is not read as its whole cost.
+ */
+var SUMMARY_COST_CURRENCIES = ['SGD', 'USD'];
+var SUMMARY_UNCOSTED_LABEL = 'Sold variations with no cost';
+
+/**
+ * The currencies the Summary shows: SGD and USD always, plus any other one a
+ * cost in this export was recorded in. Only SGD and USD can be typed, but the
+ * SKUs tab can be edited by hand, and the factory sheet shows whatever is
+ * there — a currency the Summary had no column for would make the two
+ * disagree without saying so.
+ */
+function summaryCostCurrencies_(listingCosts) {
+  var extra = {};
+  (listingCosts || []).forEach(function (lc) {
+    Object.keys((lc || {}).by || {}).forEach(function (c) {
+      if (SUMMARY_COST_CURRENCIES.indexOf(c) < 0) extra[c] = 1;
+    });
+  });
+  return SUMMARY_COST_CURRENCIES.concat(Object.keys(extra).sort());
+}
+
+function summaryCostHeader_(currencies) {
+  return (currencies || SUMMARY_COST_CURRENCIES)
+    .map(function (c) { return 'Purchase cost (' + c + ')'; })
+    .concat([SUMMARY_UNCOSTED_LABEL]);
+}
+
+/**
+ * One listing's cost cells. `lc` is listingCost_ of the very rows its factory
+ * sheet writes, so the two cannot disagree; absent for a line with no listing
+ * id (no sheet, no variations, nothing to cost), which gets blanks.
+ */
+function summaryCostCells_(currencies, lc) {
+  var cur = currencies || SUMMARY_COST_CURRENCIES;
+  if (!lc) return cur.map(function () { return ''; }).concat(['']);
+  return cur.map(function (c) {
+    return Object.prototype.hasOwnProperty.call(lc.by, c) ? lc.by[c] : '';
+  }).concat([Number(lc.uncosted || 0)]);
+}
+
+function summaryRow_(cols, l, currencies, lc) {
   /**
    * Every identity cell is coerced to a string it is not.
    *
@@ -10824,12 +10872,28 @@ function summaryRow_(cols, l) {
                           : (id || 'Not attributed to a listing')),
     id ? listingLinkFormula_(id) : '', id ? listingUrl_(id) : '',
     Number(l.order_count || 0)
-  ].concat(tallyValues_(cols, l));
+  ].concat(tallyValues_(cols, l)).concat(summaryCostCells_(currencies, lc));
   return row;
 }
 
-function summaryTotalRow_(cols, totals, orderCount) {
-  return ['TOTAL', '', '', Number(orderCount || 0)].concat(tallyValues_(cols, totals));
+/**
+ * `listingCosts` are the per-listing cost figures already on the rows above,
+ * so each currency's TOTAL is the sum of its column — blank where no listing
+ * is costed in it, and never one currency added to another.
+ */
+function summaryTotalRow_(cols, totals, orderCount, currencies, listingCosts) {
+  var sum = { by: {}, uncosted: 0 };
+  var any = false;
+  (listingCosts || []).forEach(function (lc) {
+    if (!lc) return;
+    any = true;
+    Object.keys(lc.by).forEach(function (c) {
+      sum.by[c] = round2_((sum.by[c] || 0) + lc.by[c]);
+    });
+    sum.uncosted += Number(lc.uncosted || 0);
+  });
+  return ['TOTAL', '', '', Number(orderCount || 0)].concat(tallyValues_(cols, totals))
+    .concat(summaryCostCells_(currencies, any ? sum : null));
 }
 
 function itemHeader_(cols) {
@@ -10887,16 +10951,42 @@ function costRowIndex_(listingId, rows) {
  * one per currency in words. USD and SGD are never added together.
  */
 function costTotal_(rows) {
-  var byCurrency = {};
-  (rows || []).forEach(function (v) {
-    if (!v.cost_each && v.cost_each !== 0) return;
-    var c = v.cost_currency || 'SGD';
-    byCurrency[c] = round2_((byCurrency[c] || 0) + round2_(v.cost_each * Number(v.sold_units || 0)));
-  });
+  var byCurrency = listingCost_(rows).by;
   var currencies = Object.keys(byCurrency).sort();
   if (!currencies.length) return ['', '', ''];
   if (currencies.length === 1) return [currencies[0], '', byCurrency[currencies[0]]];
   return ['Mixed', '', currencies.map(function (c) { return c + ' ' + byCurrency[c].toFixed(2); }).join(' + ')];
+}
+
+/**
+ * A factory sheet's cost, per currency, from the rows it writes: each row's
+ * rounded "cost × net sold" summed, exactly as its TOTAL line shows it. Both
+ * that TOTAL (costTotal_) and the Summary read this, so they cannot differ.
+ *
+ * `uncosted` counts the variations that sold (net) with no cost typed — the
+ * ones missing from the figure. One costed at 0 is costed.
+ */
+function listingCost_(rows) {
+  var by = {};
+  var uncosted = 0;
+  (rows || []).forEach(function (v) {
+    if (!v.cost_each && v.cost_each !== 0) {
+      if (Number(v.sold_units || 0) > 0) uncosted++;
+      return;
+    }
+    var c = v.cost_currency || 'SGD';
+    by[c] = round2_((by[c] || 0) + round2_(v.cost_each * Number(v.sold_units || 0)));
+  });
+  return { by: by, uncosted: uncosted };
+}
+
+/** Puts each variation's typed cost (costIndex_) on it, for itemRow_. */
+function applyCosts_(variations, costs) {
+  (variations || []).forEach(function (v) {
+    var c = (costs || {})[String(v.seller_sku || '')];
+    if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; }
+  });
+  return variations;
 }
 
 /**
@@ -10983,6 +11073,25 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
   // that perform it can never describe different sheets.
   var sumCols = tallyColumns_(chosen);
 
+  /**
+   * Each listing's variations, costed, read ONCE and used for both its
+   * factory sheet and its Summary cost cells — so the Summary's cost for a
+   * listing is its factory sheet's TOTAL by construction, not by a second
+   * computation that happens to agree. A line with no listing id has no
+   * sheet and gets null (blank cost cells).
+   */
+  var details = chosen.map(function (l) {
+    if (!String(l.listing_id || '')) return null;
+    var detail = listingOrders_(l.listing_id, fromDate, fromTime, toDate, toTime);
+    // The cost typed when each variation was added, if any were. The cost
+    // columns are always written (Brien, 29 Nov: "cost columns i want it to
+    // always show moving forward"); a variation with none gets blank cells.
+    applyCosts_(detail.variations, costIndex_(l.listing_id));
+    return detail;
+  });
+  var listingCosts = details.map(function (d) { return d ? listingCost_(d.variations) : null; });
+  var costCurrencies = summaryCostCurrencies_(listingCosts);
+
   var temp = SpreadsheetApp.create('tikshop-orders-temp');
   try {
     var book = temp;
@@ -11002,8 +11111,10 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
     // The id is a link (HYPERLINK survives the xlsx conversion; a rich-text
     // link may not) and the URL is also written out in plain text, so it can
     // be copied from a phone or a printout where a link cannot be tapped.
-    var sumHeader = summaryHeader_(sumCols);
-    var sumRows = chosen.map(function (l) { return summaryRow_(sumCols, l); });
+    var sumHeader = summaryHeader_(sumCols, costCurrencies);
+    var sumRows = chosen.map(function (l, i) {
+      return summaryRow_(sumCols, l, costCurrencies, listingCosts[i]);
+    });
 
     var r0 = head.length + 1;
     sh.getRange(r0, 1, 1, sumHeader.length).setValues([sumHeader]).setFontWeight('bold');
@@ -11012,7 +11123,8 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
     // Totals from the source figures, not from row positions, so adding a
     // column here cannot silently sum the wrong one.
     var sumTotals = chosen.reduce(function (t, l) { return addTally_(t, l); }, emptyTally_());
-    var totalRow = summaryTotalRow_(sumCols, sumTotals, summaryOrderCount_(chosen, summary));
+    var totalRow = summaryTotalRow_(sumCols, sumTotals, summaryOrderCount_(chosen, summary),
+      costCurrencies, listingCosts);
     sh.getRange(r0 + 1 + sumRows.length, 1, 1, totalRow.length)
       .setValues([totalRow]).setFontWeight('bold');
 
@@ -11021,7 +11133,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
 
     // One sheet per listing: this is what a factory actually receives, and a
     // factory should not be handed another factory's figures.
-    chosen.forEach(function (l) {
+    chosen.forEach(function (l, li) {
       /**
        * Lines TikTok gave us with no listing id get a row on the Summary, and
        * no sheet of their own.
@@ -11037,7 +11149,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
           '" carry no listing id. They are on the Summary but have no sheet of their own.');
         return;
       }
-      var detail = listingOrders_(l.listing_id, fromDate, fromTime, toDate, toTime);
+      var detail = details[li];
       // Same hazard as the cells: a blank name must not become the string
       // "undefined" on the tab of a document a factory receives.
       var name = safeName_(String(l.product_name || l.listing_id || 'Listing'))
@@ -11048,14 +11160,7 @@ function exportOrders_(shopId, listingIds, fromDate, fromTime, toDate, toTime, a
       // listing's rows — a factory with no refunds is not shown a refund
       // column just because another factory in the same export had one.
       var itemCols = tallyColumns_(detail.variations);
-      // The cost typed when each variation was added, if any were. The cost
-      // columns are always written (Brien, 29 Nov: "cost columns i want it to
-      // always show moving forward"); a variation with none gets blank cells.
-      var costs = costIndex_(l.listing_id);
-      detail.variations.forEach(function (v) {
-        var c = costs[String(v.seller_sku || '')];
-        if (c) { v.cost_each = c.cost; v.cost_currency = c.currency; }
-      });
+      // Already costed above (applyCosts_), the same rows the Summary read.
       var itemHeader = itemHeader_(itemCols);
       var itemRows = detail.variations.map(function (v) {
         return itemRow_(itemCols, v);
@@ -14550,4 +14655,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'e8ace6f-dirty 2026-12-09';
+var BACKEND_BUILD = 'bf4b84b-dirty 2026-12-09';

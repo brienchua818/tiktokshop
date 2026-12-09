@@ -192,7 +192,8 @@ const sandbox = stubs + src + `
     tallyColumns_, tallyHeader_, tallyValues_, netExplainer_, TALLY_COLUMNS,
     summaryHeader_, summaryRow_, summaryTotalRow_, summaryOrderCount_,
     itemHeader_, itemRow_, itemTotalRow_, unitPriceOf_, summaryHeadRows_,
-    costIndex_, costTotal_, costFields_, validateCost_, setListingHidden_, addListing_,
+    costIndex_, costTotal_, listingCost_, applyCosts_, summaryCostCurrencies_,
+    SUMMARY_COST_CURRENCIES, SUMMARY_UNCOSTED_LABEL, costFields_, validateCost_, setListingHidden_, addListing_,
     ensureHeaders_, widenGrid_, __resetHeadersChecked: function () { HEADERS_CHECKED_ = {} },
     reserveIdentifier_,
     listingTopRows_, safeName_,
@@ -8865,6 +8866,134 @@ check('the cost columns are always on the factory sheet, blank when nothing is c
   const tot2 = gs.itemTotalRow_(cols2, gs.addTally_(gs.addTally_(gs.emptyTally_(), CLEAN), MESSY), [CLEAN, costed])
   eq(tot2.slice(-3), ['SGD', '', 3])
   eq(tot2.length, gs.itemHeader_(cols2).length)
+})
+
+// ---------------------------------------------------------------------------
+// The Summary carries each listing's cost of goods too (Brien, 9 Dec: "the
+// cost of goods columns are not showing in the exported Summary tab"). Per
+// currency, never converted, always present, and equal to the factory sheet's
+// TOTAL because both are read from listingCost_ of the same costed rows.
+// ---------------------------------------------------------------------------
+console.log('\nthe Summary carries the cost of goods')
+
+const SUM_COST_HEAD = ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Sold variations with no cost']
+
+// One listing's variations, as listingOrders_ hands them to the export.
+function costVar(sku, sold, extra) {
+  return Object.assign(gs.emptyTally_(), {
+    seller_sku: sku, variation: sku, ordered_units: sold, sold_units: sold,
+    ordered_value: sold * 10, sold_value: sold * 10,
+  }, extra || {})
+}
+
+check('the Summary cost columns are always there, blank when nothing is costed', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  const cur = gs.summaryCostCurrencies_([])
+  eq(cur, ['SGD', 'USD'])
+  const head = gs.summaryHeader_(cols, cur)
+  eq(head.slice(-3), SUM_COST_HEAD)
+  eq(gs.summaryHeader_(cols).slice(-3), SUM_COST_HEAD, 'no currencies passed: still SGD and USD')
+  const lc = gs.listingCost_([costVar('A1', 2)])
+  const row = gs.summaryRow_(cols, CLEAN, cur, lc)
+  eq(row.slice(-3), ['', '', 1], 'nothing costed: blank figures, one sold variation without a cost')
+  eq(row.length, head.length)
+  const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 2, cur, [lc])
+  eq(tot.slice(-3), ['', '', 1])
+  eq(tot.length, head.length)
+})
+
+check("a listing's Summary cost equals its factory sheet's TOTAL", () => {
+  // Odd cents so per-row rounding matters: the Summary must sum the same
+  // rounded row figures the factory sheet shows, not re-derive them.
+  const vars = gs.applyCosts_([costVar('A1', 3), costVar('A2', 7), costVar('A3', 1)], {
+    A1: { cost: 1.335, currency: 'SGD' }, A2: { cost: 2.115, currency: 'SGD' },
+  })
+  const icols = gs.tallyColumns_(vars)
+  const itot = gs.itemTotalRow_(icols, vars.reduce((t, v) => gs.addTally_(t, v), gs.emptyTally_()), vars)
+  const r2 = (n) => Math.round(n * 100) / 100
+  const rowSum = vars.map((v) => gs.itemRow_(icols, v).slice(-1)[0])
+    .filter((x) => x !== '').reduce((a, b) => r2(a + b), 0)
+  eq(itot.slice(-1)[0], rowSum, 'factory TOTAL is the sum of its rows')
+  const lc = gs.listingCost_(vars)
+  const cur = gs.summaryCostCurrencies_([lc])
+  const srow = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, cur, lc)
+  eq(srow.slice(-3)[0], itot.slice(-1)[0], 'Summary SGD = factory sheet TOTAL')
+  eq(itot[itot.length - 3], 'SGD')
+  eq(srow.slice(-3)[1], '', 'no USD cost: blank')
+  eq(srow.slice(-1)[0], 1, 'A3 sold with no cost')
+})
+
+check('SGD and USD stay in separate Summary columns, never added', () => {
+  const vars = gs.applyCosts_([costVar('A1', 2), costVar('A2', 3)], {
+    A1: { cost: 4, currency: 'USD' }, A2: { cost: 2.5, currency: 'SGD' },
+  })
+  const lc = gs.listingCost_(vars)
+  eq(lc.by, { USD: 8, SGD: 7.5 })
+  const cur = gs.summaryCostCurrencies_([lc])
+  const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, cur, lc)
+  eq(row.slice(-3), [7.5, 8, 0])
+  // And the factory sheet says the same, in words.
+  eq(gs.costTotal_(vars), ['Mixed', '', 'SGD 7.50 + USD 8.00'])
+})
+
+check('uncosted variations are counted only when they sold', () => {
+  const vars = gs.applyCosts_([
+    costVar('A1', 2), costVar('A2', 0, { ordered_units: 2, cancelled_units: 2 }),
+    costVar('A3', 1), costVar('A4', 5),
+  ], { A4: { cost: 0, currency: 'SGD' } })
+  const lc = gs.listingCost_(vars)
+  eq(lc.uncosted, 2, 'A1 and A3 sold uncosted; A2 sold nothing; A4 is costed at 0')
+  eq(lc.by, { SGD: 0 }, 'a cost of 0 is a cost')
+  const row = gs.summaryRow_(gs.tallyColumns_([CLEAN]), CLEAN, gs.summaryCostCurrencies_([lc]), lc)
+  eq(row.slice(-3), [0, '', 2])
+})
+
+check('the Summary TOTAL sums each currency apart', () => {
+  const a = gs.listingCost_(gs.applyCosts_([costVar('A1', 2), costVar('A2', 1)],
+    { A1: { cost: 1.1, currency: 'SGD' } }))
+  const b = gs.listingCost_(gs.applyCosts_([costVar('B1', 3), costVar('B2', 2)],
+    { B1: { cost: 2.2, currency: 'SGD' }, B2: { cost: 5, currency: 'USD' } }))
+  const c = gs.listingCost_(gs.applyCosts_([costVar('C1', 4)], {}))
+  const cols = gs.tallyColumns_([CLEAN, MESSY])
+  const cur = gs.summaryCostCurrencies_([a, b, c])
+  const totals = gs.addTally_(gs.addTally_(gs.emptyTally_(), CLEAN), MESSY)
+  const tot = gs.summaryTotalRow_(cols, totals, 3, cur, [a, b, c])
+  eq(tot.slice(-3), [8.8, 10, 2], 'SGD 2.20 + 6.60, USD 10, A2 and C1 uncosted')
+  eq(tot.length, gs.summaryHeader_(cols, cur).length)
+})
+
+check('a line with no listing id: blank cost cells, and the TOTAL still lines up', () => {
+  const cols = gs.tallyColumns_([CLEAN])
+  const a = gs.listingCost_(gs.applyCosts_([costVar('A1', 2)], { A1: { cost: 3, currency: 'USD' } }))
+  const listingCosts = [a, null]
+  const cur = gs.summaryCostCurrencies_(listingCosts)
+  const head = gs.summaryHeader_(cols, cur)
+  const orphan = Object.assign({}, CLEAN, { listing_id: '', product_name: 'Mystery' })
+  const row = gs.summaryRow_(cols, orphan, cur, null)
+  eq(row.slice(-3), ['', '', ''], 'no sheet, nothing to cost')
+  eq(row.length, head.length)
+  const tot = gs.summaryTotalRow_(cols, gs.addTally_(gs.emptyTally_(), CLEAN), 1, cur, listingCosts)
+  eq(tot.slice(-3), ['', 6, 0])
+  const onlyOrphans = gs.summaryTotalRow_(cols, gs.emptyTally_(), 0, cur, [null])
+  eq(onlyOrphans.slice(-3), ['', '', ''])
+  eq(onlyOrphans.length, head.length)
+})
+
+check('a hand-typed other currency gets its own Summary column, not dropped', () => {
+  const lc = gs.listingCost_(gs.applyCosts_([costVar('A1', 2)], { A1: { cost: 3, currency: 'EUR' } }))
+  const cur = gs.summaryCostCurrencies_([lc])
+  eq(cur, ['SGD', 'USD', 'EUR'])
+  const cols = gs.tallyColumns_([CLEAN])
+  eq(gs.summaryHeader_(cols, cur).slice(-4),
+    ['Purchase cost (SGD)', 'Purchase cost (USD)', 'Purchase cost (EUR)', 'Sold variations with no cost'])
+  eq(gs.summaryRow_(cols, CLEAN, cur, lc).slice(-4), ['', '', 6, 0])
+})
+
+check('the head block says the Summary carries the cost totals', () => {
+  const text = gs.summaryHeadRows_({ brand: 'HOUZE' }, 'w', 'brien', gs.tallyColumns_([CLEAN]), {})
+    .rows.map((r) => r[0]).join('\n')
+  eq(/each listing’s total below/.test(text), true, text)
+  eq(/never converted/.test(text), true, text)
 })
 
 

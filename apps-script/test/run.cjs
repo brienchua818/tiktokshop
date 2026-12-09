@@ -9171,6 +9171,9 @@ const PRICE_CASES = [
       try { gs.restoreVariation_('P1', 'K3', 1, user) } catch (e) { err = gs.codeOf_(e) }
       eq(err, 'TS-PRD-36')
       eq(tt.writes.length, 0)
+      // And the Removed tab does not offer the Restore it would refuse.
+      const removed = gs.__lookup('removedVariations_')('P1')
+      eq(removed.variants.map((v) => [v.identifier, v.restorable]), [['K3', false]])
     })
   }
 }

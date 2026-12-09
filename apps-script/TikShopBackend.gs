@@ -4479,8 +4479,14 @@ function removedVariations_(listingId, limit) {
         created_at: isoOf_(r.created_at),
         created_by: String(r.created_by || ''),
         removed_at: isoOf_(r.removed_at),
-        /** Enough recorded to put it back. See restoreVariation_. */
-        restorable: Boolean(String(r.price || '') && String(r.identifier || '')),
+        /**
+         * Enough recorded to put it back. See restoreVariation_, which refuses
+         * a row with no photo uri (TS-PRD-36): such a row (a Seller Center
+         * variation given a row by the seedSkuCosts one-off) offers no Restore
+         * the backend would only turn down.
+         */
+        restorable: Boolean(String(r.price || '') && String(r.identifier || '') &&
+          String(r.tiktok_image_uri || '')),
         state: 'removed',
         buyable: false,
         on_tiktok: false,
@@ -15442,4 +15448,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'b42be43-dirty 2026-12-09';
+var BACKEND_BUILD = '366e273-dirty 2026-12-09';

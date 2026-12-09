@@ -182,7 +182,36 @@ const REPLIES = {
   listingOrders: {
     listing_id: '1734903629786286062', from: '2026-09-04 00:00', to: '2026-09-07 23:59',
     order_count: 43, total_units: 50, total_revenue: 2114.75,
-    variations: [{ sku_id: '1', seller_sku: 'F20', variation: 'F20-Segretto cast iron RED', sku_image: '', units: 8, unsold_units: 1, revenue: 696, price: '87' }],
+    // The per-SKU summary (9 Dec): a USD cost, a CNY cost, none typed, and
+    // cancelled, refunded and awaiting-payment units, so every column and the
+    // "no cost" and "pending" states are drawn. Invented figures.
+    variations: [
+      { sku_id: '1', key: '1', seller_sku: 'F20', variation: 'F20-Segretto cast iron RED', sku_image: '', units: 8, unsold_units: 2, revenue: 696, price: '87',
+        ordered_units: 12, ordered_value: 1044, sold_units: 8, sold_value: 696, cancelled_units: 2, cancelled_value: 174, unpaid_units: 1, unpaid_value: 87,
+        refunded_units: 1, refunded_value: 87, at_risk_units: 1, at_risk_value: 87, held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+        sold_prices: [[87, 8]], unit_cost: 24.5, unit_cost_currency: 'USD' },
+      { sku_id: '2', key: '2', seller_sku: 'F21', variation: 'F21-Segretto cast iron Marble White with lid, extra large', sku_image: '', units: 30, unsold_units: 0, revenue: 1258.75, price: '42',
+        ordered_units: 30, ordered_value: 1258.75, sold_units: 30, sold_value: 1258.75, cancelled_units: 0, cancelled_value: 0, unpaid_units: 0, unpaid_value: 0,
+        refunded_units: 0, refunded_value: 0, at_risk_units: 0, at_risk_value: 0, held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+        sold_prices: [[39.88, 10], [42.88, 20]], unit_cost: 61.6, unit_cost_currency: 'CNY' },
+      { sku_id: '3', key: '3', seller_sku: 'F22', variation: 'F22-Trivet', sku_image: '', units: 12, unsold_units: 0, revenue: 160, price: '13.33',
+        ordered_units: 12, ordered_value: 160, sold_units: 12, sold_value: 160, cancelled_units: 0, cancelled_value: 0, unpaid_units: 0, unpaid_value: 0,
+        refunded_units: 0, refunded_value: 0, at_risk_units: 0, at_risk_value: 0, held_units: 0, held_value: 0, unknown_units: 0, unknown_value: 0,
+        sold_prices: [[13.33, 12]], unit_cost: null, unit_cost_currency: '' },
+    ],
+  },
+  // The orders behind a SKU, as an admin sees them: invented buyers, one
+  // masked by TikTok and one with nothing returned.
+  skuOrders: {
+    listing_id: '1734903629786286062', key: '1', buyers: 'shown',
+    orders: [
+      { order_id: '580000000000000201', created_at_sgt: '2026-09-04 14:48', created_epoch: 3, qty: 2, value: 174, status: 'AWAITING_SHIPMENT', outcomes: { sold: 2 },
+        buyer: { name: 'Audit Buyer Alpha', username: 'audit_buyer_alpha', phone: '(+65)9000-0001' } },
+      { order_id: '580000000000000202', created_at_sgt: '2026-09-04 14:30', created_epoch: 2, qty: 1, value: 87, status: 'DELIVERED', outcomes: { refunded: 1 },
+        buyer: { name: 'A***a', username: 'audit_b', phone: '(+65)9***01' } },
+      { order_id: '580000000000000203', created_at_sgt: '2026-09-04 14:10', created_epoch: 1, qty: 1, value: 87, status: 'UNPAID', outcomes: { 'awaiting payment': 1 },
+        buyer: { name: '', username: '', phone: '' } },
+    ],
   },
   syncOrders: { orders: 50, items: 59, from: '2026-09-04', to: '2026-09-07' },
   // The live sales pill in the header (29 Nov): this phone's LIVE, another
@@ -928,6 +957,111 @@ const TRAPPED = () => {
   }
 }
 
+/**
+ * Orders: the per-SKU summary under an opened listing (Brien, 9 Dec).
+ * From 768px a table of nine columns that fits without scrolling sideways
+ * (iPad 834 portrait included); below it a card per SKU with seven figures.
+ * No figure cut off, 44px targets on a touch screen. Opening a SKU asks the
+ * backend once (skuOrders) and shows its orders, each with Copy ID, Copy
+ * phone where TikTok gave a phone, and "hidden by TikTok" where it gave
+ * nothing; no two controls overlap. Run in the sweep and at 320 and 744.
+ */
+async function skuSummaryCheck(page, device, asked, issues, shot) {
+    const opener = page.locator('li:has([role="checkbox"]) button[aria-expanded]').first()
+    await opener.click()
+    await page.waitForSelector('[data-sku-summary]', { timeout: 5000 }).catch(() => {})
+    const sum = await page.evaluate((touch) => {
+      const found = []
+      const root = document.querySelector('[data-sku-summary]')
+      if (!root) return { issues: ['the listing opened with no per-SKU summary'] }
+      const wide = window.innerWidth >= 768
+      const table = root.querySelector('[data-sku-table]')
+      const cards = root.querySelector('[data-sku-cards]')
+      if (wide && !table) found.push(`no per-SKU table at ${window.innerWidth}px`)
+      if (!wide && !cards) found.push(`no per-SKU cards at ${window.innerWidth}px`)
+      if (table && cards) found.push('table and cards both drawn')
+      if (document.documentElement.scrollWidth > window.innerWidth + 1) found.push(`the page scrolls sideways (${document.documentElement.scrollWidth} > ${window.innerWidth})`)
+      const cut = (n) => n.scrollWidth > n.clientWidth + 1
+      if (table) {
+        const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim())
+        const want = ['SKU', 'Cost S$', 'Total', 'Cxl | Ret', 'Net', 'Price', 'Revenue S$', 'Profit S$', 'Orders']
+        if (heads.join('|') !== want.join('|')) found.push(`table heads ${JSON.stringify(heads)}`)
+        for (const th of table.querySelectorAll('thead th[scope="col"]')) if (!th.getAttribute('title')) found.push(`column "${th.textContent}" has no explanation`)
+        const box = table.parentElement.getBoundingClientRect()
+        const t = table.getBoundingClientRect()
+        if (t.right > box.right + 1 || t.right > window.innerWidth) found.push(`the table is wider than its card (${Math.round(t.right)} > ${Math.round(box.right)})`)
+        for (const td of table.querySelectorAll('tbody tr[data-sku-row] td, tfoot td')) {
+          if (cut(td) || [...td.querySelectorAll('span')].some((x) => getComputedStyle(x).textOverflow !== 'ellipsis' && cut(x))) found.push(`table figure cut off: "${td.textContent}"`)
+        }
+        if (table.querySelectorAll('tbody tr[data-sku-row]').length < 3) found.push('fewer table rows than variations')
+        if (!table.querySelector('tfoot [data-sku-totals]')) found.push('no totals line')
+      }
+      if (cards) {
+        for (const c of cards.querySelectorAll('[data-sku-row]')) {
+          const cells = c.querySelectorAll('dl > div')
+          if (cells.length !== 7) found.push(`a SKU card has ${cells.length} figures, not 7`)
+          for (const dd of c.querySelectorAll('dd')) if (cut(dd)) found.push(`card figure cut off: "${dd.textContent}" (${dd.scrollWidth} > ${dd.clientWidth})`)
+          const r = c.getBoundingClientRect()
+          if (r.right > window.innerWidth) found.push('a SKU card runs off screen')
+        }
+        if (!cards.querySelector('[data-sku-totals]')) found.push('no totals card')
+      }
+      for (const b of root.querySelectorAll('button[aria-label^="Orders for "]')) {
+        const r = b.getBoundingClientRect()
+        if (touch && r.height < 43.5) found.push(`"${b.getAttribute('aria-label')}" is ${Math.round(r.height)}px tall, under 44`)
+      }
+      if (!root.querySelector('[data-sku-legend]')) found.push('no legend for the columns')
+      return { issues: found }
+    }, device.touch)
+    sum.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
+
+    const askedBefore = asked.length
+    await page.locator('[data-sku-summary] button[aria-label^="Orders for "]').first().click()
+    await page.waitForSelector('[data-sku-orders]', { timeout: 5000 }).catch(() => {})
+    const skuAsks = asked.slice(askedBefore).filter((a) => a === 'skuOrders').length
+    if (skuAsks !== 1) issues.push(`Orders per-SKU: opening a SKU asked skuOrders ${skuAsks} times, not once`)
+    const ord = await page.evaluate((touch) => {
+      const found = []
+      const panel = document.querySelector('[data-sku-orders]')
+      if (!panel) return { issues: ['a SKU opened with no orders'] }
+      const lines = [...panel.querySelectorAll('[data-order]')]
+      if (lines.length !== 3) found.push(`${lines.length} order lines, not 3`)
+      const ids = panel.querySelectorAll('button[aria-label^="Copy order ID "]')
+      const phones = panel.querySelectorAll('button[aria-label^="Copy phone "]')
+      if (ids.length !== 3) found.push(`${ids.length} Copy ID buttons for 3 orders`)
+      if (phones.length !== 2) found.push(`${phones.length} Copy phone buttons for 2 phones`)
+      if (!/hidden by TikTok/.test(panel.textContent)) found.push('a blank buyer field does not say "hidden by TikTok"')
+      const buttons = [...panel.querySelectorAll('button')]
+      const rects = buttons.map((b) => b.getBoundingClientRect())
+      rects.forEach((r, i) => {
+        if (touch && (r.width < 43.5 || r.height < 43.5)) found.push(`"${buttons[i].textContent}" is ${Math.round(r.width)}x${Math.round(r.height)}, under 44px`)
+        if (r.right > window.innerWidth + 0.5 || r.left < 0) found.push(`"${buttons[i].textContent}" is off screen`)
+        for (let j = i + 1; j < rects.length; j++) {
+          const o = rects[j]
+          if (r.left < o.right - 0.5 && o.left < r.right - 0.5 && r.top < o.bottom - 0.5 && o.top < r.bottom - 0.5) found.push(`"${buttons[i].textContent}" overlaps "${buttons[j].textContent}"`)
+        }
+      })
+      for (const line of lines) {
+        const r = line.getBoundingClientRect()
+        if (r.right > window.innerWidth + 0.5) found.push(`order ${line.getAttribute('data-order')} runs off screen`)
+        const id = line.querySelector('.font-mono')
+        const ir = id?.getBoundingClientRect()
+        for (const b of line.querySelectorAll('button')) {
+          const br = b.getBoundingClientRect()
+          if (ir && ir.right > br.left + 0.5 && br.right > ir.left + 0.5 && ir.bottom > br.top + 0.5 && br.bottom > ir.top + 0.5) found.push(`order ID ${id.textContent} is drawn under "${b.textContent}"`)
+        }
+        if (id && (id.scrollWidth > id.clientWidth + 1 || id.textContent !== line.getAttribute('data-order'))) found.push(`order ID ${line.getAttribute('data-order')} is cut short`)
+      }
+      return { issues: found }
+    }, device.touch)
+    ord.issues.forEach((i) => issues.push(`Orders per-SKU: ${i}`))
+    if (shot) await page.screenshot({ path: shot, fullPage: true }).catch(() => {})
+    // Closed again, so the sweep below starts from the page as it loaded.
+    await page.locator('[data-sku-summary] button[aria-label^="Orders for "]').first().click()
+    await opener.click()
+    await page.waitForTimeout(200)
+}
+
 let failures = 0
 let clicked = 0
 let checked = 0
@@ -1168,6 +1302,8 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
           await page.waitForTimeout(1600)
         }
       }
+
+      if (screen.id === 'orders') await skuSummaryCheck(page, device, asked, issues, SHOTS ? `${OUT}/orders-sku-${look}${theme}-${device.name.replace(/\s+/g, '-')}.png` : '')
 
       if (screen.id === 'more-about') {
         const about = await page.locator('[data-testid="about-version"]').textContent().catch(() => null)
@@ -2291,6 +2427,64 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         console.log(`ok   ${label}: editor shows the cost on record, clear is offered, one setCost with what the sheet showed`)
       }
       await context.close()
+    }
+  }
+}
+
+/**
+ * The per-SKU summary at the widths the main sweep does not visit: a 320px
+ * phone and an iPad mini (744, just under the table's 768). Both looks, both
+ * themes. SKU_SHOTS=<dir> also saves iPhone 393 and iPad 834 at scale 2 with
+ * a listing and a SKU open, for looking at.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'orders' || ONLY === 'sku')) {
+  const SKU_SHOTS = process.env.SKU_SHOTS || ''
+  const devices = [
+    { name: 'Phone 320', width: 320, height: 568, touch: true },
+    { name: 'iPad mini', width: 744, height: 1133, touch: true },
+    ...(SKU_SHOTS ? [{ name: 'iPhone 15', width: 393, height: 852, touch: true }, { name: 'iPad Pro 11', width: 834, height: 1194, touch: true }] : []),
+  ]
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'day']) {
+      for (const device of devices) {
+        const label = `sku ${look}/${theme}/${device.name}`
+        const issues = []
+        const asked = []
+        const context = await browser.newContext({ viewport: { width: device.width, height: device.height }, deviceScaleFactor: SKU_SHOTS ? 2 : 1, hasTouch: true, isMobile: true })
+        await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `http://localhost:${PORT}` }).catch(() => {})
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          asked.push(action)
+          const body = REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, t]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', t)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        try {
+          await page.goto(`http://localhost:${PORT}/orders`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(500)
+          const shot = SKU_SHOTS && (device.width === 393 || device.width === 834)
+            ? `${SKU_SHOTS}/orders-sku-${look}-${theme}-${device.width}.png` : ''
+          // The shot is taken with the SKU open: the check closes it after.
+          await skuSummaryCheck(page, device, asked, issues, shot)
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: per-SKU ${device.width >= 768 ? 'table' : 'cards'} whole, one skuOrders per SKU opened, Copy ID and phone`)
+        }
+        await context.close()
+      }
     }
   }
 }

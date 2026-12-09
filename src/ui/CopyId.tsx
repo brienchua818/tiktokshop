@@ -44,10 +44,13 @@ export default function CopyId({
   id,
   label = 'TikTok ID',
   inline = false,
+  word: idle = 'Copy',
 }: {
   id: string
   label?: string
   inline?: boolean
+  /** The word on the button before it is pressed: "Copy ID", "Copy phone" where two sit together. */
+  word?: string
 }) {
   const [done, setDone] = useState(false)
   async function copy() {
@@ -56,7 +59,7 @@ export default function CopyId({
       setTimeout(() => setDone(false), 1500)
     }
   }
-  const word = done ? 'Copied' : 'Copy'
+  const word = done ? 'Copied' : idle
   return (
     <button
       type="button"

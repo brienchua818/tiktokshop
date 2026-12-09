@@ -57,14 +57,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:777 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:784 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:801 | No such user: |
+| `TS-API-01` | Api.gs:792 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:799 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:816 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:780 | No email given, so there is nobody to change. |
+| `TS-API-05` | Api.gs:795 | No email given, so there is nobody to change. |
 | `TS-API-06` | Api.gs:179 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:688 | Client upload trouble: |
-| `TS-API-08` | Api.gs:668 | clientLog needs a list of entries. |
+| `TS-API-07` | Api.gs:703 | Client upload trouble: |
+| `TS-API-08` | Api.gs:683 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-CST-01` | Product.gs:3938 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
 | `TS-CST-02` | Product.gs:3944 | Cost not saved: Nothing was changed. |
@@ -151,29 +151,33 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-ORD-05` | Orders.gs:134 | The end of the range is before its start. |
 | `TS-ORD-06` | Orders.gs:150 | TikTok returned order(s) outside the requested window (for example ). The date filter is not being applied, so nothing was saved. Tell Brien. |
 | `TS-ORD-07` | Orders.gs:876 | seller_sku lookup: could not read listing : [ ] |
-| `TS-ORD-08` | Orders.gs:2310 | order line(s) have no identifier from any source ( ) |
-| `TS-ORD-20` | Orders.gs:1263 | Sales cache unavailable: |
-| `TS-ORD-21` | Orders.gs:1271 | Could not cache sales for : |
+| `TS-ORD-08` | Orders.gs:2492 | order line(s) have no identifier from any source ( ) |
+| `TS-ORD-20` | Orders.gs:1278 | Sales cache unavailable: |
+| `TS-ORD-21` | Orders.gs:1286 | Could not cache sales for : |
 | `TS-ORD-22` | Product.gs:1035 | Could not read sales for : |
-| `TS-ORD-23` | Orders.gs:2067 | Background sync could not read its activity marks: |
-| `TS-ORD-24` | Orders.gs:2228 | Background sync failed for : |
-| `TS-ORD-25` | Orders.gs:2121 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
+| `TS-ORD-23` | Orders.gs:2249 | Background sync could not read its activity marks: |
+| `TS-ORD-24` | Orders.gs:2410 | Background sync failed for : |
+| `TS-ORD-25` | Orders.gs:2303 | : update_time filter not applied ( order(s) more than s older than the query\'s lower bound). Falling back to creation time. |
 | `TS-ORD-26` | Orders.gs:1020 | Order line statuses this app does not recognise on : , . They are NOT counted as sold. Add them to LINE_STATUS_MEANING once their meaning is confirmed. |
 | `TS-ORD-27` | Orders.gs:982 | order line(s) on carry no creation time, so they are counted in every window rather than none. |
-| `TS-ORD-28` | Orders.gs:2397 | Could not read returns: |
-| `TS-ORD-29` | Orders.gs:2477 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
-| `TS-ORD-30` | Orders.gs:2223 |  |
-| `TS-ORD-31` | Orders.gs:1510 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
-| `TS-ORD-32` | Orders.gs:2564 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
+| `TS-ORD-28` | Orders.gs:2579 | Could not read returns: |
+| `TS-ORD-29` | Orders.gs:2659 | : more than returns changed since ; stopping and keeping what was read. The watermark is NOT advanced, so the rest is read on the next run. |
+| `TS-ORD-30` | Orders.gs:2405 |  |
+| `TS-ORD-31` | Orders.gs:1692 | SYNC_EVERY_MINUTES is , which Apps Script will refuse. It must be one of , . |
+| `TS-ORD-32` | Orders.gs:2746 | : recorded order(s) are not in TikTok\'s list for this window, carrying unit(s) still counted as sold. They may have been cancelled and dropped, or may simply be absent from this response — check before paying on them. O… |
 | `TS-ORD-33` | Orders.gs:333 | Order line statuses this app does not recognise in this window: , . They are NOT counted as sold, so the orders screen and the export short by their units rather than overpaying. Add them to LINE_STATUS_MEANING once thei… |
-| `TS-ORD-34` | Orders.gs:1996 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
-| `TS-ORD-35` | Orders.gs:1957 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
-| `TS-ORD-36` | Orders.gs:1913 | : order(s) left out of the sync memo, which is capped at characters. They may be written once more. |
-| `TS-ORD-37` | Orders.gs:1927 | : the order scan\'s page token is characters, too long to save; the next run starts the scan again. |
-| `TS-ORD-38` | Orders.gs:2196 | : return(s) left out of the returns memo, which is capped at characters. They may be written once more. |
+| `TS-ORD-34` | Orders.gs:2178 | : more orders changed than one run can read. Stopped at minutes with everything read so far written; the next run . |
+| `TS-ORD-35` | Orders.gs:2139 | : could not resume the saved order scan, so it starts again from the watermark. Reason: |
+| `TS-ORD-36` | Orders.gs:2095 | : order(s) left out of the sync memo, which is capped at characters. They may be written once more. |
+| `TS-ORD-37` | Orders.gs:2109 | : the order scan\'s page token is characters, too long to save; the next run starts the scan again. |
+| `TS-ORD-38` | Orders.gs:2378 | : return(s) left out of the returns memo, which is capped at characters. They may be written once more. |
 | `TS-ORD-39` | Orders.gs:579 | Live sales: unknown shop " ". |
 | `TS-ORD-40` | Orders.gs:602 | Live sales cache unavailable: |
 | `TS-ORD-41` | Orders.gs:624 | Could not cache live sales for : |
+| `TS-ORD-42` | Orders.gs:1405 | No listing given, so there are no orders to show. |
+| `TS-ORD-43` | Orders.gs:1406 | No variation given, so there are no orders to show. |
+| `TS-ORD-44` | Orders.gs:1493 | Buyer details could not be fetched for order(s): the request failed. |
+| `TS-ORD-45` | Orders.gs:1499 | TikTok refused buyer details for order(s) (TikTok ). |
 | `TS-PRC-01` | Product.gs:3747 | A price change needs a listing and a variation. |
 | `TS-PRC-02` | Product.gs:3750 |  |
 | `TS-PRC-03` | Product.gs:3762 | Unknown listing: |

@@ -1022,7 +1022,7 @@ function variationSales_(listingId, fromEpoch, toEpoch, known_) {
       'LINE_STATUS_MEANING once their meaning is confirmed.');
   }
 
-  return { byVariation: byVariation, items: items };
+  return { byVariation: byVariation, items: items, refunds: refunds };
 }
 
 /**
@@ -1163,6 +1163,17 @@ function groupVariationSales_(items, refunds) {
       fresh.variation = String(r.variation || '');
       fresh.sku_image = String(r.sku_image || '');
       fresh.price = String(r.sale_price || '');
+      // The key this row was grouped on, so the screen can ask for the orders
+      // behind exactly this row (skuOrders_) without re-deriving it.
+      fresh.key = key;
+      /**
+       * Net-sold units by the price each was sold at (9 Dec, the per-SKU
+       * profit on the Orders screen). Profit is worked out per unit at its
+       * own price, as the Profit tab works one sale out — the cashback cap is
+       * per item, so the average price would give a different answer. Only
+       * units addLine_ counts as sold; the rest earned nothing.
+       */
+      fresh.sold_prices = {};
       byVariation[key] = fresh;
     }
     var g = byVariation[key];
@@ -1171,7 +1182,11 @@ function groupVariationSales_(items, refunds) {
     // One rule, one place. Quantity handling, the four-way status table and
     // the refund override all live in addLine_ — see the note on emptyTally_
     // for why this is no longer a loop with its own arithmetic.
-    addLine_(g, r, refunds);
+    var soldBefore = g.sold_units;
+    if (addLine_(g, r, refunds) === 'sold') {
+      var at = String(round2_(Number(r.sale_price || 0)));
+      g.sold_prices[at] = (g.sold_prices[at] || 0) + (g.sold_units - soldBefore);
+    }
   });
   Object.keys(byVariation).forEach(function (k) { withLegacyNames_(byVariation[k]); });
   return byVariation;
@@ -1300,9 +1315,11 @@ function listingOrders_(listingId, fromDate, fromTime, toDate, toTime) {
   var grouped = variationSales_(listingId, fromEpoch, toEpoch);
   var items = grouped.items;
   var byVariation = grouped.byVariation;
-  var current = currentIdentifiers_(listSkus_(listingId));
+  var skuRows = listSkus_(listingId);
+  var current = currentIdentifiers_(skuRows);
+  var costs = costIndex_(listingId, skuRows);
   var rows = Object.keys(byVariation).map(function (k) {
-    return withCurrentIdentifier_(roundTally_(byVariation[k]), current);
+    return withUnitCost_(withCurrentIdentifier_(roundTally_(byVariation[k]), current), costs, current);
   }).sort(function (a, b) {
     // Identifier order, so the export reads in the order the stream ran.
     return String(a.seller_sku).localeCompare(String(b.seller_sku), 'en', { numeric: true });
@@ -1331,6 +1348,171 @@ function listingOrders_(listingId, fromDate, fromTime, toDate, toTime) {
     total_revenue: totals.sold_value,
     totals: totals
   };
+}
+
+/**
+ * The cost typed on a variation, as typed (9 Dec, the per-SKU summary on the
+ * Orders screen): `unit_cost` and `unit_cost_currency` ('SGD', 'USD', 'CNY'),
+ * or null and '' when none is on record.
+ *
+ * NOT converted here. The app has one rate source, RATES in
+ * src/profit/calc.ts, and the screen converts there with the same function the
+ * Profit tab uses (toSgd), so the two can never disagree about what a US$ or a
+ * CN¥ is worth. The backend keeps currencies apart, as the purchase order does.
+ *
+ * Found by the row's identifier, then by its TikTok sku id — the same order
+ * attachCostTotals_ uses, so a variation renamed since it sold (JP6 -> F6)
+ * still finds its cost. `sold_prices` leaves as [[price, units], ...] sorted
+ * by price, since an object keyed by "12.5" is awkward to type.
+ */
+function withUnitCost_(v, costs, current) {
+  var c = (costs || {})[String(v.seller_sku || '')] ||
+    (v.sku_id && current && current[String(v.sku_id)] ? (costs || {})[current[String(v.sku_id)]] : null);
+  v.unit_cost = c ? Number(c.cost) : null;
+  v.unit_cost_currency = c ? costCurrency_(c.currency) : '';
+  var prices = v.sold_prices || {};
+  v.sold_prices = Object.keys(prices).map(function (p) { return [Number(p), prices[p]]; })
+    .filter(function (pair) { return pair[1] > 0; })
+    .sort(function (a, b) { return a[0] - b[0]; });
+  return v;
+}
+
+/** Get Order Detail takes one to 50 ids (TikTok doc 650aa8ccc16ffe02b8f167a0). */
+var ORDER_DETAIL_BATCH = 50;
+/** Buyer details are fetched for at most this many orders per opened SKU: four calls, sent at once. */
+var SKU_ORDERS_DETAIL_MAX = 200;
+
+/**
+ * The orders behind one variation of one listing, inside the window (Brien,
+ * 9 Dec: "further expand on each sku/variation, so that we can see the
+ * specific orders ID, customer name, user name, contact number").
+ *
+ * `skuKey` is the variation's `key` from listingOrders_. Every line is
+ * counted by addLine_, the one rule, so a row's outcome here is the bucket it
+ * was counted in above it. Lines are grouped per order: buying three of a SKU
+ * is three line items in one order.
+ *
+ * BUYER DETAILS ARE CUSTOMER PII, and handled as such:
+ *  - only when `withBuyers` (the caller checked isAdminNow_ — route_ does),
+ *  - fetched from TikTok on demand, on the request that shows them, and
+ *    returned in the reply only. Never written to a tab, the Log, the cache,
+ *    a warning or an error message: buyerDetails_ returns them and nothing
+ *    else touches them.
+ *  - TikTok masks the name and phone for platform-shipped orders and sends no
+ *    address for UNPAID / ON_HOLD ones. What it returns is shown as returned.
+ */
+function skuOrders_(listingId, skuKey, fromDate, fromTime, toDate, toTime, withBuyers) {
+  if (!listingId) throw fail_('TS-ORD-42', 'No listing given, so there are no orders to show.');
+  if (!skuKey) throw fail_('TS-ORD-43', 'No variation given, so there are no orders to show.');
+  var fromEpoch = sgtEpoch_(fromDate, fromTime || '00:00');
+  var toEpoch = sgtEndEpoch_(toDate, toTime);
+  var got = variationSales_(listingId, fromEpoch, toEpoch);
+  var mine = got.items.filter(function (r) {
+    return String(r.sku_id || r.seller_sku || r.variation || '?') === String(skuKey);
+  });
+  var orders = skuOrderRows_(mine, got.refunds);
+  var out = {
+    listing_id: String(listingId),
+    key: String(skuKey),
+    orders: orders,
+    buyers: withBuyers ? 'shown' : 'admins only'
+  };
+  if (!withBuyers || !orders.length) return out;
+
+  var shopId = String(mine[0].shop_id || '');
+  var ids = orders.map(function (o) { return o.order_id; });
+  var asked = ids.slice(0, SKU_ORDERS_DETAIL_MAX);
+  var found = buyerDetails_(shopId, asked);
+  orders.forEach(function (o) {
+    if (found.byId[o.order_id]) o.buyer = found.byId[o.order_id];
+    else if (asked.indexOf(o.order_id) < 0) o.buyer_missing = 'Not fetched: only the newest ' + SKU_ORDERS_DETAIL_MAX + ' orders are looked up.';
+    else o.buyer_missing = found.failed[o.order_id] || 'TikTok returned no detail for this order.';
+  });
+  return out;
+}
+
+/**
+ * Order lines to one row per order, newest first. Pure, so it can be tested.
+ * `outcomes` counts units by the bucket addLine_ put them in, in the screen's
+ * words: sold, cancelled, awaiting payment, refunded, returning, on hold,
+ * unconfirmed.
+ */
+function skuOrderRows_(lines, refunds) {
+  var words = { sold: 'sold', unsold: 'cancelled', unpaid: 'awaiting payment', refunded: 'refunded',
+    at_risk: 'returning', held: 'on hold', unknown: 'unconfirmed' };
+  var byOrder = {};
+  var order = [];
+  (lines || []).forEach(function (r) {
+    var id = String(r.order_id || '');
+    if (!byOrder[id]) {
+      byOrder[id] = { order_id: id, created_at_sgt: String(r.created_at_sgt || ''),
+        created_epoch: Number(r.created_epoch || 0), qty: 0, value: 0, statuses: {}, outcomes: {} };
+      order.push(id);
+    }
+    var o = byOrder[id];
+    var t = emptyTally_();
+    var meaning = addLine_(t, r, refunds);
+    o.qty += t.ordered_units;
+    o.value += t.ordered_value;
+    o.statuses[String(r.status || '(blank)')] = true;
+    var w = words[meaning] || 'unconfirmed';
+    o.outcomes[w] = (o.outcomes[w] || 0) + t.ordered_units;
+  });
+  return order.map(function (id) {
+    var o = byOrder[id];
+    o.value = round2_(o.value);
+    o.status = Object.keys(o.statuses).join(', ');
+    delete o.statuses;
+    return o;
+  }).sort(function (a, b) { return (b.created_epoch - a.created_epoch) || (a.order_id < b.order_id ? -1 : 1); });
+}
+
+/**
+ * Buyer name, TikTok nickname and phone per order, from Get Order Detail
+ * (GET /order/202309/orders?ids=, one to 50 ids a call; batches sent at once).
+ *
+ * Returns { byId: { id: { name, username, phone } }, failed: { id: reason } }
+ * and writes NOTHING: no tab, no cache, no Log row carries a buyer's details.
+ * A refused batch is warned about by code and order count only — TikTok's
+ * reason is kept for the screen, never logged, in case it ever echoes data.
+ * TikTok fails the whole batch when one id is not the shop's.
+ */
+function buyerDetails_(shopId, orderIds) {
+  var out = { byId: {}, failed: {} };
+  var ids = (orderIds || []).filter(function (x) { return /^\d+$/.test(String(x)); });
+  (orderIds || []).forEach(function (x) { if (ids.indexOf(x) < 0) out.failed[x] = 'Not a TikTok order id.'; });
+  if (!ids.length) return out;
+  var batches = [];
+  for (var i = 0; i < ids.length; i += ORDER_DETAIL_BATCH) batches.push(ids.slice(i, i + ORDER_DETAIL_BATCH));
+  var answers;
+  try {
+    answers = ttFetchAll_(batches.map(function (b) {
+      return ttRequest_(shopId, 'get', '/order/202309/orders', { ids: b.join(',') }, null);
+    }));
+  } catch (e) {
+    warn_('TS-ORD-44', 'Buyer details could not be fetched for ' + ids.length + ' order(s): the request failed.', shopId);
+    ids.forEach(function (id) { out.failed[id] = 'Could not reach TikTok [TS-ORD-44].'; });
+    return out;
+  }
+  answers.forEach(function (r, n) {
+    if (!r || r.code !== 0 || !r.data) {
+      warn_('TS-ORD-45', 'TikTok refused buyer details for ' + batches[n].length + ' order(s) (TikTok ' +
+        (r && r.code) + ').', shopId);
+      batches[n].forEach(function (id) {
+        out.failed[id] = 'TikTok refused the lookup (TikTok ' + (r && r.code) + ') [TS-ORD-45].';
+      });
+      return;
+    }
+    (r.data.orders || []).forEach(function (o) {
+      var a = o.recipient_address || {};
+      out.byId[String(o.id)] = {
+        name: String(a.name || ''),
+        username: String(o.buyer_nickname || ''),
+        phone: String(a.phone_number || '')
+      };
+    });
+  });
+  return out;
 }
 
 // ── the background sync ───────────────────────────────────────────────

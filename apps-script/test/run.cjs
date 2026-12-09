@@ -299,6 +299,7 @@ const sandbox = stubs + src + `
     // Live sales by LIVE room, and cost per listing on the Orders screen (29 Nov).
     liveSales_, liveSalesOf_, liveSalesHours_, LIVE_SALES_MAX_HOURS, LIVE_SALES_CACHE_TTL_S,
     attachCostTotals_, orderSummary_,
+    skuOrders_, skuOrderRows_, buyerDetails_, withUnitCost_, ORDER_DETAIL_BATCH, SKU_ORDERS_DETAIL_MAX,
     datedPhotoFolder_, savePhoto_, PHOTO_FOLDER_TTL_S, prefetchPhotos_, placePhoto_, EXPORT_PHOTO_BUDGET_MS, PHOTO_BATCH, logEvent_, warn_, pushedToday_, listListings_,
     clientLog_, clientLogLine_, CLIENT_LOG_MAX, CLIENT_LOG_EVERY_S, WRITE_ACTIONS, OPEN_ACTIONS,
     // The word pad (5 Dec).
@@ -3222,6 +3223,8 @@ function describe_backgroundSync() {
       return { code: 0, data: { return_orders: p.items, next_page_token: p.next } }
     }
     if (path.indexOf('/product/202309/products/') === 0 && st.product) return { code: 0, data: st.product }
+    // Get Order Detail, answered from what the request carried (ids=...).
+    if (path === '/order/202309/orders' && st.detail) return st.detail(String(query.ids || '').split(','), query)
     return { code: 12052001, message: 'not stubbed: ' + path }
   }
   const reply = (body) => ({ getResponseCode: () => body.__http || 200, getContentText: () => JSON.stringify(body) })
@@ -3259,7 +3262,7 @@ function describe_backgroundSync() {
       clockMs: T * 1000, run: 0, calls: [], orders: [], returns: [], strays: [], product: null,
       perCallMs: 0, ignoreUpdateFilter: false, tokensDieBetweenRuns: false,
       orderSearches: 0, onOrderSearch: null, ordersFor: null, beforeWrite: null, failOn: null,
-      throttleReturns: false, failReturns: false,
+      throttleReturns: false, failReturns: false, detail: null,
     })
     lockState.refused = false
     lockState.acquisitions = 0
@@ -3958,6 +3961,170 @@ function describe_backgroundSync() {
     st.orders = [order('o3', T + 30)]
     run(T + 60)
     eq(ask().total_orders, 3, 'so is a sync that wrote an order')
+  })
+
+  // ── per-SKU summary and the orders behind a SKU (9 Dec) ──
+
+  const BUYER = { name: 'Jane Testbuyer', nick: 'janie_t_9931', phone: '(+65)9123-4567' }
+  const skuWorld = () => {
+    install()
+    putRows('SKUs', [
+      { sku_id: 's1', listing_id: 'P1', shop_id: 'HZ', identifier: 'A1', status: 'pushed', tiktok_sku_id: 'S1', cost: '2', cost_currency: 'USD', created_at: '2026-11-20T00:00:00Z' },
+      { sku_id: 's2', listing_id: 'P1', shop_id: 'HZ', identifier: 'A2', status: 'pushed', tiktok_sku_id: 'S2', cost: '', cost_currency: '', created_at: '2026-11-20T00:00:00Z' },
+    ])
+    st.orders = [
+      order('101', T - 30, { line_items: [lineOf('101'), lineOf('101b')] }),                                     // 2 x A1 @10, sold
+      order('102', T - 40, { line_items: [lineOf('102', { sale_price: '12.5' })] }),                              // A1 @12.5, sold
+      order('103', T - 50, { status: 'CANCELLED', line_items: [lineOf('103', { display_status: 'CANCELLED' })] }), // A1 cancelled
+      order('104', T - 60, { line_items: [lineOf('104')] }),                                                     // A1, refunded below
+      order('105', T - 70, { status: 'UNPAID', line_items: [lineOf('105', { display_status: 'UNPAID' })] }),     // A1 awaiting payment
+      order('106', T - 80, { line_items: [lineOf('106', { sku_id: 'S2', seller_sku: 'A2', sku_name: 'A2 Cup' })] }), // A2, no cost
+    ]
+    st.returns = [ret('r1', T - 20, 'li-104')]
+    run(T)
+  }
+  const today = () => new Date((T + 8 * 3600) * 1000).toISOString().slice(0, 10)
+  const admin = { name: 'Brien', email: 'boss@example.com', role: 'admin' }
+  const lister = { name: 'Ela', email: 'ela@example.com', role: 'lister' }
+  const withUsers = () => {
+    putRows('Users', [
+      { email: admin.email, name: admin.name, role: 'admin' },
+      { email: lister.email, name: lister.name, role: 'lister' },
+    ])
+    gs.invalidateUsersCache_()
+  }
+  const detailStub = (calls) => (ids) => {
+    calls.push(ids)
+    return { code: 0, data: { orders: ids.map((id) => ({ id, status: 'AWAITING_SHIPMENT', buyer_nickname: BUYER.nick,
+      recipient_address: { name: BUYER.name, phone_number: BUYER.phone } })) } }
+  }
+  /** Every place the backend could have written: tabs, Log, cache, Script Properties. */
+  const everywhere = () => JSON.stringify([tabs, logs, cacheState.store, authState.props])
+
+  test('per-SKU rows: gross, cancelled, refunded, net, the typed cost as typed and net units by price', () => {
+    skuWorld()
+    const out = withClock(() => gs.listingOrders_('P1', today(), '00:00', today(), '23:59'))
+    const a1 = out.variations.find((v) => v.seller_sku === 'A1')
+    const a2 = out.variations.find((v) => v.seller_sku === 'A2')
+    eq([a1.ordered_units, a1.cancelled_units, a1.unpaid_units, a1.refunded_units, a1.sold_units], [6, 2, 1, 1, 3])
+    eq(a1.sold_value, 32.5)
+    eq(a1.sold_prices, [[10, 2], [12.5, 1]], 'net-sold units by their own price; cancelled/refunded/unpaid earn nothing')
+    eq(a1.sold_prices.reduce((n, p) => n + p[1], 0), a1.sold_units)
+    eq([a1.unit_cost, a1.unit_cost_currency], [2, 'USD'], 'as typed: the screen converts with the one rate source')
+    eq([a2.unit_cost, a2.unit_cost_currency], [null, ''], 'no cost typed: null, so the screen says "no cost"')
+    eq(a1.key, 'S1')
+    eq(out.totals.sold_units, 4, 'the totals still add the rows')
+  })
+
+  test('a variation renamed since it sold finds its cost by TikTok sku id', () => {
+    skuWorld()
+    putRows('SKUs', [{ sku_id: 's1', listing_id: 'P1', shop_id: 'HZ', identifier: 'F1', status: 'pushed', tiktok_sku_id: 'S1', cost: '5.2', cost_currency: 'CNY', created_at: '2026-11-20T00:00:00Z' }])
+    gs.invalidateRead_()
+    const out = withClock(() => gs.listingOrders_('P1', today(), '00:00', today(), '23:59'))
+    const f1 = out.variations.find((v) => v.key === 'S1')
+    eq([f1.seller_sku, f1.unit_cost, f1.unit_cost_currency], ['F1', 5.2, 'CNY'])
+  })
+
+  test('orders behind a SKU: one row per order, outcome by the one rule, no buyer for a lister', () => {
+    skuWorld()
+    withUsers()
+    const calls = []
+    st.detail = detailStub(calls)
+    const res = withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, lister))
+    const out = JSON.parse(res.text)
+    eq(out.buyers, 'admins only')
+    eq(out.orders.map((o) => o.order_id), ['101', '102', '103', '104', '105'], 'newest first, A2 not included')
+    const o101 = out.orders[0]
+    eq([o101.qty, o101.value, o101.outcomes], [2, 20, { sold: 2 }])
+    eq(out.orders.find((o) => o.order_id === '103').outcomes, { cancelled: 1 })
+    eq(out.orders.find((o) => o.order_id === '104').outcomes, { refunded: 1 })
+    eq(out.orders.find((o) => o.order_id === '105').outcomes, { 'awaiting payment': 1 })
+    eq(out.orders.some((o) => o.buyer), false, 'a lister never gets a buyer')
+    eq(calls.length, 0, 'and TikTok is not even asked')
+    eq(res.text.indexOf(BUYER.name), -1)
+  })
+
+  test('orders behind a SKU: an admin gets name, nickname and phone from Get Order Detail, written NOWHERE', () => {
+    skuWorld()
+    withUsers()
+    const before = everywhere()
+    const calls = []
+    st.detail = detailStub(calls)
+    const res = withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, admin))
+    const out = JSON.parse(res.text)
+    eq(out.buyers, 'shown')
+    eq(out.orders[0].buyer, { name: BUYER.name, username: BUYER.nick, phone: BUYER.phone })
+    eq(calls, [['101', '102', '103', '104', '105']], 'one call, every order of the SKU')
+    const after = everywhere()
+    for (const v of [BUYER.name, BUYER.nick, BUYER.phone]) eq(after.indexOf(v), -1, 'PII in a tab, Log, cache or property: ' + v)
+    eq(before === after || after.length >= before.length, true)
+  })
+
+  test('the admin gate is a fresh role read: an admin demoted in the Sheet gets no buyer', () => {
+    skuWorld()
+    withUsers()
+    putRows('Users', [{ email: admin.email, name: admin.name, role: 'lister' }])
+    gs.invalidateUsersCache_()
+    st.detail = detailStub([])
+    const out = JSON.parse(withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, admin)).text)
+    eq(out.buyers, 'admins only')
+    eq(out.orders.some((o) => o.buyer), false)
+  })
+
+  test('buyer details: batches of 50 sent together; a refusal names the code, never the data, in the Log', () => {
+    install()
+    const ids = Array.from({ length: 120 }, (_, i) => String(900000 + i))
+    const calls = []
+    st.detail = (asked) => {
+      calls.push(asked.length)
+      // TikTok refusing the second batch, its message echoing a buyer: must not reach the Log.
+      if (asked[0] === ids[50]) return { code: 36009003, message: 'cannot show ' + BUYER.name }
+      return detailStub([])(asked)
+    }
+    const got = withClock(() => gs.buyerDetails_('HZ', ids.concat(['not-an-id'])))
+    eq(calls, [50, 50, 20])
+    eq(Object.keys(got.byId).length, 70)
+    eq(/TikTok 36009003/.test(got.failed[ids[60]]), true)
+    eq(got.failed['not-an-id'], 'Not a TikTok order id.')
+    eq(warned('TS-ORD-45'), 1)
+    eq(everywhere().indexOf(BUYER.name), -1, 'TikTok\'s own message is not logged')
+  })
+
+  test('buyer details: TikTok masks or omits them, and that is what is shown', () => {
+    install()
+    st.detail = (asked) => ({ code: 0, data: { orders: [
+      { id: asked[0], recipient_address: { name: 'J***r', phone_number: '(+65)9***67' }, buyer_nickname: '' },
+      { id: asked[1], status: 'UNPAID' },
+    ] } })
+    const got = withClock(() => gs.buyerDetails_('HZ', ['1', '2']))
+    eq(got.byId['1'], { name: 'J***r', username: '', phone: '(+65)9***67' })
+    eq(got.byId['2'], { name: '', username: '', phone: '' })
+  })
+
+  test('only the newest 200 orders of a SKU are looked up; the rest say so', () => {
+    skuWorld()
+    withUsers()
+    putRows('Order Items', Array.from({ length: 205 }, (_, i) => ({
+      order_id: String(5000 + i), shop_id: 'HZ', listing_id: 'P1', sku_id: 'S1', seller_sku: 'A1', variation: 'A1 Mug',
+      quantity: 1, sale_price: '10', status: 'AWAITING_SHIPMENT', created_epoch: T - 100 - i, line_item_id: 'x' + i,
+    })))
+    gs.invalidateRead_()
+    const calls = []
+    st.detail = detailStub(calls)
+    const out = JSON.parse(withClock(() => gs.route_('skuOrders', { listing_id: 'P1', sku_key: 'S1', from_date: today(), from_time: '00:00', to_date: today(), to_time: '23:59' }, {}, admin)).text)
+    eq(calls.map((c) => c.length), [50, 50, 50, 50])
+    eq(out.orders.filter((o) => o.buyer).length, 200)
+    eq(/only the newest 200/.test(out.orders[out.orders.length - 1].buyer_missing), true)
+  })
+
+  test('skuOrders without a listing or variation is refused with a code', () => {
+    install()
+    let err = null
+    try { withClock(() => gs.skuOrders_('', 'S1', today(), '00:00', today(), '23:59', false)) } catch (e) { err = e }
+    eq(gs.codeOf_(err), 'TS-ORD-42')
+    err = null
+    try { withClock(() => gs.skuOrders_('P1', '', today(), '00:00', today(), '23:59', false)) } catch (e) { err = e }
+    eq(gs.codeOf_(err), 'TS-ORD-43')
   })
 }
 describe_backgroundSync()

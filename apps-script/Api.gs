@@ -484,6 +484,21 @@ function route_(action, params, body, user) {
         params.to_date || body.to_date, params.to_time || body.to_time
       ));
 
+    /**
+     * The orders behind one variation (9 Dec). Anyone signed in sees order
+     * id, time, quantity and status; buyer name, TikTok nickname and phone
+     * are customer PII, fetched from TikTok on this request for ADMINS ONLY
+     * (a fresh role read, isAdminNow_) and never stored. See skuOrders_.
+     */
+    case 'skuOrders':
+      return json_(skuOrders_(
+        params.listing_id || body.listing_id,
+        params.sku_key || body.sku_key,
+        params.from_date || body.from_date, params.from_time || body.from_time,
+        params.to_date || body.to_date, params.to_time || body.to_time,
+        isAdminNow_(user)
+      ));
+
     // The purchase order: one workbook, a summary and a sheet per listing,
     // scoped to the same window as the screen it was launched from.
     case 'exportOrders':

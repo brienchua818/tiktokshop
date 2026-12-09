@@ -20,6 +20,7 @@ import { money } from '../live-sales/liveSales'
 import { salesBreakdown, type Breakdown } from './breakdown'
 import { SalesTile, StatTile } from './StatTiles'
 import FactoryExport from './FactoryExport'
+import SkuSummary from './SkuSummary'
 import { COST_CURRENCIES, COST_SYMBOL, costCurrencyOf } from '../lib/tiktok-rules'
 
 /**
@@ -681,7 +682,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                         {!detail ? (
                           <p className="text-xs text-faint">Loading variations…</p>
                         ) : (
-                          <VariationTable detail={detail} />
+                          <SkuSummary detail={detail} win={readWin} />
                         )}
                       </div>
                     )}
@@ -1041,7 +1042,7 @@ export default function Orders({ shop }: { shop: Shop }) {
                     {!detail ? (
                       <p className="text-xs text-faint">Loading variations…</p>
                     ) : (
-                      <VariationTable detail={detail} grouped />
+                      <SkuSummary detail={detail} win={readWin} />
                     )}
                   </div>
                 )}
@@ -1367,81 +1368,3 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 
-/**
- * What the factory has to supply, by variation.
- *
- * Grouped rather than listed per order: two hundred order rows is not a
- * purchase order, and "A7 × 14" is. Scrolls inside its own container so a
- * long run cannot push the page sideways on a phone.
- */
-function VariationTable({ detail, grouped = false }: { detail: ListingOrders; grouped?: boolean }) {
-  // Classic groups thousands ("$2,394.55") as its totals do; Studio's
-  // drill-down is left exactly as it was.
-  const amount = (n: number) => (grouped ? money(n) : `$${n.toFixed(2)}`)
-  return (
-    <div className="space-y-2">
-      <div className="overflow-x-auto -mx-1 px-1">
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-faint text-left">
-              <th className="font-normal pb-1.5 pr-3">SKU</th>
-              <th className="font-normal pb-1.5 pr-3">Variation</th>
-              {/* "Sold" rather than "Units", because the column carries two
-                  figures and only one of them is what a factory is paid. */}
-              <th className="font-normal pb-1.5 pr-3 text-right">Sold</th>
-              <th className="font-normal pb-1.5 text-right">Revenue</th>
-            </tr>
-          </thead>
-          <tbody>
-            {detail.variations.map((v) => (
-              <tr key={v.seller_sku || v.variation} className="border-t border-hair">
-                <td className="py-1.5 pr-3 font-mono text-identifier whitespace-nowrap">
-                  {v.seller_sku || '—'}
-                </td>
-                <td className="py-1.5 pr-3 text-muted">{v.variation}</td>
-                {/**
-                  * Each number says what it is, in the cell.
-                  *
-                  * It read "2 (+1)", and Brien asked whether that meant three
-                  * sold with one cancelled netting two, or two sold with one
-                  * cancelled netting one. It is the second — the counters are
-                  * disjoint, a unit lands in one or the other, and `units` was
-                  * never the larger figure. But "+" reads as an addition, and
-                  * on the column a factory is paid from, having to work out
-                  * which reading applies is a defect rather than a nuance.
-                  *
-                  * The table already scrolls sideways on a phone, so the width
-                  * costs almost nothing and buys an unmisreadable number.
-                  */}
-                <td className="py-1.5 pr-3 text-right whitespace-nowrap">
-                  <span className="text-fg">{v.units} sold</span>
-                  {v.unsold_units > 0 && (
-                    <span className="text-warn/70"> · {unsoldText(v.unsold_units, v)}</span>
-                  )}
-                  {bucketText(tallyOf(v)) && (
-                    <span className="text-warn/70"> · {bucketText(tallyOf(v))}</span>
-                  )}
-                </td>
-                <td className={`py-1.5 text-right text-fg2${grouped ? ' whitespace-nowrap' : ''}`}>{amount(v.revenue)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="text-xs text-faint">
-        {detail.total_units} units across {detail.order_count} orders · {amount(detail.total_revenue)}
-        {tallyOf(detail.totals).ordered_units > tallyOf(detail.totals).sold_units && (
-          // No longer explaining a notation — the cells say it themselves. This
-          // says the one thing the cells cannot: that the buckets never overlap,
-          // and that the sold figure is what is left after all of them.
-          <span className="text-ghost">
-            {' '}
-            · {tallyOf(detail.totals).ordered_units} ordered, of which{' '}
-            {tallyOf(detail.totals).ordered_units - tallyOf(detail.totals).sold_units} did not
-            stick
-          </span>
-        )}
-      </p>
-    </div>
-  )
-}

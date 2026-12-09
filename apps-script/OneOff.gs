@@ -13,10 +13,12 @@
  * -----
  * - ONE_OFF_JOB names the job, and its `kind` says which: 'manuPrices' (done,
  *   kept dormant below), 'renamePrefix', 'orderLookup', 'findProducts'
- *   (read-only), 'codeListing', 'seedSkuCosts' or 'fixCostCurrency'. A run records its id in the one
- *   Script Property ONE_OFF_DONE BEFORE doing anything, so a job runs at most
- *   once, even if it dies half way. A fresh id runs it again. Set ONE_OFF_JOB
- *   to null when nothing is pending.
+ *   (read-only), 'codeListing', 'seedSkuCosts', 'fixCostCurrency' or 'scopeCheck'
+ *   (read-only). ONE_OFF_JOB may be one job or a list run in order. A run
+ *   records its id in the one Script Property ONE_OFF_DONE (a comma-joined
+ *   list of ids) BEFORE doing anything, so a job runs at most once, even if it
+ *   dies half way. A fresh id runs it again. Set ONE_OFF_JOB to null when
+ *   nothing is pending.
  * - Everything it finds or does goes to the Log tab (actor 'one-off', action
  *   the job id), where it can be read without the editor.
  * - mode 'preview' only reads TikTok and the Sheet. mode 'apply' writes, and
@@ -60,12 +62,45 @@
  * changed only if it is still exactly S$5.00, through the app's own Edit cost
  * (setVariationCost_), so it is logged as set_cost like a phone's correction.
  */
-var ONE_OFF_JOB = {
+/**
+ * Then, read-only (Brien, 9 Dec): "i already on all my app permissions ...
+ * are u able to see that i added and open all the api features?" Kind
+ * 'scopeCheck' (below): per connected shop, a forced token refresh, the
+ * granted_scopes TikTok returns, and one cheap GET per newly likely area,
+ * each logged as ok or TikTok's refusal code. Nothing is written to TikTok.
+ *
+ * ONE_OFF_JOB may be a list: run in order, each once by its own id. The E1-E5
+ * job stays first and unchanged.
+ */
+var ONE_OFF_JOB = [{
   kind: 'fixCostCurrency', id: 'e1-e5-usd-2026-12-10', mode: 'apply', shop: 'HZ',
   listingId: '1734973177672599534', identifiers: ['E1', 'E2', 'E3', 'E4', 'E5'],
   cost: '5', from: 'SGD', to: 'USD'
-};
+}, {
+  kind: 'scopeCheck', id: 'scope-check-2026-12-10', mode: 'preview', shop: 'ALL'
+}];
+/**
+ * The ids of the jobs that have run, comma-joined, newest last. It held one id
+ * until ONE_OFF_JOB could be a list; that old single value reads as a list of
+ * one, so a job already run stays run.
+ */
 var ONE_OFF_PROP = 'ONE_OFF_DONE';
+var ONE_OFF_DONE_KEEP = 20;
+
+function oneOffDoneIds_(props) {
+  return String(props.getProperty(ONE_OFF_PROP) || '').split(',')
+    .map(function (x) { return x.trim(); }).filter(String);
+}
+
+function oneOffIsDone_(props, id) {
+  return oneOffDoneIds_(props).indexOf(String(id)) >= 0;
+}
+
+function oneOffMarkDone_(props, id) {
+  var ids = oneOffDoneIds_(props).filter(function (x) { return x !== String(id); });
+  ids.push(String(id));
+  props.setProperty(ONE_OFF_PROP, ids.slice(-ONE_OFF_DONE_KEEP).join(','));
+}
 /** The second, longer wait before reading a rename back, when the first read does not show it. */
 var RENAME_RECHECK_MS = 8000;
 
@@ -282,18 +317,31 @@ function manuJob_(job) {
   return { status: 'applied' };
 }
 
-/** Called by autoDeployTick when the code is current. Never throws. */
+/**
+ * Called by autoDeployTick when the code is current. Never throws.
+ *
+ * A list runs in order, each job once by its own id; the answer is then
+ * { status: 'list', results: [one per job] }. A single job answers as before.
+ */
 function runOneOffJob_(jobOverride) {
   var job = jobOverride || ONE_OFF_JOB;
+  if (Array.isArray(job)) {
+    var results = job.map(function (j) { return runOneOffJobOnce_(j); });
+    return { status: 'list', results: results };
+  }
+  return runOneOffJobOnce_(job);
+}
+
+function runOneOffJobOnce_(job) {
   if (!job || !job.id) return { status: 'none' };
   var shop = job.shop || MANU_SHOP;
   try {
     var props = PropertiesService.getScriptProperties();
-    if (props.getProperty(ONE_OFF_PROP) === job.id) return { status: 'done' };
+    if (oneOffIsDone_(props, job.id)) return { status: 'done' };
     var result = withScriptLock_(30000, function () {
       // Re-read under the lock: two ticks must not both run it.
-      if (props.getProperty(ONE_OFF_PROP) === job.id) return { status: 'done' };
-      props.setProperty(ONE_OFF_PROP, job.id);
+      if (oneOffIsDone_(props, job.id)) return { status: 'done' };
+      oneOffMarkDone_(props, job.id);
       logEvent_('one-off', job.id, shop, 'started, kind ' + (job.kind || '?') + ', mode ' + job.mode, 'start');
       // Read-only and minutes long (it pages the whole shop): claimed here,
       // run below WITHOUT the lock, so the phones' writes are not held up
@@ -301,6 +349,8 @@ function runOneOffJob_(jobOverride) {
       if (job.kind === 'findProducts') return { status: 'claimed' };
       // Reads TikTok without the lock too; takes it only for its one Sheet write.
       if (job.kind === 'seedSkuCosts') return { status: 'claimed' };
+      // Read-only, a dozen TikTok round trips: no lock held for them either.
+      if (job.kind === 'scopeCheck') return { status: 'claimed' };
       if (job.kind === 'manuPrices') return manuJob_(job);
       if (job.kind === 'orderLookup') return orderLookup_(job);
       if (job.kind === 'renamePrefix') return job.mode === 'apply' ? renameApply_(job) : renamePreview_(job);
@@ -309,7 +359,10 @@ function runOneOffJob_(jobOverride) {
       logEvent_('one-off', job.id, shop, 'Unknown kind "' + job.kind + '": nothing done.', 'refused');
       return { status: 'refused' };
     });
-    if (result && result.status === 'claimed') return job.kind === 'seedSkuCosts' ? seedSkuCosts_(job) : findProducts_(job);
+    if (result && result.status === 'claimed') {
+      if (job.kind === 'scopeCheck') return scopeCheck_(job);
+      return job.kind === 'seedSkuCosts' ? seedSkuCosts_(job) : findProducts_(job);
+    }
     return result;
   } catch (e) {
     try { logEvent_('one-off', job.id, shop, 'failed: ' + (e && e.message ? e.message : e), 'error', 1000); } catch (ignored) { /* never throw */ }
@@ -1623,4 +1676,110 @@ function fixCostCurrency_(job) {
     try { log('failed: ' + (e && e.message ? e.message : e), 'error'); } catch (ignored) { /* never throw */ }
     return { status: 'error' };
   }
+}
+
+// ── kind 'scopeCheck' (read-only) ────────────────────────────────────────
+// Which TikTok Shop API permissions each connected shop's token really has
+// (Brien, 9 Dec, after turning on every API feature in Partner Center).
+// Per shop: a forced token refresh, its granted_scopes, then one cheap GET
+// per area below. Only GETs, page_size 1 where a page exists, and only codes
+// and counts are logged: never a response body (customer data), never a
+// token, secret or app key.
+//
+// Not probed: promotion activities, affiliate and fulfillment package search.
+// Their list endpoints are POST searches, and this job sends GETs only.
+
+/** The probes: area, path, query. Dates filled at run time ({today}, {week}). */
+var SCOPE_PROBES = [
+  { area: 'seller: active shops', path: '/seller/202309/shops', query: {} },
+  { area: 'seller: permissions', path: '/seller/202309/permissions', query: {} },
+  { area: 'finance: statements', path: '/finance/202309/statements',
+    query: { sort_field: 'statement_time', page_size: '1' } },
+  { area: 'finance: payments', path: '/finance/202309/payments',
+    query: { sort_field: 'create_time', page_size: '1' } },
+  { area: 'analytics: shop performance', path: '/analytics/202405/shop/performance',
+    query: { start_date_ge: '{week}', end_date_lt: '{today}', currency: 'LOCAL' } },
+  { area: 'customer service: conversations', path: '/customer_service/202309/conversations',
+    query: { page_size: '1' } },
+  { area: 'events: webhooks', path: '/event/202309/webhooks', query: {} }
+];
+
+function scopeProbeQuery_(q, now) {
+  var day = function (ms) { return Utilities.formatDate(new Date(ms), 'Asia/Singapore', 'yyyy-MM-dd'); };
+  var fill = { '{today}': day(now), '{week}': day(now - 7 * 86400000) };
+  var out = {};
+  Object.keys(q).forEach(function (k) { out[k] = fill[q[k]] !== undefined ? fill[q[k]] : q[k]; });
+  return out;
+}
+
+/** How many items an answer lists: the length of the first array in data, or ''. */
+function scopeProbeCount_(data) {
+  if (!data || typeof data !== 'object') return '';
+  var keys = Object.keys(data);
+  for (var i = 0; i < keys.length; i++) {
+    if (Array.isArray(data[keys[i]])) return data[keys[i]].length + ' ' + keys[i];
+  }
+  return '';
+}
+
+/** What a refusal says, without anything that could be a response body. */
+function scopeProbeError_(r) {
+  if (!r) return 'no answer';
+  if (r.code === -1) return 'no JSON answer, HTTP ' + (Number(r.httpStatus) || '?');
+  var msg = String(r.message || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  return 'code ' + r.code + (msg ? ' ' + msg : '') + (r.httpStatus && r.httpStatus !== 200 ? ' (HTTP ' + r.httpStatus + ')' : '');
+}
+
+function scopeCheck_(job) {
+  var out = { status: 'checked', shops: {} };
+  var now = Date.now();
+  SHOPS.forEach(function (s) {
+    var p = s.id;
+    var log = function (detail, result) { logEvent_('one-off', job.id, p, detail, result, 20000); };
+    try {
+      if (!prop_(p + '_APP_KEY') || !prop_(p + '_APP_SECRET') || !prop_(p + '_REFRESH_TOKEN')) {
+        log(p + ': not connected, skipped.', 'skip');
+        out.shops[p] = { connected: false };
+        return;
+      }
+      var shopOut = { connected: true, scopes: null, ok: [], refused: [] };
+      out.shops[p] = shopOut;
+      try {
+        var d = ttRefreshData_(p);
+        shopOut.scopes = ttScopesOf_(d);
+        d = null;
+        if (shopOut.scopes) {
+          log(p + ' scopes (' + shopOut.scopes.length + '): ' + shopOut.scopes.join(','), 'scopes');
+        } else {
+          log(p + ' scopes: TikTok did not return granted_scopes', 'none');
+        }
+      } catch (e) {
+        // The current token may still answer; the probes say what it can do.
+        log(p + ': token refresh failed: ' + (e && e.message ? e.message : e), 'error');
+      }
+      SCOPE_PROBES.forEach(function (probe) {
+        var line = p + ' ' + probe.area + ' | GET ' + probe.path + ': ';
+        try {
+          var r = ttFetch_(p, 'get', probe.path, scopeProbeQuery_(probe.query, now), null);
+          if (r && r.code === 0) {
+            var n = scopeProbeCount_(r.data);
+            shopOut.ok.push(probe.path);
+            log(line + 'ok' + (n ? ' (' + n + ')' : ''), 'ok');
+          } else {
+            shopOut.refused.push(probe.path);
+            log(line + scopeProbeError_(r), 'refused');
+          }
+        } catch (e) {
+          shopOut.refused.push(probe.path);
+          log(line + 'failed: ' + String(e && e.message ? e.message : e).slice(0, 160), 'error');
+        }
+      });
+      log(p + ': ' + shopOut.ok.length + ' of ' + SCOPE_PROBES.length + ' probes ok' +
+        (shopOut.refused.length ? ', refused: ' + shopOut.refused.join(', ') : '') + '.',
+        shopOut.refused.length ? 'problems' : 'ok');
+    } catch (e) {
+      try { log(p + ': failed: ' + (e && e.message ? e.message : e), 'error'); } catch (ignored) { /* never throw */ }
+    }
+  });
+  return out;
 }

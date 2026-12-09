@@ -107,6 +107,33 @@ describe('Factories & trips', () => {
     expect(el.querySelector('[data-conflict-row]')!.textContent).toContain('title says (B) = Samarth')
   })
 
+  it('Unassigned listings are listed; "Add D to China" opens that trip with a D row, its factory next', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), waiting: [
+      { listing_id: '7000000000000000009', title: '(D) CHINA Live Stream vase', letter: 'D', trip_id: 'T002', trip: 'China Dec 2026', pinned_at: '', reason: 'letter_not_in_trip:D@China Dec 2026' },
+    ] }) as unknown)
+    const el = await render()
+    await click(button(el, /^Unassigned \(1\)/))
+    const row = el.querySelector('[data-waiting-row]')!
+    expect(row.textContent).toContain('(D) is not a letter of China Dec 2026')
+    await click(button(row, /^Add D to China Dec 2026$/))
+    const editor = document.querySelector('[data-trip-editor]')!
+    const rows = [...editor.querySelectorAll('[data-letter-row]')]
+    expect(rows.map((r) => (r.querySelector('input') as HTMLInputElement).value)).toEqual(['A', 'D'])
+    expect(document.activeElement).toBe(rows[1]!.querySelector('select'))
+  })
+
+  it('a listing looked up by id opens its factory sheet; with no other trip, the card offers New trip', async () => {
+    h.api.factoryTrips.mockImplementation(async () => ({ ...h.data(), trips: [h.data().trips[0]] }) as unknown)
+    const el = await render()
+    expect(button(el, /^Switch trip$/)).toBeUndefined()
+    await click(button(el.querySelector('[aria-label="Active trip"]')!, /^New trip$/))
+    expect(document.querySelector('[data-trip-editor]')).toBeTruthy()
+    await click(button(document.body, /^Close$/))
+    await act(async () => { type(el.querySelector('#listing-lookup') as HTMLInputElement, ' 7000000000000000042 ') })
+    await click(button(el, /^Show$/))
+    expect(h.api.listingFactories).toHaveBeenCalledWith({ listing_ids: ['7000000000000000042'] })
+  })
+
   it('listers read it all and get no buttons that change anything', async () => {
     const el = await render(false)
     for (const re of [/^New trip$/, /^Edit letters$/, /^Switch trip$/, /^Set active$/, /^Add factory$/, /^Rebuild sheet view$/]) {

@@ -7,6 +7,7 @@ import {
   type FactoryTrips as TripsAnswer,
   type SheetLetter,
   type Trip,
+  type WaitingListing,
   type TripMigration,
   type TripSwitch,
 } from '../lib/api'
@@ -33,10 +34,18 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   const [editTrip, setEditTrip] = useState<Trip | 'new' | null>(null)
+  // "Add D to China Dec 2026" from an Unassigned listing: the editor opens with a D row ready.
+  const [addLetter, setAddLetter] = useState('')
   const [activate, setActivate] = useState<Trip | null>(null)
   const [editFactory, setEditFactory] = useState<FactoryRow | 'new' | null>(null)
   const [conflict, setConflict] = useState<{ id: string; title: string } | null>(null)
   const [showConflicts, setShowConflicts] = useState(false)
+  const [showWaiting, setShowWaiting] = useState(false)
+  const [lookup, setLookup] = useState('')
+  const openTrip = (t: Trip | 'new', letter = '') => {
+    setAddLetter(letter)
+    setEditTrip(t)
+  }
 
   const load = useCallback(async () => {
     setError('')
@@ -106,21 +115,21 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
                 <LetterGrid trip={active} />
                 {admin && (
                   <div className="flex gap-2">
-                    <button onClick={() => setEditTrip(active)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2 font-medium">
+                    <button onClick={() => openTrip(active)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2 font-medium">
                       Edit letters
                     </button>
+                    {/* With no other trip yet, the next step is making one (China's letters), not a dead button. */}
                     <button
-                      onClick={() => setActivate(others.find((t) => t.status === 'Draft') ?? others[0] ?? null)}
-                      disabled={!others.length}
-                      className="flex-1 min-h-11 rounded-lg bg-accent disabled:opacity-50 text-sm text-white font-semibold"
+                      onClick={() => (others.length ? setActivate(others.find((t) => t.status === 'Draft') ?? others[0] ?? null) : openTrip('new'))}
+                      className="flex-1 min-h-11 rounded-lg bg-accent text-sm text-white font-semibold"
                     >
-                      Switch trip
+                      {others.length ? 'Switch trip' : 'New trip'}
                     </button>
                   </div>
                 )}
               </>
             ) : (
-              <p className="text-sm text-warn">No trip is active: every new listing&rsquo;s letter is Unassigned until one is.</p>
+              <p className="text-sm text-warn">No trip is active: every new listing&rsquo;s letter is Unassigned until one is. Set a trip active below.</p>
             )}
           </section>
 
@@ -180,11 +189,42 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
             </section>
           )}
 
+          {(data.waiting?.length ?? 0) > 0 && (
+            <section className="bg-raised border border-warn-line rounded-xl overflow-hidden" aria-label="Unassigned" data-waiting>
+              <button
+                onClick={() => setShowWaiting((v) => !v)}
+                aria-expanded={showWaiting}
+                className="w-full min-h-14 flex items-center gap-3 px-3 text-left"
+              >
+                <Icon name="warning" className="text-warn shrink-0" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm text-fg font-medium">Unassigned ({data.waiting!.length})</span>
+                  <span className="block text-xs text-faint">Their letter is not on the trip they were first seen on</span>
+                </span>
+                <Icon name="chevron-down" size={16} className={`text-ghost shrink-0 ${showWaiting ? 'rotate-180' : ''}`} />
+              </button>
+              {showWaiting && (
+                <ul className="divide-y divide-hair border-t border-hair">
+                  {data.waiting!.map((w) => (
+                    <WaitingRow
+                      key={w.listing_id}
+                      item={w}
+                      trip={data.trips.find((t) => t.trip_id === w.trip_id) ?? null}
+                      admin={admin}
+                      onAdd={(t, letter) => openTrip(t, letter)}
+                      onOpen={() => setConflict({ id: w.listing_id, title: w.title })}
+                    />
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
           <section className="space-y-2" aria-label="Trips">
             <div className="flex items-center gap-2">
               <h2 className="text-xs font-semibold tracking-wide text-muted uppercase flex-1">Trips</h2>
               {admin && (
-                <button onClick={() => setEditTrip('new')} className="min-h-11 px-3 rounded-lg bg-accent text-sm font-semibold text-white inline-flex items-center gap-1.5">
+                <button onClick={() => openTrip('new')} className="min-h-11 px-3 rounded-lg bg-accent text-sm font-semibold text-white inline-flex items-center gap-1.5">
                   <Icon name="plus" size={16} />
                   New trip
                 </button>
@@ -205,7 +245,7 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
                   </p>
                   {admin && (
                     <div className="flex gap-2 pt-0.5">
-                      <button onClick={() => setEditTrip(t)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2">
+                      <button onClick={() => openTrip(t)} className="flex-1 min-h-11 rounded-lg border border-line text-sm text-fg2">
                         Edit
                       </button>
                       {t.status !== 'Active' && (
@@ -263,6 +303,42 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
             </ul>
           </section>
 
+          {/* Any listing's factory by its id: where it is locked, its history and (admins) Change factory. */}
+          <section className="bg-raised border border-line2 rounded-xl p-3 space-y-2" aria-label="Look up a listing">
+            <label htmlFor="listing-lookup" className="block text-xs font-semibold tracking-wide text-muted uppercase">
+              A listing&rsquo;s factory
+            </label>
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const id = lookup.replace(/[^0-9]/g, '')
+                if (id) setConflict({ id, title: '' })
+              }}
+            >
+              <input
+                id="listing-lookup"
+                value={lookup}
+                onChange={(e) => setLookup(e.target.value)}
+                inputMode="numeric"
+                enterKeyHint="search"
+                autoComplete="off"
+                placeholder="Listing ID"
+                className="flex-1 min-w-0 min-h-11 bg-sunken border border-line rounded-lg px-3 text-base text-fg font-mono outline-none focus:border-accent"
+              />
+              <button
+                type="submit"
+                disabled={!lookup.replace(/[^0-9]/g, '')}
+                className="min-h-11 px-4 rounded-lg border border-line text-sm text-fg2 font-medium disabled:opacity-50 shrink-0"
+              >
+                Show
+              </button>
+            </form>
+            <p className="text-xs text-faint break-words">
+              Or tap the factory chip on a listing in Orders or Live listing.{admin ? ' Change factory is in there.' : ''}
+            </p>
+          </section>
+
           {admin && <Tools data={data} onNote={setNote} onError={setError} />}
 
           <p className="text-xs text-faint px-1">
@@ -275,6 +351,7 @@ export default function FactoryTrips({ me }: { me: SignedInUser & { admin?: bool
       {editTrip && data && (
         <TripEditor
           trip={editTrip === 'new' ? null : editTrip}
+          addLetter={addLetter}
           trips={data.trips}
           factories={data.factories}
           onClose={() => setEditTrip(null)}
@@ -390,6 +467,53 @@ function SheetLetterRow({
           </button>
         </div>
       )}
+    </li>
+  )
+}
+
+/**
+ * A listing pinned to a trip without its letter (3.3): Unassigned, never
+ * guessed. Adding the letter to that trip resolves it; the next write path
+ * that meets the listing locks it there.
+ */
+function WaitingRow({
+  item,
+  trip,
+  admin,
+  onAdd,
+  onOpen,
+}: {
+  item: WaitingListing
+  trip: Trip | null
+  admin: boolean
+  onAdd: (t: Trip, letter: string) => void
+  onOpen: () => void
+}) {
+  return (
+    <li className="px-3 py-2.5 space-y-1.5" data-waiting-row>
+      <p className="text-sm text-fg break-words">{item.title || item.listing_id}</p>
+      <p className="text-xs text-muted break-words">
+        {item.letter ? (
+          <>
+            <span className="font-mono font-semibold text-warn">({item.letter})</span> is not a letter of {item.trip}
+          </>
+        ) : (
+          `No letter in its title · first seen on ${item.trip}`
+        )}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {admin && trip && item.letter && (
+          <button
+            onClick={() => onAdd(trip, item.letter)}
+            className="min-h-11 px-3 rounded-lg border border-accent text-sm font-semibold text-accent whitespace-normal break-words text-left"
+          >
+            Add {item.letter} to {trip.name}
+          </button>
+        )}
+        <button onClick={onOpen} className="min-h-11 px-3 rounded-lg border border-line text-sm text-fg2">
+          {admin ? 'Details or change' : 'Details'}
+        </button>
+      </div>
     </li>
   )
 }
@@ -535,6 +659,7 @@ const nextKey = () => `l${++keySeq}`
  */
 function TripEditor({
   trip,
+  addLetter = '',
   trips,
   factories,
   onClose,
@@ -542,6 +667,8 @@ function TripEditor({
   onFactoryAdded,
 }: {
   trip: Trip | null
+  /** A letter to add (from an Unassigned listing): a row with it, its factory select focused. */
+  addLetter?: string
   trips: Trip[]
   factories: FactoryRow[]
   onClose: () => void
@@ -550,11 +677,15 @@ function TripEditor({
 }) {
   const [name, setName] = useState(trip?.name ?? '')
   // A new trip opens with three blank rows: a China map is typed in a hurry, just before the live.
-  const [rows, setRows] = useState<LetterDraft[]>(() =>
-    trip?.letters.length
+  const [rows, setRows] = useState<LetterDraft[]>(() => {
+    const base = trip?.letters.length
       ? trip.letters.map((l) => ({ key: nextKey(), letter: l.letter, factory_id: l.factory_id }))
-      : [0, 1, 2].map(() => ({ key: nextKey(), letter: '', factory_id: '' })),
-  )
+      : [0, 1, 2].map(() => ({ key: nextKey(), letter: '', factory_id: '' }))
+    const want = cleanLetter(addLetter)
+    if (!want || base.some((r) => r.letter === want)) return base
+    const filled = base.filter((r) => r.letter || r.factory_id)
+    return [...filled, { key: nextKey(), letter: want, factory_id: '' }]
+  })
   // Where the keyboard goes next: the new row's letter box after Add letter,
   // the row's factory after Enter on a letter, the name box after "+ New factory…".
   const letterRefs = useRef<Record<string, HTMLInputElement | null>>({})
@@ -566,6 +697,16 @@ function TripEditor({
     letterRefs.current[focusKey]?.focus()
     setFocusKey(null)
   }, [focusKey, rows])
+  // Opened to add a letter: its row is the last one; bring it into view, factory first.
+  useEffect(() => {
+    const want = cleanLetter(addLetter)
+    const row = want ? rows.find((r) => r.letter === want && !r.factory_id) : undefined
+    const el = row ? factoryRefs.current[row.key] : null
+    el?.scrollIntoView?.({ block: 'center' })
+    el?.focus()
+    // Only when the sheet opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -662,7 +803,11 @@ function TripEditor({
           <input
             id="trip-name"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value)
+              // "Give the trip a name" goes once there is one.
+              if (e.target.value.trim()) setError((m) => (m.startsWith('Give the trip a name') ? '' : m))
+            }}
             placeholder="China Dec 2026"
             className="w-full min-h-11 bg-sunken border border-line rounded-lg px-3 text-base text-fg outline-none focus:border-accent"
           />
@@ -984,7 +1129,7 @@ function FactoryEditor({ factory, onClose, onSaved }: { factory: FactoryRow | nu
               key={String(on)}
               onClick={() => setF({ ...f, active: on })}
               aria-pressed={f.active === on}
-              className={`flex-1 min-h-10 rounded-lg text-sm ${f.active === on ? 'bg-raised border border-line text-fg font-semibold' : 'text-faint'}`}
+              className={`flex-1 min-h-11 rounded-lg text-sm ${f.active === on ? 'bg-raised border border-line text-fg font-semibold' : 'text-faint'}`}
             >
               {on ? 'Active' : 'Inactive'}
             </button>

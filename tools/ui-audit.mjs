@@ -123,6 +123,10 @@ const TRIPS = {
   conflicts: [
     { listing_id: '1734903629786286062', title: '(B) HOUZE x Table Matters - I12 Clearance Sale', factory_id: 'F006', factory: 'Natural Fibres + Marble Supplier', trip: 'India Dec 2026', letter: 'F', says_factory_id: 'F002', says_factory: 'Samarth', says_letter: 'B', source: 'title' },
   ],
+  // Pinned to India without its letter: Unassigned until Z is added to India (3.3).
+  waiting: [
+    { listing_id: '1734900000000000014', title: '(Z) Bowl with an unknown letter', letter: 'Z', trip_id: 'T001', trip: 'India Dec 2026', pinned_at: '2026-12-09T10:00:00.000Z', reason: 'letter_not_in_trip:Z@India Dec 2026' },
+  ],
   // A letter re-pointed on the Factories sheet, waiting for an admin (5.3).
   sheet_letters: [
     { trip_id: 'T001', trip: 'India Dec 2026', letter: 'F', from_factory_id: 'F006', from_factory: 'Natural Fibres + Marble Supplier', to_factory: 'Jodhpur Furniture Supplier', remove: false, seen_at: '2026-12-09T10:00:00.000Z' },
@@ -2781,9 +2785,9 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
         const label = `trips ${look}/${theme}/${device.name}`
         const issues = []
         const sent = []
-        const shot = TRIPS_SHOTS && ((look === 'classic' && theme === 'dark' && device.width === 393) || (look === 'studio' && theme === 'day' && device.width === 834) ||
-          (look === 'classic' && theme === 'day' && device.width === 320))
-        const tag = shot ? `${device.width}-${theme}-${look}` : ''
+        // The owner's screenshots: iPhone 15 (393) and iPad Pro 11 (834), both looks, both themes.
+        const shot = TRIPS_SHOTS && (device.width === 393 || device.width === 834)
+        const tag = shot ? `${device.width === 393 ? 'iphone15' : 'ipadpro11'}-${look}-${theme === 'day' ? 'light' : 'dark'}` : ''
         const context = await browser.newContext({
           viewport: { width: device.width, height: device.height }, deviceScaleFactor: shot ? 2 : 1, hasTouch: true, isMobile: true,
           colorScheme: theme === 'dark' ? 'dark' : 'light',
@@ -2817,8 +2821,25 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           await page.locator('button', { hasText: /^Conflicts \(3\)/ }).first().click()
           await page.waitForTimeout(150)
           if ((await page.locator('[data-sheet-letter-row]').count()) !== 2) issues.push('the two sheet letter changes are not listed under Conflicts')
+          // Unassigned: the pinned listing, and the one press that adds its letter to its trip.
+          await page.locator('button', { hasText: /^Unassigned \(1\)/ }).first().click()
+          await page.waitForTimeout(150)
+          if ((await page.locator('[data-waiting-row]').count()) !== 1) issues.push('the Unassigned listing is not listed')
+          if (!(await page.locator('[aria-label="Look up a listing"] input#listing-lookup').count())) issues.push('no listing lookup on the trips screen')
           report(issues, 'trips screen', await page.evaluate(GEO, '[data-factory-trips]'))
           if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trips-list-${tag}.png`, fullPage: true })
+          await page.locator('[data-waiting-row] button', { hasText: /^Add Z to India Dec 2026$/ }).first().click()
+          await page.waitForTimeout(300)
+          const addZ = await page.evaluate(() => {
+            const rows = [...document.querySelectorAll('[data-trip-editor] [data-letter-row]')]
+            const last = rows[rows.length - 1]
+            return { n: rows.length, z: last?.querySelector('input')?.value, focus: document.activeElement === last?.querySelector('select') }
+          })
+          if (addZ.n !== 17 || addZ.z !== 'Z' || !addZ.focus) issues.push(`"Add Z" opened ${JSON.stringify(addZ)}, not India's 16 letters plus Z with its factory focused`)
+          report(issues, 'add a waiting letter', await page.evaluate(GEO, '[role="dialog"]'))
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trip-add-letter-${tag}.png` })
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(200)
 
           // A new trip: three blank rows, Add letter puts the cursor in the new row.
           await page.locator('button', { hasText: /^New trip$/ }).first().click()
@@ -2837,7 +2858,18 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'trips')) {
           const blankErrors = await page.locator('[data-trip-editor] [data-letter-row] .text-bad').count()
           if (blankErrors) issues.push(`${blankErrors} blank row(s) marked wrong after Save`)
           report(issues, 'new trip editor', await page.evaluate(GEO, '[role="dialog"]'))
-          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trip-new-${tag}.png` })
+          // The China map as the owner types it on a phone: the name, then A, B, C and their factories.
+          await page.fill('[data-trip-editor] #trip-name', 'China Dec 2026')
+          const typed = [['A', 'F002'], ['B', 'F003'], ['C', 'F006']]
+          for (let i = 0; i < typed.length; i++) {
+            const row = page.locator('[data-trip-editor] [data-letter-row]').nth(i)
+            await row.locator('input').first().fill(typed[i][0].toLowerCase())
+            await row.locator('select').first().selectOption(typed[i][1])
+          }
+          const shown = await page.evaluate(() => [...document.querySelectorAll('[data-trip-editor] [data-letter-row] input[aria-label^="Letter"]')].map((i) => i.value))
+          if (JSON.stringify(shown.slice(0, 3)) !== JSON.stringify(['A', 'B', 'C'])) issues.push(`typed a, b, c and the boxes read ${JSON.stringify(shown)}`)
+          report(issues, 'new China trip', await page.evaluate(GEO, '[role="dialog"]'))
+          if (shot) await page.screenshot({ path: `${TRIPS_SHOTS}/trip-new-china-${tag}.png` })
           await page.keyboard.press('Escape')
           await page.waitForTimeout(200)
 

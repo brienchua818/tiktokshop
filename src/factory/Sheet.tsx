@@ -30,7 +30,11 @@ export default function Sheet({
       <button className="absolute inset-0 bg-scrim" onClick={onClose} disabled={closeDisabled} aria-label="Close" />
       <div
         className={`relative w-full sm:max-w-lg overflow-y-auto overflow-x-hidden bg-surface border-t sm:border border-line sm:rounded-2xl p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${
-          full ? 'h-[100dvh] sm:h-auto sm:max-h-[90dvh] rounded-none' : 'max-h-[85dvh] rounded-t-2xl'
+          // Full height on a phone reaches under the status bar (the app runs
+          // edge to edge, viewport-fit=cover): the title and Close start below it.
+          full
+            ? 'h-[100dvh] pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3 sm:h-auto sm:max-h-[90dvh] rounded-none'
+            : 'max-h-[85dvh] rounded-t-2xl'
         }`}
       >
         <div className="flex items-center gap-2 mb-2.5">

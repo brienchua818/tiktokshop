@@ -13380,6 +13380,17 @@ function ftHeadOf_(sh, tab) {
   return head;
 }
 
+/**
+ * Free text as Sheets keeps it: setValues and appendRow parse a string the way
+ * typing does, so a factory phone "+86 138 …" or a note "-2 cartons" became a
+ * #ERROR! formula, and "0086…" a number without its zeros. A leading
+ * apostrophe makes the cell text; Sheets does not return it on read.
+ */
+function ftSheetText_(v) {
+  if (typeof v !== 'string' || !v) return v;
+  return /^[=+\-@']/.test(v) || /^[\d\s.,()]+$/.test(v) ? "'" + v : v;
+}
+
 /** One object as a row in the tab's own column order. */
 function ftRowFor_(tab, head, obj) {
   var names = FT_HEADERS[tab];
@@ -13391,6 +13402,7 @@ function ftRowFor_(tab, head, obj) {
     if (at < 0) return;
     var v = obj[keys[j]];
     if (keys[j] === 'active') v = v === false ? 'No' : 'Yes';
+    else if (FT_ID_COLUMNS[tab].indexOf(n) < 0 && !FT_TIME_KEYS[keys[j]]) v = ftSheetText_(v);
     row[at] = v == null ? '' : v;
   });
   return row;
@@ -14294,6 +14306,33 @@ function ftConflicts_(ix) {
   return out;
 }
 
+/**
+ * Pinned listings whose pin trip still lacks their letter: Unassigned (3.3),
+ * listed so the letter can be added to that trip from the phone. Newest pin
+ * first, at most FT_IDS_MAX.
+ */
+function ftWaiting_(ix) {
+  var current = ftCurrentTitles_();
+  var orders = null;
+  var out = [];
+  Object.keys(ix.byListing).forEach(function (id) {
+    var eff = effectiveLockOf_(ix.byListing[id]);
+    if (eff.state !== 'pinned') return;
+    var title = current[id];
+    var orderTitle = '';
+    if (title === undefined || !ftTitleLetter_(title)) {
+      if (orders === null) orders = ftOrderTitles_();
+      orderTitle = orders[id] || '';
+    }
+    var res = ftResolve_(ix, id, { current: title || '', order: orderTitle });
+    if (res.factory_id) return;
+    out.push({ listing_id: id, title: title || orderTitle, letter: res.letter, trip_id: res.trip_id, trip: res.trip,
+      pinned_at: res.locked_at, reason: res.unassigned_reason });
+  });
+  out.sort(function (a, b) { return String(b.pinned_at).localeCompare(String(a.pinned_at)); });
+  return out.slice(0, FT_IDS_MAX);
+}
+
 /** The `factoryTrips` answer (7.1). */
 function factoryTripsForClient_() {
   var t = ftTruth_();
@@ -14303,7 +14342,7 @@ function factoryTripsForClient_() {
     var broken = t.state === 'unreadable' || t.state === 'error';
     return {
       source: 'legacy', migrated: false, unreadable: broken, state: t.state || '', why: t.why || '', factories: [], trips: [],
-      active_trip_id: '', conflicts: [], sheet_letters: [], view: null, sheet_url: factoriesSheetUrl_(), migration_trip: FT_MIGRATION_TRIP
+      active_trip_id: '', conflicts: [], waiting: [], sheet_letters: [], view: null, sheet_url: factoriesSheetUrl_(), migration_trip: FT_MIGRATION_TRIP
     };
   }
   var ix = ftIndex_(t.truth);
@@ -14334,6 +14373,7 @@ function factoryTripsForClient_() {
     trips: trips,
     active_trip_id: ix.activeTrip ? ix.activeTrip.trip_id : '',
     conflicts: ftConflicts_(ix),
+    waiting: ftWaiting_(ix),
     sheet_letters: (t.view && t.view.pending) || [],
     view: t.view,
     warnings: ix.warnings,
@@ -21502,4 +21542,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'be32417-dirty 2026-12-09';
+var BACKEND_BUILD = 'f78d725-dirty 2026-12-09';

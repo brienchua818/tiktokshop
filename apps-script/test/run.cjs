@@ -13847,7 +13847,9 @@ console.log('\nword pad')
     Object.keys(tabs).forEach((n) => { st.tabs[n] = tabs[n].map((r) => r.slice()) })
     const maxOf = (n) => (st.max[n] === undefined ? (st.max[n] = Math.max(1000, st.tabs[n].length)) : st.max[n])
     const isText = (n, row, col) => (st.fmt[n] || []).some(([c, r1, r2]) => c === col && row >= r1 && row <= r2)
-    const coerce = (n, row, col, v) => (strict && typeof v === 'string' && /^\d{12,}$/.test(v) && !isText(n, row, col) ? Number(v) : v)
+    // A leading apostrophe is Sheets' "this is text" mark: kept as text, never returned.
+    const coerce = (n, row, col, v) => (typeof v === 'string' && v[0] === "'" ? v.slice(1)
+      : strict && typeof v === 'string' && /^\d{12,}$/.test(v) && !isText(n, row, col) ? Number(v) : v)
     const lastRow = (n) => { const t = st.tabs[n]; let k = t.length; while (k > 0 && (t[k - 1] || []).every(blank)) k--; return k }
     const lastCol = (n) => Math.max(0, ...st.tabs[n].map((r) => { let k = (r || []).length; while (k > 0 && blank(r[k - 1])) k--; return k }))
     const sheet = (n) => ({
@@ -14215,6 +14217,22 @@ console.log('\nword pad')
     eq(st.rows('Factory list').length, 5)
   })
 
+  check('free text Sheets would parse (a "+86" phone, a "-2" note, "0086…") is written as text, ids and times untouched', () => {
+    const st = migrated()
+    const f = L('saveFactory_')({ name: 'Jade Kiln', phone: '+86 138 0000 0000', notes: '=not a formula', contact: '0086 12' }, 'Brien')
+    const rowsOut = st.writes.length
+    eq(L('ftSheetText_')('+86 1'), "'+86 1")
+    eq(L('ftSheetText_')('-2 cartons'), "'-2 cartons")
+    eq(L('ftSheetText_')('0086 12'), "'0086 12")
+    eq(L('ftSheetText_')('Jade Kiln'), 'Jade Kiln')
+    eq(L('ftSheetText_')('India Dec 2026'), 'India Dec 2026')
+    const row = L('ftRowFor_')('Factory list', H['Factory list'], { factory_id: 'F009', name: 'X', phone: '+1', created_at: '2026-12-09T00:00:00.000Z' })
+    eq([row[0], row[5], row[8]], ['F009', "'+1", '2026-12-09T00:00:00.000Z'])
+    const back = st.rows('Factory list').find((x) => x['Factory ID'] === f.factory_id)
+    eq([back.Phone, back.Notes, back.Contact], ['+86 138 0000 0000', '=not a formula', '0086 12'], 'Sheets drops the apostrophe on read')
+    eq(rowsOut > 0, true)
+  })
+
   check('saveTrip: a new trip is Draft; bad, duplicate and inactive letters are refused; a stale version is refused', () => {
     const st = migrated()
     const jade = L('saveFactory_')({ name: 'Jade Kiln' }, 'Brien')
@@ -14371,8 +14389,15 @@ console.log('\nword pad')
     eq(t.trips.map((x) => [x.name, x.status, x.locked_count, x.pinned_count]), [['India Dec 2026', 'Active', 3, 1], ['China Dec 2026', 'Draft', 0, 0]])
     eq(t.trips[0].letters[0], { letter: 'A', factory_id: 'F001', factory: 'Malani', active: true })
     eq(t.factories.find((f) => f.name === 'Malani').locked_count, 2)
+    // Pinned and still Unassigned: listed, so the missing letter can be added from the phone.
+    eq(t.waiting.map((w) => [w.listing_id, w.trip_id, !!w.letter, /^letter_not_in_trip:/.test(w.reason)]), [['7000000000000000011', 'T001', true, true]])
+    const india = t.trips[0]
+    L('saveTrip_')({ trip_id: 'T001', name: india.name, expect_version: india.version,
+      letters: india.letters.map((l) => ({ letter: l.letter, factory_id: l.factory_id })).concat([{ letter: t.waiting[0].letter, factory_id: 'F002' }]) }, 'Brien')
+    gs.__setFn('FT_MEMO_', null); CACHE.store = {}
+    eq(L('factoryTripsForClient_')().waiting, [], 'its letter now resolves on its pin trip')
     const lf = L('listingFactories_')(['7000000000000000010', '7000000000000000011'], '')
-    eq(lf.listings.map((x) => [x.state, x.factory, x.history.length]), [['locked', 'Malani', 1], ['pinned', 'Unassigned', 1]])
+    eq(lf.listings.map((x) => [x.state, x.factory, x.history.length]), [['locked', 'Malani', 1], ['pinned', 'Samarth', 1]], 'resolves through its pin trip now')
     throws(() => L('listingFactories_')(Array.from({ length: 201 }, (_, k) => String(1000000000 + k)), ''), /At most 200/)
     const f = gs.factoriesForClient_()
     eq([f.source, f.migrated, f.trips.length, f.factory_list.length], ['truth', true, 2, 4])

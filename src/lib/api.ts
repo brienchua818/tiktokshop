@@ -581,12 +581,26 @@ export interface FactoryTrips {
   trips: Trip[]
   active_trip_id: string
   conflicts: TripConflict[]
+  /** Pinned listings whose pin trip still lacks their letter: Unassigned until that letter is added. */
+  waiting?: WaitingListing[]
   /** Letter changes seen on the Factories sheet, waiting for an admin (never applied by themselves). */
   sheet_letters?: SheetLetter[]
   view: { fingerprint_ok: boolean; last_written: string } | null
   warnings?: string[]
   sheet_url: string
   migration_trip: string
+}
+
+/** A listing pinned to a trip that does not have its letter (docs/factory-trips.md 3.3): Unassigned. */
+export interface WaitingListing {
+  listing_id: string
+  title: string
+  /** The title's letter ('' when it has none). */
+  letter: string
+  trip_id: string
+  trip: string
+  pinned_at: string
+  reason: string
 }
 
 /** A letter re-pointed, switched off or (held back) added on the Factories sheet, waiting for an admin. */

@@ -22617,4 +22617,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '443af2f-dirty 2026-12-10';
+var BACKEND_BUILD = 'e56b9ae 2026-12-10';

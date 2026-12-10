@@ -261,7 +261,19 @@ version it runs (even one that shares the sealed ones' version).
   cannot be parsed when a section must be set is `TS-SIS-38` (none at all:
   `TS-SIS-39`), refused before any write. The editor's own `webapp` section
   counts as an undeployed edit (`TS-SIS-26`) only when no sealed web app runs
-  or is to run it. The in-flight record, the reuse of an earlier try's
+  or is to run it. Apps Script takes `ANYONE_ANONYMOUS` only with `executeAs`
+  `USER_DEPLOYING` ("Execute as: Me"), and a sealed section's other keys come
+  from the version the web app runs now (in the 10 Dec state, the staff one,
+  whose `executeAs` the repo does not record), so a section sealed
+  `ANYONE_ANONYMOUS` is always given `USER_DEPLOYING` (the preview says so when
+  it differs from the version it runs), and the read-back checks `executeAs`
+  too: a web app on `ANYONE_ANONYMOUS` that does not run as `USER_DEPLOYING` is
+  `TS-SIS-33`, sealed or not. The in-flight record keeps the editor's own
+  `webapp` section, so a `converge` put-back (which has no copy of the editor's
+  files) restores `appsscript.json` as the editor had it: from the first
+  pre-run version whose manifest hashes the same, else the live version's with
+  the editor's section, not whichever web app's section that version carries.
+  The in-flight record, the reuse of an earlier try's
   versions, the undo and `converge` work per deployment (`pending.deployments`:
   the version each one goes to), and the hourly drift check holds each web app
   to the version recorded for IT. Google's deployment reads lag a move, so a

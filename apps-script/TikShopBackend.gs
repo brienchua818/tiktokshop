@@ -20467,6 +20467,22 @@ function sisterVerifiedFiles_(p, key) {
 var SISTER_ACCESS_VALUES = ['ANYONE', 'ANYONE_ANONYMOUS', 'DOMAIN'];
 
 /**
+ * Apps Script takes access ANYONE_ANONYMOUS ("Anyone") only with executeAs
+ * USER_DEPLOYING ("Execute as: Me"): with USER_ACCESSING nobody is signed in
+ * to run as, and anonymous calls still get 401. A section sealed
+ * ANYONE_ANONYMOUS is given USER_DEPLOYING (sisterAssess_), and the read-back
+ * checks it (sisterReadBack_).
+ */
+var SISTER_ANON_EXECUTE_AS = 'USER_DEPLOYING';
+
+/** The problem with a webapp section's executeAs for its access, or '' (none, or not ANYONE_ANONYMOUS). */
+function sisterExecuteAsProblem_(webapp) {
+  if (!webapp || webapp.access !== 'ANYONE_ANONYMOUS' || webapp.executeAs === SISTER_ANON_EXECUTE_AS) return '';
+  return 'access ANYONE_ANONYMOUS with executeAs ' + String(webapp.executeAs || '(not set)') + ', not ' +
+    SISTER_ANON_EXECUTE_AS + ' (anonymous calls get 401)';
+}
+
+/**
  * The blob's per-deployment access ({ id: 'ANYONE' | 'ANYONE_ANONYMOUS' |
  * 'DOMAIN' }), or null when it seals none (each deployment then keeps the
  * access its current version has). Every key must be a sealed deployment id
@@ -20767,7 +20783,9 @@ function sisterManifestSansWebapp_(files) {
  *               appsscript.json "webapp" section its version must carry
  *               (who may open it), what its current version carries, and
  *               where the wanted one came from ('blob' when the blob seals
- *               its access, else its current version 'vN')
+ *               its access, else its current version 'vN'); forcedFrom is
+ *               the executeAs it would have had when a sealed
+ *               ANYONE_ANONYMOUS section is set to USER_DEPLOYING, else ''
  *   groups      the sealed deployments grouped by wanted section, in the
  *               blob's order (the first holds the first sealed deployment,
  *               staff): [{ key, webapp, deps }]. One group: one new version,
@@ -20837,10 +20855,19 @@ function sisterAssess_(p, verified, st) {
     var cur = sisterWebappOf_(deployed[d.version]);
     var current = cur.state === 'unreadable' ? baseWeb : cur.webapp;
     var sealedOne = access && Object.prototype.hasOwnProperty.call(access, d.id);
+    var wantWeb = sealedOne ? Object.assign({}, current || baseWeb || {}, { access: access[d.id] }) : current;
+    // Every other key comes from the version it runs now, which may be another web app's (10 Dec: the API on the
+    // staff version). Anonymous access works only as USER_DEPLOYING, whatever the staff web app runs as.
+    var forced = '';
+    if (sealedOne && wantWeb.access === 'ANYONE_ANONYMOUS' && wantWeb.executeAs !== SISTER_ANON_EXECUTE_AS) {
+      forced = String(wantWeb.executeAs || '(not set)');
+      wantWeb.executeAs = SISTER_ANON_EXECUTE_AS;
+    }
     sections[d.id] = {
-      webapp: sealedOne ? Object.assign({}, current || baseWeb || {}, { access: access[d.id] }) : current,
+      webapp: wantWeb,
       current: current,
-      from: sealedOne ? 'blob' : 'v' + d.version
+      from: sealedOne ? 'blob' : 'v' + d.version,
+      forcedFrom: forced
     };
   });
   var groups = [];
@@ -20881,7 +20908,8 @@ function sisterAccessPlanText_(a) {
     var sec = a.sections[d.id];
     var want = sisterAccessText_(sec.webapp);
     var now = sisterAccessText_(sec.current);
-    return d.id + ' ' + want + (sec.from === 'blob' ? ' (sealed' + (now === want ? '' : '; v' + d.version + ' has ' + now) + ')' :
+    var run = sec.forcedFrom ? '; executeAs ' + SISTER_ANON_EXECUTE_AS + ', not ' + sec.forcedFrom + ' as the version it runs' : '';
+    return d.id + ' ' + want + (sec.from === 'blob' ? ' (sealed' + (now === want ? '' : '; v' + d.version + ' has ' + now) + run + ')' :
       ' (as v' + d.version + ')');
   }).join(', ');
 }
@@ -21017,6 +21045,10 @@ function sisterApply_(p, verified, t0) {
   var inf = prior || { key: k, build: p.build, at: Date.now(), base: a.versions[0], deployed: deployedMap,
     names: verified.files.map(function (f) { return f.name; }), original: {}, newHashes: newHashes,
     manifests: manifests, originalManifest: sisterFileHash_(a.head, 'appsscript') };
+  // The editor's own webapp section (a few bytes, not the file): a put-back with no copy of the editor's files
+  // (sisterConverge_) rebuilds appsscript.json with it, not with whichever web app's section inf.base carries.
+  var headWebNow = sisterWebappOf_(a.head);
+  if (!prior && headWebNow.state !== 'unreadable') inf.originalWebapp = headWebNow.webapp;
   if (!prior) verified.files.forEach(function (f) { inf.original[f.name] = sisterFileHash_(a.head, f.name); });
   else inf.manifests = sisterDistinct_((prior.manifests || []).concat(manifests));
   // The editor's files as this run found them: what its own undo puts back. A carried-forward run did not see
@@ -21215,7 +21247,9 @@ function sisterMove_(p, dep, version) {
 /**
  * Read the project back: every deployed file's hash, and every deployment's
  * version (targets[id]), that the version's appsscript.json gives it the
- * access it should have (wanted[id], a webapp section; null: not checked),
+ * access it should have (wanted[id], a webapp section; null: not checked)
+ * and runs as it should (wanted[id].executeAs; ANYONE_ANONYMOUS only as
+ * USER_DEPLOYING, sisterExecuteAsProblem_),
  * that it is still a WEB_APP, and that its /exec URL is the one it had.
  * Logged, with "ID access X on vN" per deployment; a mismatch is an error
  * row, not an undo (the version is already live and verified on the way
@@ -21278,6 +21312,10 @@ function sisterReadBack_(p, files, webApps, targets, wanted) {
           accessNotes.push(d.id + ' access ' + sisterAccessText_(got.webapp) + ' on v' + version);
           if (want && (!got.webapp || got.webapp.access !== want.access)) {
             problems.push(d.id + ' runs v' + version + ' with access ' + sisterAccessText_(got.webapp) + ', not ' + sisterAccessText_(want));
+          } else if (want && want.executeAs && got.webapp.executeAs !== want.executeAs) {
+            problems.push(d.id + ' runs v' + version + ' as ' + String(got.webapp.executeAs || '(not set)') + ', not ' + want.executeAs);
+          } else if (sisterExecuteAsProblem_(got.webapp)) {
+            problems.push(d.id + ' runs v' + version + ' with ' + sisterExecuteAsProblem_(got.webapp));
           }
         }
       }
@@ -21312,7 +21350,8 @@ function sisterReadBack_(p, files, webApps, targets, wanted) {
  *     version it was on before the run;
  *   - every named file that still holds what the run saved (inf.newHashes)
  *     is restored: from `sourceFiles` (the editor as the failing run found
- *     it) when given, else from the version that was live (inf.base). A file
+ *     it) when given, else from the version that was live (inf.base), with
+ *     appsscript.json as the editor had it (sisterOriginalManifest_). A file
  *     changed by someone since is left alone, and said so.
  * Returns { notes, allBack }; allBack is false while anything is not back
  * (the caller then keeps the record, and a later tick tries again).
@@ -21354,6 +21393,12 @@ function sisterPutBack_(p, inf, webApps, sourceFiles) {
         (inf.names || []).indexOf('appsscript') < 0) restore.push('appsscript');
     if (restore.length) {
       var src = sourceFiles || sisterContent_(p, inf.base);
+      var manifestNote = '';
+      if (!sourceFiles && restore.indexOf('appsscript') >= 0) {
+        var om = sisterOriginalManifest_(p, inf, src);
+        if (om.file) src = src.filter(function (f) { return f.name !== 'appsscript'; }).concat([om.file]);
+        manifestNote = om.note;
+      }
       var next = head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
       restore.forEach(function (name) {
         var b = src.filter(function (f) { return f.name === name; })[0];
@@ -21365,7 +21410,7 @@ function sisterPutBack_(p, inf, webApps, sourceFiles) {
       });
       var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: next });
       var from = sourceFiles ? 'as this run found them' : 'as in v' + inf.base;
-      if (put.ok) notes.push(restore.join(', ') + ' put back ' + from);
+      if (put.ok) notes.push(restore.join(', ') + ' put back ' + from + (manifestNote ? ' (' + manifestNote + ')' : ''));
       else { allBack = false; notes.push(restore.join(', ') + ' NOT put back: ' + apiReason_(put)); }
     }
   } catch (e3) {
@@ -21373,6 +21418,39 @@ function sisterPutBack_(p, inf, webApps, sourceFiles) {
     notes.push('the editor\'s files NOT put back: ' + String((e3 && e3.message) || e3).slice(0, 200));
   }
   return { notes: notes, allBack: allBack };
+}
+
+/**
+ * The editor's appsscript.json as it was before the run, for a put-back that
+ * has no copy of the editor's files (sisterConverge_): { file, note }.
+ * inf.base's manifest is only right when the editor carried ITS webapp
+ * section; with the web apps on different versions (staff ANYONE, API
+ * ANYONE_ANONYMOUS) it may have carried the other one. So: the first version
+ * a sealed deployment ran before the run whose appsscript.json hashes as the
+ * editor's did (inf.originalManifest), else inf.base's with the editor's own
+ * webapp section (inf.originalWebapp), else inf.base's as it is (a record
+ * made before the section was kept). `baseFiles` are inf.base's files.
+ */
+function sisterOriginalManifest_(p, inf, baseFiles) {
+  var mine = function (files) { return (files || []).filter(function (f) { return f.name === 'appsscript'; })[0] || null; };
+  var vs = sisterDistinct_([Number(inf.base)].concat(Object.keys(inf.deployed || {}).map(function (id) {
+    return Number(inf.deployed[id]);
+  })).filter(function (v) { return v > 0; }));
+  for (var i = 0; i < vs.length; i++) {
+    var files = vs[i] === Number(inf.base) ? baseFiles : null;
+    if (!files) { try { files = sisterContent_(p, vs[i]); } catch (e) { files = null; } }
+    if (files && inf.originalManifest && sisterFileHash_(files, 'appsscript') === inf.originalManifest) {
+      return { file: mine(files), note: 'appsscript.json as the editor had it, from v' + vs[i] };
+    }
+  }
+  var b = mine(baseFiles);
+  if (b && Object.prototype.hasOwnProperty.call(inf, 'originalWebapp')) {
+    try {
+      return { file: { name: b.name, type: b.type, source: sisterManifestWith_(String(b.source), inf.originalWebapp) },
+        note: 'appsscript.json from v' + inf.base + ' with the editor\'s webapp access ' + sisterAccessText_(inf.originalWebapp) };
+    } catch (e2) { /* unreadable: as in inf.base below */ }
+  }
+  return { file: b, note: '' };
 }
 
 /**
@@ -22539,4 +22617,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '3a27dc2 2026-12-10';
+var BACKEND_BUILD = '443af2f-dirty 2026-12-10';

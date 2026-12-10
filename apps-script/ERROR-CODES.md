@@ -261,32 +261,32 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-SIS-11` | Sister.gs:1278 | does not hash to the manifest\'s blobSha256 yet (GitHub\'s CDN caches each file for 5 minutes, so one may be newer than the other; or main moved between the two reads; or the pair was not committed together). |
 | `TS-SIS-12` | Sister.gs:1287 | The blob was sealed for another project, build, mode or key than the manifest says (it says / ). Refusing. |
 | `TS-SIS-13` | Sister.gs:1304 | The decrypted files do not match the manifest: ; . |
-| `TS-SIS-14` | Sister.gs:1352 | The Apps Script API did not answer ( ): |
-| `TS-SIS-15` | Sister.gs:1371 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
-| `TS-SIS-16` | Sister.gs:1389 | Could not list the project\'s deployments: |
-| `TS-SIS-17` | Sister.gs:1482 | The project has a file named ; the blob\'s is . Refusing. |
-| `TS-SIS-18` | Sister.gs:1804 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
-| `TS-SIS-19` | Sister.gs:1810 | The project has no versioned web-app deployment to move. |
-| `TS-SIS-20` | Sister.gs:1809 | . Refusing before any change. |
-| `TS-SIS-21` | Sister.gs:1820 | appsscript.json would change; it is never deployed this way. Refusing. |
-| `TS-SIS-22` | Sister.gs:1925 | Could not save the files: |
-| `TS-SIS-23` | Sister.gs:1946 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
-| `TS-SIS-24` | Sister.gs:1968 | Could not move web-app deployment to version : |
+| `TS-SIS-14` | Sister.gs:1368 | The Apps Script API did not answer ( ): |
+| `TS-SIS-15` | Sister.gs:1387 | Could not read the project \'s version through the Apps Script API: (is it still Brien\'s, and is the Apps Script API on for him?) |
+| `TS-SIS-16` | Sister.gs:1405 | Could not list the project\'s deployments: |
+| `TS-SIS-17` | Sister.gs:1498 | The project has a file named ; the blob\'s is . Refusing. |
+| `TS-SIS-18` | Sister.gs:1832 | The blob was sealed , before the one applied last ( ): an old blob put back. Refusing. |
+| `TS-SIS-19` | Sister.gs:1838 | The project has no versioned web-app deployment to move. |
+| `TS-SIS-20` | Sister.gs:1837 | . Refusing before any change. |
+| `TS-SIS-21` | Sister.gs:1848 | appsscript.json would change; it is never deployed this way. Refusing. |
+| `TS-SIS-22` | Sister.gs:1957 | Could not save the files: |
+| `TS-SIS-23` | Sister.gs:1978 | Could not create a version (a project holds at most 200; delete old ones under Project History if that is the reason): |
+| `TS-SIS-24` | Sister.gs:2000 | Could not move web-app deployment to version : |
 | `TS-SIS-25` | Sister.gs:979 | The blob does not start with , or is too short to be one. |
-| `TS-SIS-26` | Sister.gs:1812 | Nothing was changed. |
+| `TS-SIS-26` | Sister.gs:1840 | Nothing was changed. |
 | `TS-SIS-27` | Sister.gs:1257 | apps-script/sister/ was sealed with the key whose fingerprint is , but this backend\'s key is fingerprint (the Drive file " " , id , whose text says "Fingerprint: "). Publish again with that file\'s key. Nothing was decr… |
-| `TS-SIS-28` | Sister.gs:1815 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
+| `TS-SIS-28` | Sister.gs:1843 | Changed by hand since sister-deploy last applied it (Brien edited it in the editor): , . Deploying would overwrite that edit. Copy it into delivery-scheduler and publish again, or publish with --force to overwrite it. No… |
 | `TS-SIS-29` | Sister.gs:1011 | Could not read apps-script/sister/DEPLOY.json from GitHub: . |
 | `TS-SIS-30` | Sister.gs:1161 | + fail_( , + count + + ).message; } else { tail = + sisterHours_(SISTER_RETRY_MS * Math.pow(2, count - 1)) + + count + + SISTER_MAX_FAILS + |
 | `TS-SIS-31` | Sister.gs:1235 | Deferred times over minutes: every run reached the write point more than minutes in (the tick before it, or GitHub and Google, were slow), so nothing was ever written. |
 | `TS-SIS-32` | Sister.gs:1293 | The web-app deployments sealed in the blob ( : , none ) are not the ones the manifest lists ( : , ). The manifest is not signed; the blob is. Refusing. |
-| `TS-SIS-33` | Sister.gs:2139 | + fail_( , + problems.join( ) + (accessNotes.length ? + accessNotes.join( ) + : )).message : + (rereads ? + rereads + + (rereads === 1 ? : ) + : ) + + files.length + + webApps.length + + vs.join( ) + + (notes.length ? + … |
-| `TS-SIS-34` | Sister.gs:1879 |  |
-| `TS-SIS-35` | Sister.gs:2341 | + fail_( , + p.build + + sisterLeftText_(st0) + + sig + + ).message, |
+| `TS-SIS-33` | Sister.gs:2177 | + fail_( , + problems.join( ) + (accessNotes.length ? + accessNotes.join( ) + : )).message : + (rereads ? + rereads + + (rereads === 1 ? : ) + : ) + + files.length + + webApps.length + + vs.join( ) + + (notes.length ? + … |
+| `TS-SIS-34` | Sister.gs:1911 |  |
+| `TS-SIS-35` | Sister.gs:2419 | + fail_( , + p.build + + sisterLeftText_(st0) + + sig + + ).message, |
 | `TS-SIS-36` | Sister.gs:485 | out of time in phase after s (the run stops itself at minutes from the tick\'s start, before Apps Script\'s six-minute limit ends it without a word). Not a refusal of the blob: tried again next tick. |
-| `TS-SIS-37` | Sister.gs:1331 | The per-deployment access sealed in the blob is not usable: ; (allowed: , ). Fix deploymentAccess in publish_sister.py and publish again. Refusing. |
-| `TS-SIS-38` | Sister.gs:1546 | appsscript.json in the editor is not readable JSON, so the web apps\' access (its "webapp" section) cannot be set per deployment. Fix it in the editor (Project Settings > Show appsscript.json) and publish again. Nothing … |
-| `TS-SIS-39` | Sister.gs:1566 | The project has no appsscript.json, so the web apps\' access cannot be set per deployment. Nothing was changed. |
+| `TS-SIS-37` | Sister.gs:1347 | The per-deployment access sealed in the blob is not usable: ; (allowed: , ). Fix deploymentAccess in publish_sister.py and publish again. Refusing. |
+| `TS-SIS-38` | Sister.gs:1562 | appsscript.json in the editor is not readable JSON, so the web apps\' access (its "webapp" section) cannot be set per deployment. Fix it in the editor (Project Settings > Show appsscript.json) and publish again. Nothing … |
+| `TS-SIS-39` | Sister.gs:1582 | The project has no appsscript.json, so the web apps\' access cannot be set per deployment. Nothing was changed. |
 | `TS-STK-01` | Product.gs:3525 | Could not read the listing before changing stock, so nothing was sent. |
 | `TS-STK-02` | Product.gs:3236 | That variation is not on this listing on TikTok right now, so its stock was not changed. It may have been removed, or added moments ago — refresh the listing and try again. |
 | `TS-STK-03` | Product.gs:3242 | That variation has no warehouse on TikTok, so its stock cannot be changed. |

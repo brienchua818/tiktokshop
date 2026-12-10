@@ -13868,6 +13868,122 @@ console.log('\nword pad')
     eq(w.rows().slice(-1).map((x) => [x[2], x[5]]), [['drift', 'ok']])
   })
 
+  // ── review: anonymous access works only as "Execute as: Me" (USER_DEPLOYING); the repo does not record what
+  // the staff web app runs as, and the API's other webapp keys come from the version it runs (the staff one) ──
+  const MANI_AS = (executeAs, access) => JSON.stringify({ timeZone: 'Asia/Singapore', webapp: { executeAs, access } })
+  function accessAsWorld(o = {}) {
+    const w = sisterWorld(o)
+    w.files = withManifest(w.files, MANI_AS('USER_ACCESSING', 'ANYONE'))
+    w.versionFiles[40] = withManifest(w.versionFiles[40], MANI_AS('USER_ACCESSING', 'ANYONE'))
+    return w
+  }
+
+  check('sister access: the staff web app runs as the user: the API version is still USER_DEPLOYING with ANYONE_ANONYMOUS', () => {
+    const w = accessAsWorld({ sealAccess: SPLIT })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, versionOf(w, 'API'), versionOf(w, 'STAFF')], ['applied', 51, 52])
+    eq(webOf(w.versionFiles[51]), { executeAs: 'USER_DEPLOYING', access: 'ANYONE_ANONYMOUS' }, 'forced: anonymous needs Execute as: Me')
+    eq(webOf(w.versionFiles[52]), { executeAs: 'USER_ACCESSING', access: 'ANYONE' }, 'the staff web app keeps what it runs as')
+    eq(webOf(w.files), { executeAs: 'USER_ACCESSING', access: 'ANYONE' }, 'the editor left with the staff section')
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(rb[5], 'ok', rb[4])
+    eq(/STAFF access ANYONE on v52, API access ANYONE_ANONYMOUS on v51/.test(rb[4]), true, rb[4])
+    // done not recorded: found already live (the forced section is what it should carry), nothing written again
+    setState((s) => { delete s.projects[SCHED] })
+    const n = w.writes().length
+    eq([gs.runSisterDeploy_().moved, w.writes().length], [0, n])
+    // the preview says so
+    const wp = accessAsWorld({ sealAccess: SPLIT, mode: 'preview' })
+    gs.runSisterDeploy_()
+    const row = wp.rows()[0][4]
+    eq(/API ANYONE_ANONYMOUS \(sealed; v40 has ANYONE; executeAs USER_DEPLOYING, not USER_ACCESSING as the version it runs\)/.test(row), true, row)
+    eq(/STAFF ANYONE \(sealed\)/.test(row), true, row)
+  })
+
+  check('sister access: the read-back fails (TS-SIS-33) when the anonymous version does not run as USER_DEPLOYING', () => {
+    const w = accessAsWorld({ sealAccess: SPLIT })
+    // Google keeps the staff executeAs on the API's version: the access reads right, the web app still 401s.
+    w.moveHook = (d, w) => {
+      if (d.deploymentId === 'API') w.versionFiles[d.deploymentConfig.versionNumber] = withManifest(w.versionFiles[d.deploymentConfig.versionNumber], MANI_AS('USER_ACCESSING', 'ANYONE_ANONYMOUS'))
+    }
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(rb[5], 'error')
+    eq(/TS-SIS-33.*MISMATCH: API runs v51 as USER_ACCESSING, not USER_DEPLOYING/.test(rb[4]), true, rb[4])
+    eq(/confirmed/.test(rb[4]), false)
+  })
+
+  check('sister access: an anonymous version with USER_ACCESSING is a read-back error even with no access sealed', () => {
+    const w = sisterWorld()
+    w.files = withManifest(w.files, MANI_AS('USER_ACCESSING', 'ANYONE_ANONYMOUS'))
+    w.versionFiles[40] = withManifest(w.versionFiles[40], MANI_AS('USER_ACCESSING', 'ANYONE_ANONYMOUS'))
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(rb[5], 'error')
+    eq(/STAFF runs v51 with access ANYONE_ANONYMOUS with executeAs USER_ACCESSING, not USER_DEPLOYING \(anonymous calls get 401\)/.test(rb[4]), true, rb[4])
+  })
+
+  // The hand-fix state: staff on v40 (ANYONE), API on v45 (ANYONE_ANONYMOUS), the editor holding the API's section.
+  function handFixWorld(editorManifest) {
+    const w = accessWorld({ sealAccess: SPLIT })
+    w.versionFiles[45] = withManifest(projectFiles(), MANI('ANYONE_ANONYMOUS'))
+    w.versions = 50
+    w.deps.filter((d) => d.deploymentId === 'API')[0].deploymentConfig.versionNumber = 45
+    w.files = withManifest(w.files, editorManifest || MANI('ANYONE_ANONYMOUS'))
+    return w
+  }
+  // The deployments as they were when the STAFF move was sent but had not landed (the hook runs after it lands).
+  const unmoved = (deps) => JSON.parse(JSON.stringify(deps)).map((d) => {
+    if (d.deploymentId === 'STAFF') d.deploymentConfig.versionNumber = 40
+    return d
+  })
+  // Cut off at the STAFF move (the last step): the editor then holds the staff section, which v40 carries too.
+  function cutOffAtStaffMove(w) {
+    let snap = null
+    w.moveHook = (d, ww) => { if (d.deploymentId === 'STAFF' && !snap) snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(ww.files)), deps: unmoved(ww.deps) } }
+    gs.runSisterDeploy_()
+    w.moveHook = null
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps)
+    setState((st) => { st.busyUntil = 0; st.projects[SCHED].done = 'another blob' })
+    w.manifest = { format: 'sister-deploy-v1', projects: [] }
+    gs.runSisterDeploy_()
+    return w.rows().filter((x) => x[2] === 'converge').slice(-1)[0]
+  }
+
+  check('sister access: a cut-off run put back by a later tick restores the editor\'s OWN appsscript.json, not inf.base\'s', () => {
+    const w = handFixWorld()
+    const before = w.files.filter((f) => f.name === 'appsscript')[0].source
+    const row = cutOffAtStaffMove(w)
+    eq([versionOf(w, 'STAFF'), versionOf(w, 'API')], [40, 45], 'each back on its own version')
+    eq(w.files.filter((f) => f.name === 'appsscript')[0].source, before, 'byte for byte the editor\'s (the API section), not v40\'s staff one')
+    eq(w.files.filter((f) => f.name === 'Code')[0].source, projectFiles()[1].source)
+    eq(sched(w).inflight, null)
+    eq(/appsscript put back as in v40 \(appsscript.json as the editor had it, from v45\)/.test(row[4]), true, row[4])
+  })
+
+  check('sister access: an editor manifest no version holds byte for byte gets back its own webapp section on v40\'s manifest', () => {
+    // same keys and section as v45, other formatting: no hash match, so the section is put on inf.base's manifest
+    const w = handFixWorld(JSON.stringify(JSON.parse(MANI('ANYONE_ANONYMOUS')), null, 2))
+    const row = cutOffAtStaffMove(w)
+    eq(webOf(w.files), { executeAs: 'USER_DEPLOYING', access: 'ANYONE_ANONYMOUS' }, 'the editor\'s webapp section, not the staff one')
+    eq(JSON.parse(w.files.filter((f) => f.name === 'appsscript')[0].source).timeZone, 'Asia/Singapore')
+    eq(/appsscript.json from v40 with the editor's webapp access ANYONE_ANONYMOUS/.test(row[4]), true, row[4])
+    // a record made before the section was kept: inf.base's manifest, as before
+    const w2 = handFixWorld(JSON.stringify(JSON.parse(MANI('ANYONE_ANONYMOUS')), null, 2))
+    let snap = null
+    w2.moveHook = (d, ww) => { if (d.deploymentId === 'STAFF' && !snap) snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(ww.files)), deps: unmoved(ww.deps) } }
+    gs.runSisterDeploy_()
+    w2.moveHook = null
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    w2.files = snap.files; w2.deps.splice(0, w2.deps.length, ...snap.deps)
+    setState((st) => { st.busyUntil = 0; st.projects[SCHED].done = 'another blob'; delete st.projects[SCHED].inflight.originalWebapp })
+    w2.manifest = { format: 'sister-deploy-v1', projects: [] }
+    gs.runSisterDeploy_()
+    eq(webOf(w2.files).access, 'ANYONE', 'old record: as in v40')
+    eq(sched(w2).inflight, null)
+  })
+
   check('sister read-back: a lagging read is read again — "confirmed (after N re-reads)", not TS-SIS-33', () => {
     const w = sisterWorld()
     laggingReads(w, 'STAFF', 2)

@@ -8,6 +8,7 @@ import Icon, { type IconName } from '../ui/Icon'
 import type { ThemeChoice } from '../lib/theme'
 import { setSkin, useSkin, type Skin } from '../lib/skin'
 import { setAutoEnhance, useAutoEnhance, useEnhancePaused } from '../capture/autoEnhance'
+import { useActiveTrip } from '../factory/ActiveTrip'
 
 /**
  * Everything that is not listing or orders.
@@ -31,6 +32,8 @@ export default function More({
 }) {
   const [links, setLinks] = useState<DriveLinks | null>(user.links ?? null)
   const [pendingUsers, setPendingUsers] = useState<number | null>(null)
+  // The trip in force, on the Factories & trips row: seen before a live starts.
+  const trip = useActiveTrip()
 
   // The links come with whoami, but a session restored from storage skipped
   // that response — so ask once rather than showing rows that go nowhere.
@@ -93,6 +96,14 @@ export default function More({
             badge={pendingUsers ?? 0}
           />
         )}
+        {/* Factory trips (9 Dec): each trip's letters and the factory locked
+            onto each listing. Everyone sees it; only admins change it. */}
+        <Row
+          to="/more/factories"
+          icon="tag"
+          label="Factories & trips"
+          detail={trip.known ? (trip.name ? `Active trip: ${trip.name}` : 'No trip is active') : "Each trip's letters, and every listing's factory"}
+        />
         {links && (
           <>
             <Row href={links.sheet} icon="sheet" label="Data sheet" detail="Listings, SKUs, orders and the log" />

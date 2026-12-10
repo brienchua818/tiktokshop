@@ -480,17 +480,216 @@ export interface ListingTotals extends Partial<Tally> {
    * "Unassigned". Absent from a backend older than the factory export.
    */
   factory?: string
-  factory_via?: 'listing_id' | 'prefix' | ''
+  /**
+   * How it was placed. Factory trips (9 Dec): 'lock' and 'manual' are locked
+   * onto the listing id; 'pinned' read through the trip the listing was
+   * first met on; 'provisional' read through the active trip, not locked yet.
+   * 'listing_id' and 'prefix' come from the old table (the fallback).
+   */
+  factory_via?: 'listing_id' | 'prefix' | 'lock' | 'manual' | 'pinned' | 'provisional' | ''
+  /** Factory trips: the locked factory's stable id ('' when Unassigned). Absent from an older backend. */
+  factory_id?: string
+  /** The trip whose letter map placed it. */
+  trip?: string
+  lock?: LockState
+  /** The title's letter disagrees with the lock: shown, never switched. */
+  conflict?: FactoryConflict | null
+  /** 'no_letter', 'letter_not_in_trip:<L>@<trip>' or 'no_active_trip'. */
+  unassigned_reason?: string
+}
+
+/** Factory trips (docs/factory-trips.md): how a listing's factory is held. */
+export type LockState = 'locked' | 'manual' | 'pinned' | 'unlocked'
+
+export interface FactoryConflict {
+  /** The title's letter now ('' for a clash imported from the Factories sheet). */
+  letter: string
+  says_factory_id: string
+  says_factory: string
+  source?: 'title' | 'sheet_edit'
 }
 
 /** Where the factory names came from, on an orderSummary answer. */
 export interface FactorySource {
   /** Active factories in the table's order. */
   names: string[]
-  /** 'defaults' when the shared table could not be read; `error` says why. */
-  source: 'sheet' | 'defaults'
+  /**
+   * 'truth' when each listing's factory comes from its lock (factory trips);
+   * 'sheet' or 'defaults' when the locks could not be read and the old
+   * Factories table placed them (`locks: 'legacy'`).
+   */
+  source: 'truth' | 'sheet' | 'defaults'
   error?: string
   sheet_url?: string
+  locks?: 'legacy'
+  active_trip?: string
+  active_trip_id?: string
+}
+
+/** One factory of the master Factory list. */
+export interface FactoryRow {
+  factory_id: string
+  name: string
+  pickup: string
+  address: string
+  contact: string
+  phone: string
+  active: boolean
+  notes: string
+  locked_count?: number
+}
+
+export interface TripLetter {
+  letter: string
+  factory_id: string
+  factory: string
+  /** False when the factory was made inactive after the trip was planned. */
+  active: boolean
+}
+
+export interface Trip {
+  trip_id: string
+  name: string
+  status: 'Active' | 'Draft' | 'Closed'
+  activated_at: string
+  activated_by: string
+  closed_at: string
+  created_at?: string
+  notes: string
+  /** The letters' hash, sent back as expect_version on a save. */
+  version: string
+  letters: TripLetter[]
+  locked_count: number
+  pinned_count: number
+}
+
+export interface TripConflict {
+  listing_id: string
+  title: string
+  factory_id: string
+  factory: string
+  trip: string
+  letter: string
+  says_factory_id: string
+  says_factory: string
+  says_letter: string
+  source: 'title' | 'sheet_edit'
+}
+
+/** The `factoryTrips` answer. `migrated` false: the old Factories table still decides. */
+export interface FactoryTrips {
+  source: 'truth' | 'legacy'
+  migrated: boolean
+  /** The trip tabs exist but cannot be read (a header renamed by hand): show `why`, never Migrate. */
+  unreadable?: boolean
+  why?: string
+  factories: FactoryRow[]
+  trips: Trip[]
+  active_trip_id: string
+  conflicts: TripConflict[]
+  /** Pinned listings whose pin trip still lacks their letter: Unassigned until that letter is added. */
+  waiting?: WaitingListing[]
+  /** Letter changes seen on the Factories sheet, waiting for an admin (never applied by themselves). */
+  sheet_letters?: SheetLetter[]
+  view: { fingerprint_ok: boolean; last_written: string } | null
+  warnings?: string[]
+  sheet_url: string
+  migration_trip: string
+}
+
+/** A listing pinned to a trip that does not have its letter (docs/factory-trips.md 3.3): Unassigned. */
+export interface WaitingListing {
+  listing_id: string
+  title: string
+  /** The title's letter ('' when it has none). */
+  letter: string
+  trip_id: string
+  trip: string
+  pinned_at: string
+  reason: string
+}
+
+/** A letter re-pointed, switched off or (held back) added on the Factories sheet, waiting for an admin. */
+export interface SheetLetter {
+  trip_id: string
+  trip: string
+  letter: string
+  from_factory_id: string
+  from_factory: string
+  /** '' when the sheet switched the letter off (`remove`). */
+  to_factory: string
+  remove: boolean
+  /** A NEW letter held back because a closed trip (`seen_on`) maps it to the same factory; from_factory is ''. */
+  added?: boolean
+  seen_on?: string
+  seen_at: string
+}
+
+/** One row of a listing's lock history (the ledger, append-only). */
+export interface LockHistoryRow {
+  factory_id: string
+  factory: string
+  trip: string
+  letter: string
+  source: string
+  locked_at: string
+  by: string
+  note: string
+}
+
+/** One listing's factory, as `listingFactories` and `changeListingFactory` answer. */
+export interface ListingFactory {
+  listing_id: string
+  state: LockState
+  factory_id: string
+  factory: string
+  trip_id: string
+  trip: string
+  letter: string
+  source: string
+  locked_at: string
+  by: string
+  via: '' | 'lock' | 'manual' | 'pinned' | 'provisional'
+  unassigned_reason: string
+  conflict: FactoryConflict | null
+  title?: string
+  history?: LockHistoryRow[]
+}
+
+/** activateTrip's figures (dry run) or result. */
+export interface TripSwitch {
+  dry_run: boolean
+  trip_id: string
+  trip: string
+  old_trip_id: string
+  old_trip: string
+  letters: { letter: string; factory_id: string; factory: string }[]
+  locked: number
+  pinned_to_old: number
+  unlocked_with_letter: number
+  locked_first?: number
+  pinned_first?: number
+  active_trip_id?: string
+}
+
+/** migrateFactoryTrips' answer (docs/factory-trips.md section 6). */
+export interface TripMigration {
+  dry_run: boolean
+  ok: boolean
+  factories_created: string[]
+  factories_reused: string[]
+  trip_id: string
+  trip_created: boolean
+  letters_added: string[]
+  letters_conflicting: string[]
+  activated: boolean
+  active_other: string
+  locks_added: number
+  pins_added: number
+  already_locked: number
+  no_letter: number
+  candidates: number
+  verify_mismatches: { listing_id: string; lock: string; old_reader: string }[]
 }
 
 /**
@@ -1250,6 +1449,52 @@ export const api = {
       'removeVariation',
       { body: { listing_id: listingId, tiktok_sku_id: tiktokSkuId }, timeoutMs: 90_000 },
     ),
+
+  // ── Factory trips (docs/factory-trips.md) ───────────────────────────
+  /** Factories, trips with their letter maps, conflicts. A read, for anyone. */
+  factoryTrips: () => call<FactoryTrips>('factoryTrips', { timeoutMs: 60_000 }),
+
+  /** Each listing's locked factory, conflict and history. A read. */
+  listingFactories: (q: { listing_ids?: string[]; shop_id?: string }) =>
+    call<{ source: 'truth' | 'legacy'; why?: string; active_trip_id?: string; active_trip?: string; listings: ListingFactory[] }>(
+      'listingFactories',
+      { body: { ...q }, timeoutMs: 60_000 },
+    ),
+
+  /** Add (no factory_id) or edit a factory. Admin. */
+  saveFactory: (f: Partial<FactoryRow> & { name: string }) =>
+    call<FactoryRow>('saveFactory', { body: { ...f }, timeoutMs: 60_000 }),
+
+  /** Add (no trip_id) or edit a trip's name and letter map. Admin. */
+  saveTrip: (t: { trip_id?: string; name: string; notes?: string; letters: { letter: string; factory_id: string }[]; expect_version?: string }) =>
+    call<{ trip_id: string; name: string; status: string; version: string }>('saveTrip', { body: { ...t }, timeoutMs: 60_000 }),
+
+  /** Set a trip active. `dry_run` answers the confirm sheet's figures and changes nothing. Admin. */
+  activateTrip: (q: { trip_id: string; expect_active_trip_id: string; lock_previous: boolean; dry_run: boolean }) =>
+    call<TripSwitch>('activateTrip', { body: { ...q }, timeoutMs: 120_000 }),
+
+  /** Change a listing's factory: one manual row, logged. Admin. */
+  changeListingFactory: (q: { listing_id: string; factory_id: string; expect_factory_id: string; note?: string }) =>
+    call<ListingFactory>('changeListingFactory', { body: { ...q }, timeoutMs: 60_000 }),
+
+  /** Lock these listings now. Admin. */
+  lockListings: (listingIds: string[]) =>
+    call<{ results: { listing_id: string; outcome: string }[]; locked: number; pinned: number }>('lockListings', {
+      body: { listing_ids: listingIds },
+      timeoutMs: 120_000,
+    }),
+
+  /** Today's Factories table becomes the first trip. Dry run unless dry_run is false. Admin. */
+  migrateFactoryTrips: (dryRun: boolean) =>
+    call<TripMigration>('migrateFactoryTrips', { body: { dry_run: dryRun }, timeoutMs: LONGEST_RUN_MS }),
+
+  /** A letter change seen on the Factories sheet: apply it to its trip, or ignore it. Admin. */
+  resolveSheetLetter: (q: { trip_id: string; letter: string; decision: 'apply' | 'ignore' }) =>
+    call<{ applied: boolean; said: string }>('resolveSheetLetter', { body: { ...q }, timeoutMs: 60_000 }),
+
+  /** Absorb any hand edit of the Factories tab, then rewrite it from the truth. Admin. */
+  rebuildFactoriesView: () =>
+    call<{ rows: number; imported: string[]; fingerprint: string }>('rebuildFactoriesView', { timeoutMs: 120_000 }),
 
   /** The allowlist. Admins only; the backend refuses everyone else with 403. */
   users: () => call<UserRow[]>('users'),

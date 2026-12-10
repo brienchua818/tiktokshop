@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, retryRead, type ListingState, type VariantStyle } from '../lib/api'
+import { api, retryRead, type ListingFactory, type ListingState, type VariantStyle } from '../lib/api'
 import { activePrefixFrom, formatIdentifier, nextIdentifier, parseIdentifier, pickNext } from '../lib/identifiers'
 import {
   validateVariantName,
@@ -39,12 +39,27 @@ import type { EarlierName } from '../wordpad/WordPad'
 import { stripIdentifier } from '../wordpad/identifier'
 import { WORDPAD_ON } from '../wordpad/flag'
 import DraftQueue from './DraftQueue'
+import { showsOriginalTotal } from './reconcile'
 import { onQueueChange as onSenderChange } from '../offline/runner'
 import BarSpacer from '../ui/BarSpacer'
 import BulkAdd, { type BulkDetails } from './BulkAdd'
 import Icon from '../ui/Icon'
 import { useDismiss } from '../ui/useDismiss'
 import { offerRepeat, previousName, REPEAT_PAD, RepeatNameButton, type SavedName } from './RepeatName'
+import {
+  costHint,
+  detailsOf,
+  fillPad,
+  roomForFigure,
+  useBoxWidth,
+  offerCostFill,
+  offerFill,
+  PrevFillButton,
+  previousDetails,
+  type PrevDetails,
+} from './PrevFill'
+import FactoryChip from '../factory/FactoryChip'
+import { TripPill, useActiveTrip } from '../factory/ActiveTrip'
 
 /**
  * Build SKUs against one factory stream.
@@ -259,6 +274,43 @@ export default function ListingDetail({
     return rows.map(({ identifier, name }) => ({ identifier, name }))
   }, [drafts, live])
   /**
+   * This listing's variations' price, stock and cost, oldest first, for the
+   * forms' "use previous" buttons (Brien, 9 Dec). Ordered as earlierNames.
+   *
+   * For a variation that is both this phone's (pushed) draft and a live row,
+   * the live row's price and cost win: Edit cost and the Stock sheet change
+   * the live row only, and a corrected figure must not be undone by copying
+   * the draft's old one onto the next variant (review, 9 Dec). Stock is the
+   * live row's total (available plus sold) only when TikTok has said one
+   * above 0, as showsOriginalTotal; else the draft's, else none, so the
+   * button never offers a stock the form refuses (STOCK_MIN 1).
+   */
+  const earlierDetails = useMemo((): PrevDetails[] => {
+    const rows = new Map<string, { d: PrevDetails; at: number; seq: number }>()
+    const add = (d: PrevDetails, createdAt: string) => {
+      const key = d.identifier.trim().toUpperCase()
+      if (!key || rows.has(key)) return
+      rows.set(key, { d, at: Date.parse(createdAt) || 0, seq: parseIdentifier(d.identifier)?.seq ?? 0 })
+    }
+    for (const d of drafts) add(detailsOf(d), d.created_at)
+    for (const v of live?.variants ?? []) {
+      if (v.removed) continue
+      const fromLive = detailsOf({ ...v, stock: showsOriginalTotal(v) ? v.stock_total : null })
+      const row = rows.get(v.identifier.trim().toUpperCase())
+      if (row) {
+        row.d = {
+          ...fromLive,
+          identifier: row.d.identifier,
+          price: fromLive.price || row.d.price,
+          stock: fromLive.stock || row.d.stock,
+          // A backend that keeps no cost says none: the draft's stands.
+          ...(fromLive.cost ? {} : { cost: row.d.cost, currency: row.d.currency }),
+        }
+      } else add(fromLive, v.created_at)
+    }
+    return [...rows.values()].sort((a, b) => a.at - b.at || a.seq - b.seq).map((r) => r.d)
+  }, [drafts, live])
+  /**
    * The currencies this listing's costs are in, most common first, for the
    * forms' mixed-currency warning (Brien, 10 Dec). Listed variations as the
    * backend has them, and drafts not yet sent.
@@ -337,6 +389,9 @@ export default function ListingDetail({
         <ListingPill status={productStatus} />
       </div>
 
+      {/* Its factory (factory trips, 9 Dec), once the backend has locks. */}
+      <ListingFactoryLine listingId={listing.listing_id} title={listingName} />
+
       {/* The daily cap is surfaced before it bites. New shops are limited to
           100 uploads a day, which a 200-SKU stream would hit at item 101.
           Only warned on a number we actually know: without server-side push
@@ -379,6 +434,7 @@ export default function ListingDetail({
             costSupported={costSupported}
             costCurrenciesHere={costCurrenciesHere}
             earlier={earlierNames}
+            earlierDetails={earlierDetails}
             nameMax={nameMax}
             // The claim is not awaited. It is one Apps Script round trip (up
             // to 30 s on weak 4G), and holding the form on 'Listing…' for it
@@ -435,6 +491,7 @@ export default function ListingDetail({
             heldSeq={claimed && claimed.prefix === next.prefix ? claimed.seq : undefined}
             onStateChange={setBulkState}
             earlier={earlierNames}
+            previous={previousDetails(null, earlierDetails)}
             onSaved={async (count, renumbered, { partial }) => {
               await refreshDrafts()
               // Not awaited, for the same reason as the single form's.
@@ -452,6 +509,44 @@ export default function ListingDetail({
 
       {/* Clears the fixed List bar this screen adds. */}
       <BarSpacer />
+    </div>
+  )
+}
+
+/**
+ * The listing's factory under its title: the chip the Orders screen shows,
+ * read once when the listing opens. Silent on any failure and on a backend
+ * without factory locks — listing must never wait on it.
+ */
+function ListingFactoryLine({ listingId, title }: { listingId: string; title: string }) {
+  const [info, setInfo] = useState<ListingFactory | null>(null)
+  // The trip whose letters a new "(A)" is read through: seen before anything locks.
+  const trip = useActiveTrip()
+  useEffect(() => {
+    let live = true
+    if (!listingId || typeof api.listingFactories !== 'function') return
+    api
+      .listingFactories({ listing_ids: [listingId] })
+      .then((r) => {
+        if (live && r && r.source === 'truth' && r.listings?.[0]) setInfo(r.listings[0])
+      })
+      .catch(() => {
+        /* no chip: the listing works the same */
+      })
+    return () => {
+      live = false
+    }
+  }, [listingId])
+  if (!info && !trip.known) return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 -mt-2 min-w-0" data-listing-factory-row>
+      {info && (
+        <span className="flex items-center gap-2 min-w-0 max-w-full">
+          <span className="text-xs text-muted shrink-0">Factory</span>
+          <FactoryChip listingId={listingId} info={info} title={title} onChanged={setInfo} />
+        </span>
+      )}
+      <TripPill className={info ? '' : 'my-1'} />
     </div>
   )
 }
@@ -628,6 +723,7 @@ function SkuForm({
   costSupported,
   costCurrenciesHere = [],
   earlier,
+  earlierDetails = [],
   nameMax = VALUE_NAME_PROVEN,
 }: {
   shop: Shop
@@ -649,6 +745,8 @@ function SkuForm({
   onSaved: () => Promise<void>
   /** This listing's variations by name, for the word pad (Studio only). */
   earlier: readonly EarlierName[]
+  /** This listing's variations' price, stock and cost, oldest first, for "use previous". */
+  earlierDetails?: readonly PrevDetails[]
 }) {
   const [photo, setPhoto] = useState<Blob | null>(null)
   const [photoUrl, setPhotoUrl] = useState<string | null>(null)
@@ -689,6 +787,66 @@ function SkuForm({
   const [stock, setStock] = useState('')
   const unitCost = useCost()
   const costCurrencies = useOfferedCostCurrencies()
+  /**
+   * "Use previous" on price, stock and cost (Brien, 9 Dec): the variation
+   * "Same" repeats, with its figures. The last one saved from this form
+   * (kept with its listing, as lastSaved is), else the listing's newest.
+   */
+  const [lastDetails, setLastDetails] = useState<(PrevDetails & { listingId: string }) | null>(null)
+  const prev = previousDetails(lastDetails?.listingId === listing.listing_id ? lastDetails : null, earlierDetails)
+  const priceInput = useRef<HTMLInputElement | null>(null)
+  const stockInput = useRef<HTMLInputElement | null>(null)
+  const costInput = useRef<HTMLInputElement | null>(null)
+  // Each box's width, so a box too narrow for a chip's figure gets the icon alone.
+  const priceWidth = useBoxWidth(priceInput)
+  const stockWidth = useBoxWidth(stockInput)
+  const costWidth = useBoxWidth(costInput)
+  const showPrevPrice = !!prev && offerFill(prev.price, price)
+  const showPrevStock = !!prev && offerFill(prev.stock, stock)
+  const showPrevCost = costSupported && offerCostFill(prev, unitCost.cost, unitCost.currency, costCurrencies)
+  /** The three buttons, for either look. */
+  const prevFill = (tone: 'studio' | 'classic') => ({
+    price:
+      showPrevPrice && prev ? (
+        <PrevFillButton
+          hint={prev.price}
+          label={`Use previous price S$${prev.price}`}
+          input={priceInput}
+          onFill={() => setPrice(prev.price)}
+          tone={tone}
+          typed={price}
+          width={priceWidth}
+        />
+      ) : null,
+    stock:
+      showPrevStock && prev ? (
+        <PrevFillButton
+          hint={prev.stock}
+          label={`Use previous stock ${prev.stock}`}
+          input={stockInput}
+          onFill={() => setStock(prev.stock)}
+          tone={tone}
+          typed={stock}
+          width={stockWidth}
+        />
+      ) : null,
+    cost:
+      showPrevCost && prev ? (
+        <PrevFillButton
+          hint={costHint(prev)}
+          label={`Use previous cost ${costHint(prev)}`}
+          input={costInput}
+          onFill={() => {
+            // The amount and its currency together: a figure never loses its
+            // currency, and one copied with it is not asked about (useCost).
+            unitCost.copyCost(prev.cost, prev.currency)
+          }}
+          tone={tone}
+          typed={unitCost.cost}
+          width={costWidth}
+        />
+      ) : null,
+  })
   // The photo, base64-encoded once when it is taken. Encoding here rather
   // than at push time means the cost is paid while the operator is still
   // framing the next product, not while they are waiting for a queue to drain.
@@ -987,6 +1145,7 @@ function SkuForm({
       }
       await enqueue(draft, photo)
       setLastSaved({ listingId: listing.listing_id, identifier, name: draft.variant_name ?? '' })
+      setLastDetails({ listingId: listing.listing_id, ...detailsOf(draft) })
 
       // Clear everything that varies per product. Weight and dimensions are
       // constants now, so there is nothing to preserve between SKUs.
@@ -1034,6 +1193,7 @@ function SkuForm({
     const field =
       'w-full min-w-0 h-13 bg-sunken border border-line rounded-[16px] px-3.5 text-base text-fg outline-none focus:border-accent'
     const label = 'flex flex-col gap-1.5 min-w-0 text-xs text-muted'
+    const fills = prevFill('studio')
     return (
       // `listing-form-panel`: on a landscape iPad the panel is the column's
       // full height and scrolls inside itself (index.css, Studio iPad).
@@ -1166,45 +1326,63 @@ function SkuForm({
         {/* One row of three from 360 px; below that, price and stock share a
             row and the cost takes the next, as before. */}
         <div className={`grid grid-cols-2 gap-2${costSupported ? ' min-[360px]:grid-cols-3' : ''}`}>
+          {/* "Use previous" sits inside each box's right end, as "Same"
+              does in the name box (Brien, 9 Dec); the placeholder is
+              hidden while it shows, since the chip says it better. */}
           <label className={label}>
             Price (SGD)
-            <input
-              inputMode="decimal"
-              value={price}
-              onChange={(e) => setPrice(e.target.value)}
-              placeholder="18.90"
-              aria-label="Price in Singapore dollars"
-              className={field}
-            />
+            <div className="relative">
+              <input
+                ref={priceInput}
+                inputMode="decimal"
+                value={price}
+                onChange={(e) => setPrice(e.target.value)}
+                placeholder="18.90"
+                aria-label="Price in Singapore dollars"
+                className={fills.price ? `${field} placeholder:text-transparent` : field}
+                style={fills.price && prev ? { paddingRight: fillPad(prev.price, price, priceWidth) } : undefined}
+              />
+              {fills.price}
+            </div>
           </label>
           <label className={label}>
             Stock
-            <input
-              inputMode="numeric"
-              value={stock}
-              onChange={(e) => setStock(e.target.value)}
-              placeholder="e.g. 4"
-              aria-label="Stock"
-              className={field}
-            />
+            <div className="relative">
+              <input
+                ref={stockInput}
+                inputMode="numeric"
+                value={stock}
+                onChange={(e) => setStock(e.target.value)}
+                placeholder="e.g. 4"
+                aria-label="Stock"
+                className={fills.stock ? `${field} placeholder:text-transparent` : field}
+                style={fills.stock && prev ? { paddingRight: fillPad(prev.stock, stock, stockWidth) } : undefined}
+              />
+              {fills.stock}
+            </div>
           </label>
           {costSupported && (
             <label className={`${label} col-span-2 min-[360px]:col-span-1`}>
               Cost · {unitCost.currency}
-              <input
-                inputMode="decimal"
-                value={unitCost.cost}
-                // A decimal comma ("4,50") is a decimal point; any other comma
-                // ("1,500") is left as typed and refused, as in CostField.
-                onChange={(e) => {
-                  const v = e.target.value
-                  unitCost.setCost(/^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v)
-                }}
-                aria-invalid={costProblem ? true : undefined}
-                placeholder="optional"
-                aria-label={`Cost (optional), in ${unitCost.currency}`}
-                className={field}
-              />
+              <div className="relative">
+                <input
+                  ref={costInput}
+                  inputMode="decimal"
+                  value={unitCost.cost}
+                  // A decimal comma ("4,50") is a decimal point; any other comma
+                  // ("1,500") is left as typed and refused, as in CostField.
+                  onChange={(e) => {
+                    const v = e.target.value
+                    unitCost.setCost(/^\d+,\d{1,2}$/.test(v) ? v.replace(',', '.') : v)
+                  }}
+                  aria-invalid={costProblem ? true : undefined}
+                  placeholder="optional"
+                  aria-label={`Cost (optional), in ${unitCost.currency}`}
+                  className={fills.cost ? `${field} placeholder:text-transparent` : field}
+                  style={fills.cost && prev ? { paddingRight: fillPad(costHint(prev), unitCost.cost, costWidth) } : undefined}
+                />
+                {fills.cost}
+              </div>
             </label>
           )}
         </div>
@@ -1285,6 +1463,7 @@ function SkuForm({
     )
   }
 
+  const fills = prevFill('classic')
   return (
     <div className="bg-raised border border-line2 rounded-xl p-3 space-y-2.5">
       {/*
@@ -1384,22 +1563,35 @@ function SkuForm({
             $
           </span>
           <input
+            ref={priceInput}
             inputMode="decimal"
             value={price}
             onChange={(e) => setPrice(e.target.value)}
             placeholder="Price"
             aria-label="Price in Singapore dollars"
-            className="w-full bg-sunken border border-line rounded-lg pl-7 pr-3 h-11 text-sm text-fg outline-none focus:border-accent"
+            // While the chip shows its figure, the figure says what goes here,
+            // as in Studio: a placeholder cut to "Pric" beside it says nothing.
+            className={`w-full bg-sunken border border-line rounded-lg pl-7 pr-3 h-11 text-sm text-fg outline-none focus:border-accent${
+              fills.price && prev && roomForFigure(prev.price, priceWidth) ? ' placeholder:text-transparent' : ''
+            }`}
+            style={fills.price && prev ? { paddingRight: fillPad(prev.price, price, priceWidth) } : undefined}
           />
+          {/* "Use previous", inside the box as "Same" is (Brien, 9 Dec). */}
+          {fills.price}
         </div>
-        <input
-          inputMode="numeric"
-          value={stock}
-          onChange={(e) => setStock(e.target.value)}
-          placeholder="Stock"
-          aria-label="Stock"
-          className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
-        />
+        <div className="relative">
+          <input
+            ref={stockInput}
+            inputMode="numeric"
+            value={stock}
+            onChange={(e) => setStock(e.target.value)}
+            placeholder="Stock"
+            aria-label="Stock"
+            className="w-full bg-sunken border border-line rounded-lg px-3 h-11 text-sm text-fg outline-none focus:border-accent"
+            style={fills.stock && prev ? { paddingRight: fillPad(prev.stock, stock, stockWidth) } : undefined}
+          />
+          {fills.stock}
+        </div>
       </div>
 
       {costSupported && (
@@ -1408,6 +1600,8 @@ function SkuForm({
           onCost={unitCost.setCost}
           currency={unitCost.currency}
           onCurrency={unitCost.setCurrency}
+          inputRef={costInput}
+          fill={fills.cost && prev ? { button: fills.cost, pad: fillPad(costHint(prev), unitCost.cost, costWidth) } : undefined}
         />
       )}
       {costSupported && (

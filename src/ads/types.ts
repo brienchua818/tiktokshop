@@ -57,6 +57,18 @@ export interface GmvMaxReportRow {
   metrics: { cost: string; gross_revenue: string; roi: string; orders: string }
 }
 
+/**
+ * One row of the same report with the hourly breakdown: dimensions
+ * campaign_id × stat_time_hour ("YYYY-MM-DD HH:00:00", the advertiser's time
+ * zone, Singapore). TikTok's reports go no finer than the hour, so a Live
+ * window that starts or ends inside an hour shares that hour out by the
+ * minute (dashboard.ts). The hour we are in holds only what has happened so far.
+ */
+export interface GmvMaxHourlyReportRow {
+  dimensions: { campaign_id: string; stat_time_hour: string }
+  metrics: { cost: string; gross_revenue: string; roi: string; orders: string }
+}
+
 /** The ad account's balance. */
 export interface AdvertiserBalance {
   advertiser_id: string
@@ -85,6 +97,11 @@ export interface AdsSource {
   campaigns(advertiserId: string): Promise<GmvMaxCampaign[]>
   /** Inclusive Singapore dates, YYYY-MM-DD. */
   report(advertiserId: string, startDate: string, endDate: string): Promise<GmvMaxReportRow[]>
+  /**
+   * The hourly report for inclusive Singapore dates, for the Live window.
+   * Optional: a source without it offers Today / 7 days / 30 days only.
+   */
+  reportHourly?(advertiserId: string, startDate: string, endDate: string): Promise<GmvMaxHourlyReportRow[]>
   balance(advertiserId: string): Promise<AdvertiserBalance>
   updateCampaign(advertiserId: string, campaignId: string, patch: CampaignPatch): Promise<void>
   setStatus(advertiserId: string, campaignId: string, status: OperationStatus): Promise<void>
@@ -99,6 +116,11 @@ export interface AdsSource {
  */
 export interface ShopSalesSource {
   totalGmv(shop: AdsShopKey, startDate: string, endDate: string): Promise<number>
+  /**
+   * The shop's whole GMV between two instants (epoch ms, [from, to)), for the
+   * Live window. Later from the app's own orders, which carry their times.
+   */
+  totalGmvBetween?(shop: AdsShopKey, fromMs: number, toMs: number): Promise<number>
 }
 
 /**

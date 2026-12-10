@@ -1,0 +1,68 @@
+{
+  "about": "Shared fixture for the one rule every reader implements (docs/factory-trips.md 2.4): effectiveLock_ in TikShop's FactoryTrips.gs and, later, fpEffectiveLock_ / fpResolve_ in delivery-scheduler's shared-ui/factory-picker/table.gs. Copy this file into that repo's tests unchanged. Listing ids, factories and trips are made up; no customer data.",
+  "factories": [
+    { "factory_id": "F001", "name": "Malani" },
+    { "factory_id": "F002", "name": "Samarth" },
+    { "factory_id": "F003", "name": "Arawali" },
+    { "factory_id": "F010", "name": "Jade Kiln" },
+    { "factory_id": "F011", "name": "Lotus Weave" }
+  ],
+  "trips": [
+    { "trip_id": "T001", "name": "India Dec 2026", "status": "Closed", "activated_at": "2026-12-01T00:00:00.000Z" },
+    { "trip_id": "T002", "name": "China Dec 2026", "status": "Active", "activated_at": "2026-12-11T00:00:00.000Z" }
+  ],
+  "letters": [
+    { "trip_id": "T001", "letter": "A", "factory_id": "F001" },
+    { "trip_id": "T001", "letter": "AA", "factory_id": "F001" },
+    { "trip_id": "T001", "letter": "B", "factory_id": "F002" },
+    { "trip_id": "T001", "letter": "G", "factory_id": "F003" },
+    { "trip_id": "T002", "letter": "A", "factory_id": "F010" },
+    { "trip_id": "T002", "letter": "B", "factory_id": "F011" }
+  ],
+  "ledger": [
+    { "listing_id": "9000000000000000001", "factory_id": "F001", "trip_id": "T001", "letter": "A", "source": "migration" },
+    { "listing_id": "9000000000000000001", "factory_id": "F002", "trip_id": "T001", "letter": "B", "source": "orders" },
+    { "listing_id": "9000000000000000002", "factory_id": "F001", "trip_id": "T001", "letter": "A", "source": "created" },
+    { "listing_id": "9000000000000000002", "factory_id": "F003", "trip_id": "T001", "letter": "", "source": "manual", "note": "moved" },
+    { "listing_id": "9000000000000000002", "factory_id": "F002", "trip_id": "T001", "letter": "", "source": "manual", "note": "moved again" },
+    { "listing_id": "9000000000000000002", "factory_id": "F010", "trip_id": "T002", "letter": "A", "source": "awb" },
+    { "listing_id": "9000000000000000003", "factory_id": "", "trip_id": "T001", "letter": "Z", "source": "pin" },
+    { "listing_id": "9000000000000000004", "factory_id": "", "trip_id": "T001", "letter": "B", "source": "pin" },
+    { "listing_id": "9000000000000000004", "factory_id": "", "trip_id": "T002", "letter": "B", "source": "pin" },
+    { "listing_id": "9000000000000000008", "factory_id": "F002", "trip_id": "T001", "letter": "", "source": "clash", "note": "clash: the Factories sheet says Samarth, locked to Malani; kept Malani" },
+    { "listing_id": "9000000000000000008", "factory_id": "F001", "trip_id": "T001", "letter": "A", "source": "migration" },
+    { "listing_id": "9000000000000000009", "factory_id": "F003", "trip_id": "T001", "letter": "", "source": "typed by hand" }
+  ],
+  "cases": [
+    { "why": "the FIRST auto row wins; a later auto row is a race loser",
+      "listing_id": "9000000000000000001", "title": "(A) INDIA Live Stream",
+      "state": "locked", "factory_id": "F001", "trip_id": "T001", "via": "lock", "conflict": null },
+    { "why": "the title now says B, which on the LOCK's trip (India) is Samarth: a conflict, never a switch",
+      "listing_id": "9000000000000000001", "title": "(B) INDIA Live Stream",
+      "state": "locked", "factory_id": "F001", "trip_id": "T001", "via": "lock", "conflict": { "letter": "B", "says_factory_id": "F002" } },
+    { "why": "the LAST manual row wins over the auto lock and an earlier manual row; a manual lock never shows a title conflict",
+      "listing_id": "9000000000000000002", "title": "(G) INDIA Live Stream",
+      "state": "manual", "factory_id": "F002", "trip_id": "T001", "via": "manual", "conflict": null },
+    { "why": "a pin fixes the trip, not the factory: Z is not on India's map, so Unassigned",
+      "listing_id": "9000000000000000003", "title": "(Z) INDIA Live Stream",
+      "state": "pinned", "factory_id": "", "trip_id": "T001", "via": "", "reason": "letter_not_in_trip:Z@India Dec 2026" },
+    { "why": "the FIRST pin decides, and it resolves through ITS trip (India B = Samarth), not the active one (China B = Lotus Weave)",
+      "listing_id": "9000000000000000004", "title": "(B) INDIA Live Stream",
+      "state": "pinned", "factory_id": "F002", "trip_id": "T001", "via": "pinned" },
+    { "why": "reused letter: an unlocked (A) listing met now reads through the ACTIVE trip, China",
+      "listing_id": "9000000000000000005", "title": "(A) CHINA Live Stream",
+      "state": "unlocked", "factory_id": "F010", "trip_id": "T002", "via": "provisional" },
+    { "why": "letters must be exact: (AA) is not on China's map, never A",
+      "listing_id": "9000000000000000006", "title": "(AA) CHINA Live Stream",
+      "state": "unlocked", "factory_id": "", "trip_id": "T002", "via": "", "reason": "letter_not_in_trip:AA@China Dec 2026" },
+    { "why": "no letter: Unassigned, never guessed",
+      "listing_id": "9000000000000000007", "title": "Bowl with no letter",
+      "state": "unlocked", "factory_id": "", "trip_id": "", "via": "", "reason": "no_letter" },
+    { "why": "a clash row is history, never a lock, even above the real lock (a sorted tab); it shows as a conflict",
+      "listing_id": "9000000000000000008", "title": "(A) INDIA Live Stream",
+      "state": "locked", "factory_id": "F001", "trip_id": "T001", "via": "lock", "conflict": { "letter": "", "says_factory_id": "F002" } },
+    { "why": "only the auto sources of 2.4 lock: a row with any other Source is ignored",
+      "listing_id": "9000000000000000009", "title": "(B) CHINA Live Stream",
+      "state": "unlocked", "factory_id": "F011", "trip_id": "T002", "via": "provisional" }
+  ]
+}

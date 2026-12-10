@@ -1,5 +1,15 @@
 @import 'tailwindcss';
 
+/* Width and height together, for the Live sheet (9 Dec review): a phone on
+   its side (an iPhone 15 is 852x393) is as wide as an iPad but a third as
+   tall, so a width-only `md:` gave it the iPad's side-by-side layout in a
+   346px sheet and its time wheel sat wholly below the fold.
+   `tablet`: wide and tall enough for the calendar and wheel side by side.
+   `landscape-phone`: wide but short: the controls on the left, the one
+   picker in use on the right. */
+@custom-variant tablet (@media (min-width: 48rem) and (min-height: 600px));
+@custom-variant landscape-phone (@media (min-width: 40rem) and (max-height: 599px));
+
 /**
  * Two palettes, one set of roles.
  *
@@ -988,6 +998,20 @@ html.wp-open .wp-sheet-spacer {
   -webkit-user-select: none;
   user-select: none;
   cursor: grabbing;
+}
+
+/* The Ads tab's iOS-style wheels (src/ads/Wheel.tsx): no scroll bar, and the
+   rows fade out above and below the selection band as iOS's do. */
+.wheel {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.wheel::-webkit-scrollbar {
+  display: none;
+}
+.wheel-fade {
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.12) 0, #000 38%, #000 62%, rgba(0, 0, 0, 0.12) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.12) 0, #000 38%, #000 62%, rgba(0, 0, 0, 0.12) 100%);
 }
 
 /* ===========================================================================

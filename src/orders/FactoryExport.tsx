@@ -11,6 +11,7 @@ import {
   progressText,
   secondsText,
 } from './factories'
+import { reasonText } from '../factory/lock'
 
 /**
  * Export by factory (Brien, 9 Dec): one purchase-order file per factory, in
@@ -119,6 +120,13 @@ export default function FactoryExport({
   const { groups, loose } = grouped
 
   const pending = !!batch && !batch.finished
+  // Factory trips: listings placed by the active trip's letters but not
+  // locked yet (pressing Export locks them), and why each Unassigned one is.
+  const listed = (summary?.listings ?? []).filter((l) => l.listing_id)
+  const provisional = listed.filter((l) => l.factory_via === 'provisional' || (l.lock === 'pinned' && l.factory_id)).length
+  const unassignedWhy = listed
+    .filter((l) => (l.factory || UNASSIGNED) === UNASSIGNED && l.unassigned_reason)
+    .map((l) => ({ id: l.listing_id, name: l.product_name || l.listing_id, reason: l.unassigned_reason }))
   const allOn = groups.length > 0 && groups.every((g) => picked.has(g.name))
 
   function toggle(name: string) {
@@ -189,6 +197,17 @@ export default function FactoryExport({
           {summary.factories.error ? ` (${summary.factories.error})` : ''}
         </p>
       )}
+      {summary?.factories?.locks === 'legacy' && summary.factories.source !== 'defaults' && (
+        <p className="text-xs text-faint break-words">Factory locks unavailable — showing the Factories table.</p>
+      )}
+      {summary?.factories?.source === 'truth' && (
+        <p className="text-xs text-faint break-words" data-trip-line>
+          {summary.factories.active_trip ? `Letters of ${summary.factories.active_trip}` : 'No trip is active'}
+          {provisional > 0
+            ? ` · ${provisional} listing${provisional === 1 ? '' : 's'} not locked yet: exporting locks ${provisional === 1 ? 'it' : 'them'}`
+            : ''}
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-2" role="group" aria-label="Factories">
         <button
@@ -222,6 +241,21 @@ export default function FactoryExport({
           )
         })}
       </div>
+
+      {unassignedWhy.length > 0 && (
+        <details className="text-xs text-warn" data-unassigned-why>
+          <summary className="min-h-11 flex items-center cursor-pointer">
+            Why {unassignedWhy.length === 1 ? 'one listing is' : `${unassignedWhy.length} listings are`} Unassigned
+          </summary>
+          <ul className="space-y-1 pb-1">
+            {unassignedWhy.map((u) => (
+              <li key={u.id} className="break-words">
+                <span className="text-fg2">{u.name}</span> — {reasonText(u.reason) || 'no factory'}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       {loose > 0 && (
         <p className="text-xs text-faint">

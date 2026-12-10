@@ -477,16 +477,28 @@ function listListings_(shopId) {
     .sort(function (a, b) { return when(b) - when(a); });
 }
 
-function addListing_(shopId, listingId, actor, productName) {
+/**
+ * `lock` (factory trips, 9 Dec): { source, title } for the factory lock this
+ * write takes — 'created' with the title sent to TikTok when the app made the
+ * product; otherwise 'added' with the name in hand. The lock never fails the
+ * add (lockListingsQuietly_).
+ */
+function addListing_(shopId, listingId, actor, productName, lock) {
   var shop = shopById_(shopId);
   if (!shop) throw fail_('TS-SHT-01', 'Unknown shop: ' + shopId);
+  var lockWith = function (row) {
+    var l = lock || {};
+    var title = String(l.title || (row && row.product_name) || productName || '');
+    lockListingsQuietly_([{ listing_id: String(listingId), title: title }], l.source || 'added', actor);
+    return row;
+  };
 
   var existing = listListings_(shopId).filter(function (r) {
     return String(r.listing_id) === String(listingId);
   })[0];
   // Adding a listing that was taken off the list puts it back, rather than
   // answering "already added" about something nobody can see.
-  if (existing && String(existing.hidden_at || '')) return setListingHidden_(listingId, false, actor);
+  if (existing && String(existing.hidden_at || '')) return lockWith(setListingHidden_(listingId, false, actor));
   if (existing) return existing;
 
   // The picker already knows the name, so it sends it. A hand-typed id does
@@ -513,7 +525,7 @@ function addListing_(shopId, listingId, actor, productName) {
   };
   appendRows_(TAB_LISTINGS, [HEADERS[TAB_LISTINGS].map(function (h) { return row[h]; })]);
   logEvent_(actor, 'add_listing', shop.brand, 'listing ' + listingId, 'ok');
-  return row;
+  return lockWith(row);
 }
 
 /**

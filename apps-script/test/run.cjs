@@ -12613,7 +12613,7 @@ console.log('\nword pad')
     eq(out, VEC.plaintext)
     eq(JSON.parse(out).files[0].source, 'function doGet() {\r\n  return "café ✓ 送货";\r\n}\r\n')
     eq(sha(Buffer.from(VEC.enc, 'ascii')), VEC.manifest.blobSha256)
-    eq(VEC.manifest.blobSha256, '36871c839d4596f85b9109b7609ccfd2125cdd6ae02ce2b5990932eb3f1cac37', 'pinned in test_publish_sister.py too')
+    eq(VEC.manifest.blobSha256, '7540310f589586b25ce9cc9d824b5e8609ca2fac7ccb42ce4d3c53b6f277aec4', 'pinned in test_publish_sister.py too')
   })
 
   check('sister: Sister.gs computes the same key fingerprint as publish_sister.py (in the vector\'s plaintext and manifest)', () => {
@@ -12674,7 +12674,7 @@ console.log('\nword pad')
     const doc = { format: 'sister-deploy-v1', project: 'scheduler', scriptId: o.sealScript || SCHED, build: o.sealBuild || 'abc1234 2026-12-09',
       branch: 'main', mode: o.sealMode || o.mode || 'apply', createdAt: o.createdAt || '2026-12-09T08:00:00Z',
       keyFp: o.sealFp || fpOf(o.sealKey || KEY_HEX), deployments: o.sealCount || 2, deploymentIds: o.sealIds || ['STAFF', 'API'],
-      force: !!o.force, files: o.files || newFiles }
+      force: !!o.force, files: o.files || newFiles, deploymentAccess: o.sealAccess }
     return seal(o.sealKey || KEY_HEX, JSON.stringify(doc))
   }
   function sisterWorld(o = {}) {
@@ -13045,7 +13045,7 @@ console.log('\nword pad')
     const undo = w.rows().filter((x) => x[2] === 'undo')[0]
     eq(/moved before the failure: STAFF v40->v51 \| found: STAFF found on v51, put back on v40; API on v40 \(as it was\); Code, PageJtCreate, PageJtWatch put back as this run found them \| version 51 kept for the retry/.test(undo[4]), true, undo[4])
     eq(w.state().projects[SCHED].inflight, null, 'everything back: not in flight')
-    eq(w.state().projects[SCHED].pending, { key: DONE(w), version: 51 })
+    eq(w.state().projects[SCHED].pending, { key: DONE(w), version: 51, versions: [51], deployments: { STAFF: 51, API: 51 } })
     eq(w.state().projects[SCHED].failed, DONE(w))
   })
 
@@ -13656,6 +13656,218 @@ console.log('\nword pad')
     const prev = gs.__setFn('sisterSleep_', (ms) => { waits.push(ms) })
     try { return [fn(), waits] } finally { gs.__setFn('sisterSleep_', prev) }
   }
+  // ── per-deployment access (10 Dec incident: both Scheduler web apps moved to one version, so the API
+  // web app ran with the staff access and anonymous calls — the sheet's ONEMAP_ADDR, the TikTok OAuth
+  // redirect — got 401) ──
+  const MANI = (access, extra) => JSON.stringify(Object.assign({ timeZone: 'Asia/Singapore', webapp: { executeAs: 'USER_DEPLOYING', access } }, extra || {}))
+  const withManifest = (files, src) => editFile(files, 'appsscript', src)
+  const webOf = (files) => JSON.parse(files.filter((f) => f.name === 'appsscript')[0].source).webapp
+  // The incident state: both web apps on v40, whose manifest says the staff access.
+  function accessWorld(o = {}) {
+    const w = sisterWorld(o)
+    w.files = withManifest(w.files, MANI('ANYONE'))
+    w.versionFiles[40] = withManifest(w.versionFiles[40], MANI('ANYONE'))
+    return w
+  }
+  const SPLIT = { STAFF: 'ANYONE', API: 'ANYONE_ANONYMOUS' }
+
+  check('sister access: two web apps with different sealed access end on two versions, each with its own access', () => {
+    const w = accessWorld({ sealAccess: SPLIT })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved], ['applied', 52, 2])
+    eq([versionOf(w, 'API'), versionOf(w, 'STAFF')], [51, 52], 'API first (the one that needs fixing), staff last')
+    eq(webOf(w.versionFiles[51]), { executeAs: 'USER_DEPLOYING', access: 'ANYONE_ANONYMOUS' }, 'executeAs kept from the version it ran')
+    eq(webOf(w.versionFiles[52]), { executeAs: 'USER_DEPLOYING', access: 'ANYONE' })
+    eq(webOf(w.files), { executeAs: 'USER_DEPLOYING', access: 'ANYONE' }, 'the editor is left with the staff section')
+    eq(JSON.parse(w.files.filter((f) => f.name === 'appsscript')[0].source).timeZone, 'Asia/Singapore', 'every other manifest key kept')
+    for (const v of [51, 52]) {
+      eq(w.versionFiles[v].filter((f) => f.name === 'Code')[0].source, newFiles[0].source, 'both versions hold the new code')
+    }
+    eq([w.versionDescs[51], w.versionDescs[52]], ['sister-deploy abc1234 2026-12-09 access ANYONE_ANONYMOUS', 'sister-deploy abc1234 2026-12-09 access ANYONE'])
+    eq(w.puts.length, 2, 'the files with the API section, then the staff section')
+    eq(w.deps.filter((d) => d.deploymentId === 'EXEC')[0].deploymentConfig.versionNumber, 3, 'not a web app: untouched')
+    eq(w.rows().map((x) => [x[2], x[5]]), [['content', 'ok'], ['version', 'ok'], ['moved', 'ok'], ['content', 'ok'], ['version', 'ok'],
+      ['moved', 'ok'], ['deploy', 'ok'], ['readback', 'ok']])
+    eq(/saved Code, PageJtCreate, PageJtWatch \(new\); appsscript.json webapp set to access ANYONE_ANONYMOUS for API/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(/version 51 made with access ANYONE_ANONYMOUS; moving API \(1 of the 2 sealed/.test(w.rows()[1][4]), true, w.rows()[1][4])
+    eq(/appsscript.json webapp set to access ANYONE for STAFF/.test(w.rows()[3][4]), true, w.rows()[3][4])
+    eq(/STAFF v40->v52 \(2 of 2\)/.test(w.rows()[5][4]), true, w.rows()[5][4])
+    const rb = w.rows()[7][4]
+    eq(/confirmed: 3 files hash as published, 2 web-app deployments on v52, v51 with their \/exec URLs unchanged/.test(rb), true, rb)
+    eq(/STAFF access ANYONE on v52, API access ANYONE_ANONYMOUS on v51/.test(rb), true, rb)
+    eq(sched(w).deployments, { STAFF: 52, API: 51 })
+    eq([sched(w).version, sched(w).done, sched(w).inflight, sched(w).pending], [52, DONE(w), null, null])
+    noKeyAnywhere(w, KEY_HEX)
+    eq(gs.runSisterDeploy_().status, 'current')
+    // done not recorded: found already live on its two versions, nothing written again
+    setState((s) => { delete s.projects[SCHED] })
+    const n = w.writes().length
+    const again = gs.runSisterDeploy_()
+    eq([again.status, again.version, again.moved, w.writes().length], ['applied', 52, 0, n])
+    eq(/already live: every sealed web-app deployment runs STAFF v52, API v51/.test(w.rows().slice(-1)[0][4]), true, w.rows().slice(-1)[0][4])
+    eq(sched(w).deployments, { STAFF: 52, API: 51 })
+  })
+
+  check('sister access: a preview names each web app\'s access and what it runs now', () => {
+    const w = accessWorld({ sealAccess: SPLIT, mode: 'preview' })
+    eq(gs.runSisterDeploy_().status, 'previewed')
+    const row = w.rows()[0][4]
+    eq(/Access each would run with: STAFF ANYONE \(sealed\), API ANYONE_ANONYMOUS \(sealed; v40 has ANYONE\) \(an apply makes 2 versions, one per access\)/.test(row), true, row)
+    eq(w.writes().length, 0)
+  })
+
+  check('sister access: a blob without access keeps each web app\'s current access (fixed by hand: API on its own version)', () => {
+    const w = accessWorld()
+    // Brien's hand fix: Manage deployments > API > new version, access Anyone; the editor kept that section.
+    w.versionFiles[45] = withManifest(projectFiles(), MANI('ANYONE_ANONYMOUS'))
+    w.versions = 50
+    w.deps.filter((d) => d.deploymentId === 'API')[0].deploymentConfig.versionNumber = 45
+    w.files = withManifest(w.files, MANI('ANYONE_ANONYMOUS'))
+    const r = gs.runSisterDeploy_()
+    eq(r.status, 'applied', 'no TS-SIS-26: versions differing only in their webapp section are the same code')
+    eq([versionOf(w, 'API'), versionOf(w, 'STAFF')], [51, 52])
+    eq([webOf(w.versionFiles[51]).access, webOf(w.versionFiles[52]).access], ['ANYONE_ANONYMOUS', 'ANYONE'])
+    eq(webOf(w.files).access, 'ANYONE')
+    eq(sched(w).deployments, { STAFF: 52, API: 51 })
+    eq(/STAFF access ANYONE on v52, API access ANYONE_ANONYMOUS on v51/.test(w.rows().filter((x) => x[2] === 'readback')[0][4]), true)
+    // and the old one-version incident state without access sealed stays one version, as it is
+    const w2 = accessWorld()
+    eq(gs.runSisterDeploy_().version, 51)
+    eq([versionOf(w2, 'STAFF'), versionOf(w2, 'API'), w2.versions], [51, 51, 51])
+    eq(w2.puts[0].filter((f) => f.name === 'appsscript')[0].source, MANI('ANYONE'), 'appsscript.json byte for byte')
+  })
+
+  check('sister access: the read-back fails (TS-SIS-33) when a version does not carry the access it should', () => {
+    const w = accessWorld({ sealAccess: SPLIT })
+    // Google keeps the staff manifest on the API's version.
+    w.moveHook = (d, w) => { if (d.deploymentId === 'API') w.versionFiles[d.deploymentConfig.versionNumber] = withManifest(w.versionFiles[d.deploymentConfig.versionNumber], MANI('ANYONE')) }
+    const r = gs.runSisterDeploy_()
+    eq(r.status, 'applied', 'every move landed: a read-back mismatch is reported, never undone')
+    const rb = w.rows().filter((x) => x[2] === 'readback')[0]
+    eq(rb[5], 'error')
+    eq(/TS-SIS-33.*MISMATCH: API runs v51 with access ANYONE, not ANYONE_ANONYMOUS/.test(rb[4]), true, rb[4])
+    eq(/STAFF access ANYONE on v52/.test(rb[4]), true, rb[4])
+  })
+
+  check('sister access: a bad sealed access (unknown value, unsealed id, not a map) is refused (TS-SIS-37) before any write', () => {
+    for (const bad of [{ API: 'PUBLIC' }, { OTHER: 'ANYONE' }, ['ANYONE'], 'ANYONE']) {
+      const w = accessWorld({ sealAccess: bad })
+      const r = gs.runSisterDeploy_()
+      eq(r.code, 'TS-SIS-37', JSON.stringify(bad))
+      eq(w.api().length, 0, 'refused before the project is read')
+    }
+  })
+
+  check('sister access: an unreadable appsscript.json with two accesses to set is refused (TS-SIS-38), nothing written', () => {
+    const w = accessWorld({ sealAccess: SPLIT })
+    w.files = withManifest(w.files, '{ not json')
+    w.versionFiles[40] = withManifest(w.versionFiles[40], '{ not json')
+    const r = gs.runSisterDeploy_()
+    eq(r.code, 'TS-SIS-38')
+    eq(w.writes().length, 0)
+    eq(sched(w).inflight || null, null)
+  })
+
+  check('sister access: one web app (the AWB Generator\'s shape) is one version with appsscript.json as it was', () => {
+    const w = accessWorld({ sealIds: ['STAFF'], sealCount: 1, entry: { deployments: 1, deploymentIds: ['STAFF'] } })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, r.moved, w.versions], ['applied', 51, 1, 51])
+    eq(w.puts.length, 1)
+    eq(w.puts[0].filter((f) => f.name === 'appsscript')[0].source, MANI('ANYONE'), 'byte for byte')
+    eq([versionOf(w, 'STAFF'), versionOf(w, 'API')], [51, 40], 'the unsealed one is left as it is')
+    eq(w.rows().map((x) => x[2]), ['content', 'version', 'moved', 'deploy', 'readback'])
+    eq(/\(every other file, and appsscript.json, as it was\)/.test(w.rows()[0][4]), true, w.rows()[0][4])
+    eq(/confirmed: .*1 web-app deployments on v51 .*STAFF access ANYONE on v51/.test(w.rows()[4][4]), true, w.rows()[4][4])
+    eq(sched(w).deployments, { STAFF: 51 })
+  })
+
+  check('sister access: the editor\'s webapp changed to an access no web app runs is still an undeployed edit (TS-SIS-26)', () => {
+    const w = accessWorld({ sealAccess: SPLIT })
+    w.files = withManifest(w.files, MANI('DOMAIN'))
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-26')
+    eq(w.writes().length, 0)
+    eq(/appsscript \(webapp access DOMAIN, which no sealed web app runs or is to run\)/.test(w.rows().filter((x) => x[2] === 'refused')[0][4]), true)
+  })
+
+  check('sister access: a failure on the second version puts BOTH back (versions, files, appsscript.json); the retry reuses both versions', () => {
+    let failMove = true
+    const w = accessWorld({ sealAccess: SPLIT, fail: (key) => failMove && key === 'put /deployments/STAFF' })
+    const before = JSON.parse(JSON.stringify(w.files))
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq([versionOf(w, 'API'), versionOf(w, 'STAFF')], [40, 40], 'the API put back on v40')
+    eq(w.files.map((f) => [f.name, f.source]), before.map((f) => [f.name, f.source]), 'the editor as it was, appsscript.json included')
+    const undo = w.rows().filter((x) => x[2] === 'undo')[0][4]
+    eq(/moved before the failure: API v40->v51 \| found: .*API found on v51, put back on v40.* \| versions 51, 52 kept for the retry/.test(undo), true, undo)
+    eq(sched(w).inflight, null)
+    eq(sched(w).pending, { key: DONE(w), version: 52, versions: [51, 52], deployments: { API: 51, STAFF: 52 } })
+    failMove = false
+    setState((s) => { s.projects[SCHED].failedAt -= gs.SISTER_RETRY_MS + 1 })
+    const r = gs.runSisterDeploy_()
+    eq([r.status, r.version, w.versions], ['applied', 52, 52], 'no third version')
+    eq([versionOf(w, 'API'), versionOf(w, 'STAFF')], [51, 52])
+    eq(w.rows().filter((x) => x[2] === 'version').slice(-2).map((x) => /checked and reused/.test(x[4])), [true, true])
+  })
+
+  check('sister access: a failure on the FIRST move puts appsscript.json back too (the editor held the API section)', () => {
+    const w = accessWorld({ sealAccess: SPLIT, fail: (key) => key === 'put /deployments/API' })
+    const before = JSON.parse(JSON.stringify(w.files))
+    eq(gs.runSisterDeploy_().code, 'TS-SIS-24')
+    eq(w.files.map((f) => [f.name, f.source]), before.map((f) => [f.name, f.source]))
+    const undo = w.rows().filter((x) => x[2] === 'undo')[0][4]
+    eq(/Code, PageJtCreate, PageJtWatch, appsscript put back as this run found them \| version 51 kept/.test(undo), true, undo)
+    eq([versionOf(w, 'API'), versionOf(w, 'STAFF'), sched(w).inflight], [40, 40, null])
+  })
+
+  check('sister access: a run cut off after its last move is recorded as finished with each web app on its own version', () => {
+    let snap = null
+    const w = accessWorld({ sealAccess: SPLIT })
+    // Cut off right after STAFF (the last) moved: the state as it was then, the project as it is.
+    w.moveHook = (d) => { if (d.deploymentId === 'STAFF' && !snap) snap = authState.props[gs.SISTER_STATE_KEY] }
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap
+    setState((st) => { st.busyUntil = 0; st.projects[SCHED].done = 'another blob' })
+    // the blob is no longer due (another one published): converge, not carry forward
+    w.manifest = { format: 'sister-deploy-v1', projects: [] }
+    const before = w.writes().length
+    gs.runSisterDeploy_()
+    const row = w.rows().filter((x) => x[2] === 'converge').slice(-1)[0]
+    eq(row && /had finished: every web-app deployment runs (STAFF v52, API v51|API v51, STAFF v52)\. Recorded as done/.test(row[4]), true, row && row[4])
+    eq([sched(w).deployments, sched(w).inflight, w.writes().length], [{ STAFF: 52, API: 51 }, null, before])
+  })
+
+  check('sister access: a run cut off between its two versions is put back (each web app on what it ran)', () => {
+    let snap = null
+    const w = accessWorld({ sealAccess: SPLIT })
+    w.moveHook = (d, w) => { if (d.deploymentId === 'API' && !snap) snap = { state: authState.props[gs.SISTER_STATE_KEY], files: JSON.parse(JSON.stringify(w.files)), deps: JSON.parse(JSON.stringify(w.deps)) } }
+    gs.runSisterDeploy_()
+    authState.props[gs.SISTER_STATE_KEY] = snap.state
+    w.files = snap.files; w.deps.splice(0, w.deps.length, ...snap.deps)
+    setState((st) => { st.busyUntil = 0; st.projects[SCHED].done = 'another blob' })
+    w.manifest = { format: 'sister-deploy-v1', projects: [] }
+    gs.runSisterDeploy_()
+    eq([versionOf(w, 'API'), versionOf(w, 'STAFF')], [40, 40])
+    eq(webOf(w.files).access, 'ANYONE', 'the editor\'s webapp back as it was')
+    eq(w.files.filter((f) => f.name === 'Code')[0].source, projectFiles()[1].source)
+    eq(sched(w).inflight, null)
+  })
+
+  check('sister access: the hourly drift check holds each web app to the version recorded for IT', () => {
+    const w = accessWorld({ sealAccess: SPLIT })
+    eq(gs.runSisterDeploy_().status, 'applied')
+    const n = w.rows().length
+    // API moved by hand onto the staff version (the incident again): drift, by name
+    w.deps.filter((d) => d.deploymentId === 'API')[0].deploymentConfig.versionNumber = 52
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    gs.runSisterDeploy_()
+    const rows = w.rows().slice(n)
+    eq(rows.map((x) => [x[2], x[5]]), [['drift', 'warn']])
+    eq(/applied build abc1234 2026-12-09 \(STAFF v52, API v51\): deployment API moved by hand: v51 -> v52/.test(rows[0][4]), true, rows[0][4])
+    w.deps.filter((d) => d.deploymentId === 'API')[0].deploymentConfig.versionNumber = 51
+    setState((s) => { s.projects[SCHED].driftCheckedAt -= gs.SISTER_DRIFT_EVERY_MS })
+    gs.runSisterDeploy_()
+    eq(w.rows().slice(-1).map((x) => [x[2], x[5]]), [['drift', 'ok']])
+  })
+
   check('sister read-back: a lagging read is read again — "confirmed (after N re-reads)", not TS-SIS-33', () => {
     const w = sisterWorld()
     laggingReads(w, 'STAFF', 2)

@@ -223,8 +223,10 @@ version it runs (even one that shares the sealed ones' version).
     deployed version but the sealed web apps run DIFFERENT versions that differ in
     such a file (say staff on v40, API on v39), the same code says so instead,
     naming each web app's version and the files: nothing is undeployed, so
-    move every web app to one version by hand (Deploy > Manage deployments)
-    or publish those files too;
+    put the web apps on versions with the same files by hand (Deploy > Manage
+    deployments; each keeps its own access) or publish those files too.
+    The `webapp` section of `appsscript.json` is NOT compared here: who may
+    open each web app is set per deployment (below);
   - a file the blob carries was changed by hand since sister-deploy last
     applied it, in the editor or in a version Brien deployed himself
     (`TS-SIS-28`, naming the file), unless it was published with `--force`.
@@ -235,7 +237,34 @@ version it runs (even one that shares the sealed ones' version).
   the one an earlier failed try of the same blob made, after reading it back),
   moves every sealed web-app deployment to it (same `/exec` URLs), and reads files
   and deployments back: each must still be a `WEB_APP` on its old URL, on the
-  new version (`TS-SIS-33` otherwise). Google's deployment reads lag a move, so a
+  new version, and that version's `appsscript.json` must give it the access it
+  should have (`TS-SIS-33` otherwise; the row says `ID access X on vN` for each).
+
+  **Each web app keeps its own access.** "Who has access" is the deployed
+  version's `appsscript.json` `webapp.access`, so two web apps on ONE version
+  share it. The Scheduler's two need different ones: staff `ANYONE` (any
+  Google account), API `ANYONE_ANONYMOUS` (anyone: the staff sheet's
+  `ONEMAP_ADDR` and the TikTok OAuth redirect call it signed out). On 10 Dec
+  both were moved to one version and the API answered 401 (every postal
+  lookup in the sheet read "LOOKUP UNAVAILABLE"). So `publish_sister.py`
+  seals `deploymentAccess` per deployment (`PROJECTS.scheduler`; a bad one is
+  `TS-SIS-37`); without it (the AWB Generator) each deployment keeps the
+  `webapp` section its current version has, so a hand fix in Manage
+  deployments is kept. The deployments are grouped by the section they need,
+  and per group the editor's files are saved with that `webapp` section
+  (every other manifest key as it was), a version made (described
+  `sister-deploy <build> access <X>` when there is more than one group) and
+  that group's deployments moved to it; the first sealed deployment's group
+  (staff) goes last, so the editor is left with its section. One group (the
+  AWB Generator, or web apps that share one access) is exactly the one version
+  it always was, `appsscript.json` byte for byte. An `appsscript.json` that
+  cannot be parsed when a section must be set is `TS-SIS-38` (none at all:
+  `TS-SIS-39`), refused before any write. The editor's own `webapp` section
+  counts as an undeployed edit (`TS-SIS-26`) only when no sealed web app runs
+  or is to run it. The in-flight record, the reuse of an earlier try's
+  versions, the undo and `converge` work per deployment (`pending.deployments`:
+  the version each one goes to), and the hourly drift check holds each web app
+  to the version recorded for IT. Google's deployment reads lag a move, so a
   deployment that reads back on its old version is read again after 2 s, 4 s and
   8 s (each wait only while the time guard leaves 20 s spare); matching then is
   `confirmed (after N re-reads)`, still off is the `TS-SIS-33` error. Each deployment gets its own `moved` row
@@ -246,9 +275,9 @@ version it runs (even one that shares the sealed ones' version).
   starts. The in-flight record is cleared only when every deployment is back
   on its pre-run version and no named file in the editor still holds the
   run's code; otherwise the next tick keeps putting it back (`converge`).
-  If the files are already this build and every sealed web app already runs the
-  version sister-deploy made for it, the row is `current` and nothing is made
-  or moved.
+  If the files are already this build and every sealed web app already runs a
+  version sister-deploy made for it, with the access it should have, the row is
+  `current` and nothing is made or moved.
 - A run Apps Script cuts off mid-apply is put right by the next tick
   (`converge` row): carried forward when the same blob is still due (keeping
   the cut-off run's record of what was live BEFORE sister-deploy touched it,

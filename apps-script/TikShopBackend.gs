@@ -19227,6 +19227,13 @@ function sisterExport_(job) {
  *            sealed web-app deployment to it, and read everything back. A
  *            failure puts back every deployment found moved and the old files.
  *            Any other deployment of the project is never moved or touched.
+ *            Who may open a web app is its VERSION's appsscript.json
+ *            webapp.access, so web apps needing different access (the
+ *            Scheduler's staff ANYONE, API ANYONE_ANONYMOUS; sealed per
+ *            deployment as deploymentAccess, else kept from each one's current
+ *            version) get one version each: per access, the files with that
+ *            webapp section, a version, its deployments moved (10 Dec: one
+ *            version for both cost the API its anonymous access).
  *
  * What is NOT a failure: GitHub's CDN serving a DEPLOY.json and a blob that
  * do not match yet (raw.githubusercontent.com caches each URL for 300 s), or
@@ -20453,7 +20460,35 @@ function sisterVerifiedFiles_(p, key) {
   });
   if (bad.length) throw fail_('TS-SIS-13', 'The decrypted files do not match the manifest: ' + bad.join('; ') + '.');
   return { files: plain.files, createdAt: plain.createdAt, force: plain.force === true, deploymentIds: sealedIds,
-    branch: plain.branch || '' };
+    branch: plain.branch || '', access: sisterSealedAccess_(plain.deploymentAccess, sealedIds) };
+}
+
+/** The "Who has access" values a blob may seal per deployment (appsscript.json webapp.access). */
+var SISTER_ACCESS_VALUES = ['ANYONE', 'ANYONE_ANONYMOUS', 'DOMAIN'];
+
+/**
+ * The blob's per-deployment access ({ id: 'ANYONE' | 'ANYONE_ANONYMOUS' |
+ * 'DOMAIN' }), or null when it seals none (each deployment then keeps the
+ * access its current version has). Every key must be a sealed deployment id
+ * and every value one of SISTER_ACCESS_VALUES, else TS-SIS-37.
+ */
+function sisterSealedAccess_(raw, sealedIds) {
+  if (raw === undefined || raw === null) return null;
+  var bad = [];
+  var out = {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) bad.push('it is not a map of deployment id to access');
+  else {
+    Object.keys(raw).forEach(function (id) {
+      if (sealedIds.indexOf(id) < 0) bad.push(id + ' is not one of the sealed deployments');
+      else if (SISTER_ACCESS_VALUES.indexOf(raw[id]) < 0) bad.push(id + ' has "' + String(raw[id]).slice(0, 40) + '"');
+      else out[id] = raw[id];
+    });
+  }
+  if (bad.length) {
+    throw fail_('TS-SIS-37', 'The per-deployment access sealed in the blob is not usable: ' + bad.join('; ') +
+      ' (allowed: ' + SISTER_ACCESS_VALUES.join(', ') + '). Fix deploymentAccess in publish_sister.py and publish again. Refusing.');
+  }
+  return out;
 }
 
 /** One call to the Apps Script API on a sister project. Throws TS-SIS-14 (retry) only when no answer came. */
@@ -20573,13 +20608,21 @@ function sisterFileHash_(files, name) {
   return f ? f.type + ':' + sisterHash_(f.source) : 'absent';
 }
 
-/** The names, outside `skip`, of files that differ between a and b (type or source; missing on one side). */
-function sisterDiffNames_(a, b, skip) {
+/**
+ * The names, outside `skip`, of files that differ between a and b (type or
+ * source; missing on one side). With `sansWebapp`, appsscript.json is
+ * compared without its "webapp" section (who may open each web app is set
+ * per deployment, so it is no undeployed edit).
+ */
+function sisterDiffNames_(a, b, skip, sansWebapp) {
   var names = [];
   (a || []).concat(b || []).forEach(function (f) {
     if (names.indexOf(f.name) < 0 && !Object.prototype.hasOwnProperty.call(skip, f.name)) names.push(f.name);
   });
-  return names.filter(function (n) { return sisterFileHash_(a, n) !== sisterFileHash_(b, n); });
+  return names.filter(function (n) {
+    if (sansWebapp && n === 'appsscript') return sisterManifestSansWebapp_(a) !== sisterManifestSansWebapp_(b);
+    return sisterFileHash_(a, n) !== sisterFileHash_(b, n);
+  });
 }
 
 /**
@@ -20619,6 +20662,90 @@ function sisterWebappSection_(files) {
 }
 
 /**
+ * The "webapp" section of a file list's appsscript.json: { state, webapp }.
+ * state 'yes' (webapp the object), 'no' (no section), 'none' (no
+ * appsscript.json) or 'unreadable'; webapp is null unless 'yes'.
+ */
+function sisterWebappOf_(files) {
+  var src = sisterManifestOf_(files);
+  if (src === null) return { state: 'none', webapp: null };
+  try {
+    var m = JSON.parse(src);
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return { state: 'unreadable', webapp: null };
+    return m.webapp && typeof m.webapp === 'object' ? { state: 'yes', webapp: m.webapp } : { state: 'no', webapp: null };
+  } catch (e) {
+    return { state: 'unreadable', webapp: null };
+  }
+}
+
+/** JSON with object keys sorted: two webapp sections compare equal whatever order Google keeps their keys in. */
+function sisterCanon_(x) {
+  if (x === null || typeof x !== 'object') return JSON.stringify(x === undefined ? null : x);
+  if (Array.isArray(x)) return '[' + x.map(sisterCanon_).join(',') + ']';
+  return '{' + Object.keys(x).sort().map(function (k) { return JSON.stringify(k) + ':' + sisterCanon_(x[k]); }).join(',') + '}';
+}
+
+/** "ANYONE_ANONYMOUS" for a webapp section, "(no webapp section)" for none. */
+function sisterAccessText_(webapp) {
+  return webapp ? String(webapp.access || '(no access set)') : '(no webapp section)';
+}
+
+/**
+ * The appsscript.json source with its "webapp" section set to `webapp` (removed
+ * for null), every other key as it was. The source itself when the section is
+ * already that, so a project whose deployments all keep their access is
+ * written byte for byte as before. TS-SIS-38 when it cannot be read.
+ */
+function sisterManifestWith_(src, webapp) {
+  var m;
+  try { m = JSON.parse(src); } catch (e) { m = null; }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) {
+    throw fail_('TS-SIS-38', 'appsscript.json in the editor is not readable JSON, so the web apps\' access (its "webapp" ' +
+      'section) cannot be set per deployment. Fix it in the editor (Project Settings > Show appsscript.json) and publish ' +
+      'again. Nothing was changed.');
+  }
+  var had = m.webapp && typeof m.webapp === 'object' ? m.webapp : null;
+  if (sisterCanon_(had) === sisterCanon_(webapp)) return src;
+  if (webapp) m.webapp = JSON.parse(JSON.stringify(webapp));
+  else delete m.webapp;
+  return JSON.stringify(m, null, 2);
+}
+
+/** `files` (copied) with appsscript.json's webapp section set to `webapp`. TS-SIS-38 when it has none to set. */
+function sisterFilesWithWebapp_(files, webapp) {
+  var hit = false;
+  var out = files.map(function (f) {
+    if (f.name !== 'appsscript' || f.type !== 'JSON') return { name: f.name, type: f.type, source: f.source };
+    hit = true;
+    return { name: f.name, type: f.type, source: sisterManifestWith_(String(f.source), webapp) };
+  });
+  if (!hit && webapp) {
+    throw fail_('TS-SIS-39', 'The project has no appsscript.json, so the web apps\' access cannot be set per deployment. ' +
+      'Nothing was changed.');
+  }
+  return out;
+}
+
+/**
+ * The hash of an appsscript.json source with its "webapp" section left out:
+ * two versions that differ ONLY in who may open the web app are the same
+ * code, and each deployment keeps its own access (sisterAssess_). Unreadable
+ * JSON is hashed as it is.
+ */
+function sisterManifestSansWebapp_(files) {
+  var src = sisterManifestOf_(files);
+  if (src === null) return 'absent';
+  try {
+    var m = JSON.parse(src);
+    if (m && typeof m === 'object' && !Array.isArray(m)) {
+      delete m.webapp;
+      return 'JSON:' + textSha256_(sisterCanon_(m));
+    }
+  } catch (e) { /* hashed as it is below */ }
+  return sisterFileHash_(files, 'appsscript');
+}
+
+/**
  * Everything an apply decides on, read without writing. sister-deploy manages
  * ONLY the web-app deployments sealed in the blob: every other deployment of
  * the project (old pinned web apps other people may use, HEAD, API
@@ -20636,6 +20763,20 @@ function sisterWebappSection_(files) {
  *   handEdits   files the blob carries that were changed by hand since
  *               sister-deploy last applied them (TS-SIS-28)
  *   idProblem   a sealed deployment is missing, or is not a versioned web app (TS-SIS-20)
+ *   sections    per sealed deployment id, { webapp, current, from }: the
+ *               appsscript.json "webapp" section its version must carry
+ *               (who may open it), what its current version carries, and
+ *               where the wanted one came from ('blob' when the blob seals
+ *               its access, else its current version 'vN')
+ *   groups      the sealed deployments grouped by wanted section, in the
+ *               blob's order (the first holds the first sealed deployment,
+ *               staff): [{ key, webapp, deps }]. One group: one new version,
+ *               as always; two: one version each.
+ *
+ * appsscript.json's webapp section is compared out of headDrift: each web
+ * app's access lives in its own version's manifest (10 Dec: the staff and
+ * API Scheduler web apps need different access, so their versions differ
+ * there and only there).
  */
 function sisterAssess_(p, verified, st) {
   sisterPhase_('content');
@@ -20667,7 +20808,7 @@ function sisterAssess_(p, verified, st) {
   verified.files.forEach(function (f) { named[f.name] = true; });
   var headDrift = [];
   versions.forEach(function (v) {
-    var names = sisterDiffNames_(head, deployed[v], named);
+    var names = sisterDiffNames_(head, deployed[v], named, true);
     if (names.length) headDrift.push({ version: v, names: names });
   });
 
@@ -20687,12 +20828,62 @@ function sisterAssess_(p, verified, st) {
   });
 
   var base = versions.length ? deployed[versions[0]] : head;
+
+  // Who may open each web app: the blob's sealed access when it has one, else what its version has now.
+  var baseWeb = sisterWebappOf_(base).webapp;
+  var access = verified.access || null;
+  var sections = {};
+  webApps.forEach(function (d) {
+    var cur = sisterWebappOf_(deployed[d.version]);
+    var current = cur.state === 'unreadable' ? baseWeb : cur.webapp;
+    var sealedOne = access && Object.prototype.hasOwnProperty.call(access, d.id);
+    sections[d.id] = {
+      webapp: sealedOne ? Object.assign({}, current || baseWeb || {}, { access: access[d.id] }) : current,
+      current: current,
+      from: sealedOne ? 'blob' : 'v' + d.version
+    };
+  });
+  var groups = [];
+  sealed.forEach(function (id) {
+    var d = webApps.filter(function (x) { return x.id === id; })[0];
+    if (!d) return;
+    var key = sisterCanon_(sections[id].webapp);
+    var g = groups.filter(function (x) { return x.key === key; })[0];
+    if (!g) groups.push(g = { key: key, webapp: sections[id].webapp, deps: [] });
+    g.deps.push(d);
+  });
+  // The editor's own webapp section is no undeployed edit when it is one a sealed web app runs or is to run
+  // (an apply leaves the editor with the first one's). Any other (access changed in the editor, never
+  // deployed) is: an apply would overwrite it, so it is refused like any other undeployed edit (TS-SIS-26).
+  var headWeb = sisterWebappOf_(head);
+  if (headWeb.state !== 'unreadable' && webApps.length && !webApps.some(function (d) {
+    var hk = sisterCanon_(headWeb.webapp);
+    return hk === sisterCanon_(sections[d.id].current) || hk === sisterCanon_(sections[d.id].webapp);
+  })) {
+    var what = 'appsscript (webapp access ' + sisterAccessText_(headWeb.webapp) + ', which no sealed web app runs or is to run)';
+    versions.forEach(function (v) {
+      var e = headDrift.filter(function (x) { return x.version === v; })[0];
+      if (!e) headDrift.push(e = { version: v, names: [] });
+      if (e.names.indexOf('appsscript') < 0) e.names.push(what);
+    });
+  }
   sisterPhase_('assess');
   return {
     head: head, webApps: webApps, others: others, versions: versions, deployed: deployed, base: base,
     plan: sisterNextFiles_(base, verified.files), headDrift: headDrift, handEdits: handEdits, idProblem: idProblem,
-    webapp: sisterWebappSection_(head)
+    webapp: sisterWebappSection_(head), sections: sections, groups: groups
   };
+}
+
+/** "STAFF ANYONE (v40), API ANYONE_ANONYMOUS (sealed; v40 has ANYONE)" for the rows. */
+function sisterAccessPlanText_(a) {
+  return a.webApps.map(function (d) {
+    var sec = a.sections[d.id];
+    var want = sisterAccessText_(sec.webapp);
+    var now = sisterAccessText_(sec.current);
+    return d.id + ' ' + want + (sec.from === 'blob' ? ' (sealed' + (now === want ? '' : '; v' + d.version + ' has ' + now) + ')' :
+      ' (as v' + d.version + ')');
+  }).join(', ');
 }
 
 function sisterHeadDriftText_(drift) {
@@ -20717,9 +20908,11 @@ function sisterHeadDriftMessage_(a) {
     }).join('; ');
     return { split: true, text: 'The web-app deployments run different versions: ' + runs + '. ' + differs +
       ', files this blob does not carry; the editor matches v' + clean[0] + ', so nothing is undeployed, but an apply ' +
-      'puts every web app on one new version and would change those files on the ones not on v' + clean[0] + '. ' +
-      'Move every web app to the same version by hand first (Apps Script editor > Deploy > Manage deployments: ' +
-      'edit each, pick one version), or put those files in delivery-scheduler and publish them with the rest; ' +
+      'puts every web app on a new version built from the editor (each keeping its own access) and would change those ' +
+      'files on the ones not on v' + clean[0] + '. ' +
+      'Put every web app on a version with the same files by hand first (Apps Script editor > Deploy > Manage ' +
+      'deployments: edit each, pick such a version; each keeps its own access), or put those files in ' +
+      'delivery-scheduler and publish them with the rest; ' +
       'then publish again.' };
   }
   return { split: false, text: 'The editor (HEAD) holds changes that are not deployed, in files this blob does not ' +
@@ -20752,6 +20945,8 @@ function sisterPreview_(p, verified) {
     (a.plan.changed.length ? a.plan.changed.join(', ') : 'nothing (already the same)') + ' [' + sizes.join('; ') + ']. ' +
     'Web-app deployments it manages (sealed in the blob): ' + (sisterWebAppsText_(a.webApps) || 'none') + '. ' +
     (a.others.length ? 'Other web-app deployments, left as they are: ' + sisterWebAppsText_(a.others) + '. ' : '') +
+    (a.webApps.length ? 'Access each would run with: ' + sisterAccessPlanText_(a) + ' (an apply makes ' + a.groups.length + ' version' +
+      (a.groups.length === 1 ? '' : 's') + ', one per access). ' : '') +
     'appsscript.json has a webapp section: ' +
     a.webapp + '. ' + (refusals.length ? 'An apply would ' + (blocking.length ? 'REFUSE' : 'go ahead') + ': ' +
     refusals.join(' | ') + '. ' : 'An apply would go ahead. ') + 'Nothing changed.' + sisterTimings_(),
@@ -20786,14 +20981,16 @@ function sisterApply_(p, verified, t0) {
   verified.files.forEach(function (f) { newHashes[f.name] = f.type + ':' + sisterHash_(f.source); });
   var deployedMap = {};
   webApps.forEach(function (d) { deployedMap[d.id] = d.version; });
+  var firstId = a.groups[0].deps[0].id;
 
   var live = sisterAlreadyLive_(p, a, newHashes);
   if (live) {
-    sisterLog_(p, 'current', 'already live: every sealed web-app deployment runs v' + live + ' ("sister-deploy ' + p.build +
-      '"), which holds these files. No version made, nothing moved.' + sisterTimings_(), 'ok');
-    var liveMap = {};
-    webApps.forEach(function (d) { liveMap[d.id] = live; });
-    return { status: 'applied', version: live, moved: 0, createdAt: verified.createdAt, fileHashes: newHashes, deployments: liveMap };
+    var liveVs = sisterDistinct_(Object.keys(live).map(function (id) { return live[id]; }));
+    sisterLog_(p, 'current', 'already live: every sealed web-app deployment runs ' +
+      (liveVs.length === 1 ? 'v' + liveVs[0] : webApps.map(function (d) { return d.id + ' v' + live[d.id]; }).join(', ')) +
+      ' ("sister-deploy ' + p.build + '"), which holds these files, with its access (' + sisterAccessPlanText_(a) +
+      '). No version made, nothing moved.' + sisterTimings_(), 'ok');
+    return { status: 'applied', version: live[firstId], moved: 0, createdAt: verified.createdAt, fileHashes: newHashes, deployments: live };
   }
   if (Date.now() - t0 > SISTER_WRITE_BY_MS) return { status: 'deferred' };
   sisterPhase_('write');
@@ -20802,14 +20999,26 @@ function sisterApply_(p, verified, t0) {
     sisterLog_(p, 'force', 'published with --force: overwriting what was changed by hand: ' + a.handEdits.join(', '), 'warn');
   }
   var headPlan = sisterNextFiles_(a.head, verified.files);
+  // One step per distinct access: the editor's files with appsscript.json's webapp section set to it, a version of
+  // them, that group's deployments moved to it. The first group (the first sealed deployment, staff) goes LAST, so
+  // the editor is left with its section. One group (every web app keeps one access; the AWB Generator) is one
+  // step with appsscript.json exactly as it was: the deploy it always was. Built before any write: an unreadable
+  // appsscript.json (TS-SIS-38) is refused with nothing changed.
+  var keepManifest = a.groups.length === 1 && sisterWebappOf_(headPlan.files).state === 'unreadable';
+  var steps = a.groups.slice(1).concat(a.groups.slice(0, 1)).map(function (g) {
+    return { g: g, files: keepManifest ? headPlan.files : sisterFilesWithWebapp_(headPlan.files, g.webapp) };
+  });
+  var manifests = sisterDistinct_(steps.map(function (x) { return sisterFileHash_(x.files, 'appsscript'); }));
   // A run of this very blob that Apps Script cut off: its record says what was live BEFORE sister-deploy
   // touched anything, so it is kept as it is. Re-marking it from the half-applied project would make the
   // undo put things back to the half-applied state (a web app left on the new build, the editor holding
   // undeployed files) and then call that 'as it was'.
   var prior = st.inflight && st.inflight.key === k ? st.inflight : null;
   var inf = prior || { key: k, build: p.build, at: Date.now(), base: a.versions[0], deployed: deployedMap,
-    names: verified.files.map(function (f) { return f.name; }), original: {}, newHashes: newHashes };
+    names: verified.files.map(function (f) { return f.name; }), original: {}, newHashes: newHashes,
+    manifests: manifests, originalManifest: sisterFileHash_(a.head, 'appsscript') };
   if (!prior) verified.files.forEach(function (f) { inf.original[f.name] = sisterFileHash_(a.head, f.name); });
+  else inf.manifests = sisterDistinct_((prior.manifests || []).concat(manifests));
   // The editor's files as this run found them: what its own undo puts back. A carried-forward run did not see
   // them (the cut-off run had saved over them), so its undo restores from the version that was live (inf.base).
   var original = prior ? null : a.head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
@@ -20817,7 +21026,11 @@ function sisterApply_(p, verified, t0) {
   var marked = saveSisterState_(function (s) {
     s.projects = s.projects || {};
     var x = s.projects[p.scriptId] = s.projects[p.scriptId] || {};
-    if (x.inflight && x.inflight.key === k) { x.inflight.carried = (Number(x.inflight.carried) || 0) + 1; return; }
+    if (x.inflight && x.inflight.key === k) {
+      x.inflight.carried = (Number(x.inflight.carried) || 0) + 1;
+      x.inflight.manifests = sisterDistinct_((x.inflight.manifests || []).concat(manifests));
+      return;
+    }
     x.inflight = inf;
   });
   if (!marked) throw fail_('TS-SIS-34', 'Could not record the run as in flight (Script Properties did not save); nothing was written.');
@@ -20828,7 +21041,11 @@ function sisterApply_(p, verified, t0) {
       '. A failure now puts everything back to that.', 'ok');
   }
 
-  var version = 0;
+  var pend = st.pending && st.pending.key === k ? st.pending : null;
+  var candidates = pend ? sisterDistinct_([].concat(pend.versions || [], pend.version ? [pend.version] : [])
+    .map(Number).filter(function (v) { return v > 0; })) : [];
+  var made = [];      // the versions this run put deployments on, in order
+  var targets = {};   // deployment id -> the version it goes to
   var moved = [];
   function undo(err) {
     err.retry = false; // past the first write: a refusal, never a quiet retry
@@ -20848,94 +21065,139 @@ function sisterApply_(p, verified, t0) {
         return m.dep.id + ' v' + m.from + '->v' + m.to + (m.already ? (prior ? ' (by the cut-off run)' : ' (already)') : '');
       }).join(', ') : 'none') +
       ' | found: ' + found.join('; ') + (allBack ? '' : ' | NOT everything is back: the next run tries again') +
-      (version ? ' | version ' + version + ' kept for the retry (no new version then)' : ''), 'error');
+      (made.length ? ' | version' + (made.length === 1 ? ' ' : 's ') + made.join(', ') + ' kept for the retry (no new version then)' : ''), 'error');
     return err;
   }
 
   try {
-    if (headPlan.changed.length) {
-      sisterCheckTime_('write');
-      var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: headPlan.files });
-      if (!put.ok) throw fail_('TS-SIS-22', 'Could not save the files: ' + apiReason_(put));
-    }
-    sisterLog_(p, 'content', headPlan.changed.length ? 'saved ' + headPlan.changed.join(', ') + ' (every other file, and appsscript.json, as it was)' :
-      'the files were already this build; nothing saved', 'ok');
-    version = sisterReusableVersion_(p, st, k, headPlan.files);
-    var reused = !!version;
-    if (!version) {
-      sisterPhase_('version');
-      var ver = sisterApi_(p.scriptId, 'post', '/versions', { description: 'sister-deploy ' + p.build });
-      version = ver.ok && ver.body ? Number(ver.body.versionNumber) || 0 : 0;
+    var cur = a.head;
+    steps.forEach(function (step, si) {
+      var g = step.g;
+      var ids = g.deps.map(function (d) { return d.id; }).join(', ');
+      var accessText = sisterAccessText_(g.webapp);
+      var changed = sisterDiffNames_(cur, step.files, {});
+      if (changed.length) {
+        sisterCheckTime_('write');
+        var put = sisterApi_(p.scriptId, 'put', '/content', { scriptId: p.scriptId, files: step.files });
+        if (!put.ok) throw fail_('TS-SIS-22', 'Could not save the files: ' + apiReason_(put));
+      }
+      var manifestChanged = changed.indexOf('appsscript') >= 0;
+      var codeNames = si === 0 ? headPlan.changed : changed.filter(function (n) { return n !== 'appsscript'; });
+      var codeSaved = changed.some(function (n) { return n !== 'appsscript'; });
+      cur = step.files;
+      var parts = [];
+      if (codeSaved) parts.push('saved ' + codeNames.join(', '));
+      if (manifestChanged) parts.push('appsscript.json webapp set to access ' + accessText + ' for ' + ids);
+      sisterLog_(p, 'content', parts.length ? parts.join('; ') + (manifestChanged ? ' (every other file, and every other ' +
+        'appsscript.json key, as it was)' : ' (every other file, and appsscript.json, as it was)') :
+        'the files were already this build' + (steps.length > 1 ? ' with access ' + accessText : '') + '; nothing saved', 'ok');
+
+      var version = sisterReusableVersion_(p, candidates.filter(function (v) { return made.indexOf(v) < 0; }), step.files);
+      var reused = !!version;
       if (!version) {
-        throw fail_('TS-SIS-23', 'Could not create a version (a project holds at most 200; delete old ones under ' +
-          'Project History if that is the reason): ' + apiReason_(ver));
+        sisterPhase_('version');
+        var ver = sisterApi_(p.scriptId, 'post', '/versions', { description: 'sister-deploy ' + p.build +
+          (steps.length > 1 ? ' access ' + accessText : '') });
+        version = ver.ok && ver.body ? Number(ver.body.versionNumber) || 0 : 0;
+        if (!version) {
+          throw fail_('TS-SIS-23', 'Could not create a version (a project holds at most 200; delete old ones under ' +
+            'Project History if that is the reason): ' + apiReason_(ver));
+        }
       }
-      // Kept at once: a later failure reuses it rather than burning another of the 200.
-      saveSisterState_(function (s) { var x = (s.projects || {})[p.scriptId]; if (x) x.pending = { key: k, version: version }; });
-    }
-    sisterLog_(p, 'version', 'version ' + version + (reused ? ' (made by an earlier try of this blob, checked and reused)' : ' made') +
-      '; moving the ' + webApps.length + ' sealed web-app deployments to it' +
-      (a.others.length ? ' (' + a.others.length + ' other web apps left as they are)' : ''), 'ok');
-    webApps.forEach(function (d) {
-      if (d.version === version) {
-        sisterLog_(p, 'moved', d.id + ' already on v' + version + ' (' + (moved.length + 1) + ' of ' + webApps.length + ')', 'ok');
-        moved.push({ dep: d, from: Number((inf.deployed || {})[d.id]) || d.version, to: version, already: true });
-        return;
-      }
-      sisterPhase_('move');
-      var r = sisterMove_(p, d, version);
-      if (!r.ok) throw fail_('TS-SIS-24', 'Could not move web-app deployment ' + d.id + ' to version ' + version + ': ' + apiReason_(r));
-      moved.push({ dep: d, from: d.version, to: version });
-      // One row per move as it happens: if Apps Script ends the run here, the Log says which moved.
-      sisterLog_(p, 'moved', d.id + ' v' + d.version + '->v' + version + ' (' + moved.length + ' of ' + webApps.length + ')', 'ok');
+      made.push(version);
+      g.deps.forEach(function (d) { targets[d.id] = version; });
+      // Kept at once: a later failure reuses it rather than burning another of the 200, and a run cut off
+      // after the last move is recognised as finished (sisterConverge_) by every deployment's own version.
+      var pendNow = { key: k, version: version, versions: sisterDistinct_(candidates.concat(made)), deployments: Object.assign({}, targets) };
+      saveSisterState_(function (s) { var x = (s.projects || {})[p.scriptId]; if (x) x.pending = pendNow; });
+      sisterLog_(p, 'version', 'version ' + version + (reused ? ' (made by an earlier try of this blob, checked and reused)' : ' made') +
+        (steps.length > 1 ? ' with access ' + accessText + '; moving ' + ids + ' (' + g.deps.length + ' of the ' + webApps.length +
+          ' sealed web-app deployments) to it' : '; moving the ' + webApps.length + ' sealed web-app deployments to it') +
+        (a.others.length ? ' (' + a.others.length + ' other web apps left as they are)' : ''), 'ok');
+      g.deps.forEach(function (d) {
+        if (d.version === version) {
+          sisterLog_(p, 'moved', d.id + ' already on v' + version + ' (' + (moved.length + 1) + ' of ' + webApps.length + ')', 'ok');
+          moved.push({ dep: d, from: Number((inf.deployed || {})[d.id]) || d.version, to: version, already: true });
+          return;
+        }
+        sisterPhase_('move');
+        var r = sisterMove_(p, d, version);
+        if (!r.ok) throw fail_('TS-SIS-24', 'Could not move web-app deployment ' + d.id + ' to version ' + version + ': ' + apiReason_(r));
+        moved.push({ dep: d, from: d.version, to: version });
+        // One row per move as it happens: if Apps Script ends the run here, the Log says which moved.
+        sisterLog_(p, 'moved', d.id + ' v' + d.version + '->v' + version + ' (' + moved.length + ' of ' + webApps.length + ')', 'ok');
+      });
     });
   } catch (e) {
     throw undo(e);
   }
   sisterLog_(p, 'deploy', 'every sealed web-app deployment moved: ' +
     moved.map(function (m) { return m.dep.id + ' v' + m.from + '->v' + m.to; }).join(', '), 'ok');
+  var wanted = {};
+  webApps.forEach(function (d) { wanted[d.id] = a.sections[d.id].webapp; });
   try {
     sisterPhase_('readback', true);
-    sisterReadBack_(p, verified.files, webApps, version);
+    sisterReadBack_(p, verified.files, webApps, targets, wanted);
   } catch (e) {
     // Every deployment has moved: a read-back trouble is reported, never a failed deploy.
     sisterLog_(p, 'readback', 'not read back (the deploy itself went through): ' + String((e && e.message) || e).slice(0, 200), 'warn');
   }
   var map = {};
-  webApps.forEach(function (d) { map[d.id] = version; });
-  return { status: 'applied', version: version, moved: moved.length, createdAt: verified.createdAt, fileHashes: newHashes, deployments: map };
+  webApps.forEach(function (d) { map[d.id] = targets[d.id]; });
+  return { status: 'applied', version: targets[firstId], moved: moved.length, createdAt: verified.createdAt, fileHashes: newHashes,
+    deployments: map };
+}
+
+/** The values of `list` once each, in first-seen order. */
+function sisterDistinct_(list) {
+  var out = [];
+  (list || []).forEach(function (x) { if (out.indexOf(x) < 0) out.push(x); });
+  return out;
 }
 
 /**
- * The version an earlier try of this very blob made (state.pending), when it
- * still holds exactly the files about to go live; else 0. Read back before
- * reuse, so a version is never trusted on the state's word alone.
+ * Of `candidates` (versions an earlier try of this very blob made, from
+ * state.pending), the one that holds exactly `files` (appsscript.json
+ * included, so its access too); else 0. Read back before reuse, so a version
+ * is never trusted on the state's word alone.
  */
-function sisterReusableVersion_(p, st, k, files) {
-  var pend = st.pending;
-  if (!pend || pend.key !== k || !pend.version) return 0;
-  try {
-    var vf = sisterContent_(p, pend.version);
-    return sisterDiffNames_(vf, files, {}).length ? 0 : Number(pend.version);
-  } catch (e) {
-    return 0;
+function sisterReusableVersion_(p, candidates, files) {
+  for (var i = 0; i < (candidates || []).length; i++) {
+    try {
+      var vf = sisterContent_(p, candidates[i]);
+      if (!sisterDiffNames_(vf, files, {}).length) return Number(candidates[i]);
+    } catch (e) { /* not readable: not reused */ }
   }
+  return 0;
 }
 
 /**
- * The version every web-app deployment already runs, when it holds these
- * files and was made by sister-deploy for this build; else 0. So a run whose
- * 'done' could not be recorded is not applied again (one more version, every
- * deployment moved again) on the next tick.
+ * Per sealed deployment, the version it already runs ({ id: version }), when
+ * every one runs a version that holds these files, carries the access it
+ * should (sisterAssess_'s sections) and was made by sister-deploy for this
+ * build; else null. So a run whose 'done' could not be recorded is not
+ * applied again (more versions, every deployment moved again) on the next tick.
  */
 function sisterAlreadyLive_(p, a, newHashes) {
-  if (!a.webApps.length || a.versions.length !== 1) return 0;
-  var v = a.versions[0];
-  var files = a.deployed[v];
-  var same = Object.keys(newHashes).every(function (n) { return sisterFileHash_(files, n) === newHashes[n]; });
-  if (!same) return 0;
-  var r = sisterApi_(p.scriptId, 'get', '/versions/' + v);
-  return r.ok && r.body && r.body.description === 'sister-deploy ' + p.build ? v : 0;
+  if (!a.webApps.length) return null;
+  var out = {};
+  var desc = {};
+  var want = 'sister-deploy ' + p.build;
+  for (var i = 0; i < a.webApps.length; i++) {
+    var d = a.webApps[i];
+    var files = a.deployed[d.version];
+    var same = Object.keys(newHashes).every(function (n) { return sisterFileHash_(files, n) === newHashes[n]; });
+    if (!same) return null;
+    if (sisterCanon_(sisterWebappOf_(files).webapp) !== sisterCanon_(a.sections[d.id].webapp)) return null;
+    if (desc[d.version] === undefined) {
+      var r = sisterApi_(p.scriptId, 'get', '/versions/' + d.version);
+      var text = r.ok && r.body ? String(r.body.description || '') : '';
+      desc[d.version] = text === want || text.indexOf(want + ' access ') === 0;
+    }
+    if (!desc[d.version]) return null;
+    out[d.id] = d.version;
+  }
+  return out;
 }
 
 /** PUT one deployment onto `version`, keeping its manifest file and description. */
@@ -20952,18 +21214,23 @@ function sisterMove_(p, dep, version) {
 
 /**
  * Read the project back: every deployed file's hash, and every deployment's
- * version, that it is still a WEB_APP, and that its /exec URL is the one it
- * had. Logged; a mismatch is an error row, not an undo (the version is
- * already live and verified on the way in). A deployment that reads back on
- * another version is read again after SISTER_READBACK_WAITS_MS (Google's
- * reads lag a PUT): matching then is "confirmed (after N re-reads)"; still
- * off after every wait the time guard allows is the TS-SIS-33 error.
+ * version (targets[id]), that the version's appsscript.json gives it the
+ * access it should have (wanted[id], a webapp section; null: not checked),
+ * that it is still a WEB_APP, and that its /exec URL is the one it had.
+ * Logged, with "ID access X on vN" per deployment; a mismatch is an error
+ * row, not an undo (the version is already live and verified on the way
+ * in). A deployment that reads back on another version is read again after
+ * SISTER_READBACK_WAITS_MS (Google's reads lag a PUT): matching then is
+ * "confirmed (after N re-reads)"; still off after every wait the time guard
+ * allows is the TS-SIS-33 error.
  */
-function sisterReadBack_(p, files, webApps, version) {
+function sisterReadBack_(p, files, webApps, targets, wanted) {
   var problems = [];
   var notes = [];
   var rereads = 0;
   var lagged = [];
+  var accessNotes = [];
+  var versionWeb = {};
   try {
     var now = sisterContent_(p);
     files.forEach(function (f) {
@@ -20983,6 +21250,7 @@ function sisterReadBack_(p, files, webApps, version) {
     return { r: r, v: r.ok && r.body && r.body.deploymentConfig ? Number(r.body.deploymentConfig.versionNumber) : 0 };
   };
   webApps.forEach(function (d) {
+    var version = Number(targets[d.id]);
     try {
       var x = readDep(d), first = x.v, tries = 0, waited = 0;
       while (x.v !== version && tries < SISTER_READBACK_WAITS_MS.length &&
@@ -20998,6 +21266,20 @@ function sisterReadBack_(p, files, webApps, version) {
         problems.push(d.id + ' runs v' + (x.v || '?') + ', not v' + version +
           (tries ? ' (read ' + (tries + 1) + ' times over ' + Math.round(waited / 1000) + ' s)' :
             SISTER_RUN_ && sisterTimeLeftMs_() <= SISTER_READBACK_WAITS_MS[0] + SISTER_READBACK_SPARE_MS ? ' (not read again: out of time)' : ''));
+      } else {
+        // Who may open it is the version's appsscript.json webapp.access (10 Dec: the API web app needs ANYONE_ANONYMOUS).
+        if (versionWeb[version] === undefined) {
+          try { versionWeb[version] = sisterWebappOf_(sisterContent_(p, version)); } catch (e4) { versionWeb[version] = null; }
+        }
+        var got = versionWeb[version];
+        var want = wanted ? wanted[d.id] : null;
+        if (!got) problems.push(d.id + ' access on v' + version + ' not read back');
+        else {
+          accessNotes.push(d.id + ' access ' + sisterAccessText_(got.webapp) + ' on v' + version);
+          if (want && (!got.webapp || got.webapp.access !== want.access)) {
+            problems.push(d.id + ' runs v' + version + ' with access ' + sisterAccessText_(got.webapp) + ', not ' + sisterAccessText_(want));
+          }
+        }
       }
       var r = x.r;
       var web = r.ok && r.body ? (r.body.entryPoints || []).filter(function (e) { return e.entryPointType === 'WEB_APP'; })[0] : null;
@@ -21010,9 +21292,12 @@ function sisterReadBack_(p, files, webApps, version) {
     }
   });
   if (lagged.length) notes.push('Google lagged: ' + lagged.join('; '));
-  sisterLog_(p, 'readback', problems.length ? '[TS-SIS-33] ' + fail_('TS-SIS-33', 'MISMATCH: ' + problems.join('; ')).message :
-    'confirmed' + (rereads ? ' (after ' + rereads + ' re-read' + (rereads === 1 ? '' : 's') + ')' : '') + ': ' + files.length + ' files hash as published, ' + webApps.length + ' web-app deployments on v' + version +
-    ' with their /exec URLs unchanged' + (notes.length ? ' (' + notes.join('; ') + ')' : '') + sisterTimings_(), problems.length ? 'error' : 'ok');
+  var vs = sisterDistinct_(webApps.map(function (d) { return Number(targets[d.id]); }));
+  sisterLog_(p, 'readback', problems.length ? '[TS-SIS-33] ' + fail_('TS-SIS-33', 'MISMATCH: ' + problems.join('; ') +
+      (accessNotes.length ? ' (read: ' + accessNotes.join(', ') + ')' : '')).message :
+    'confirmed' + (rereads ? ' (after ' + rereads + ' re-read' + (rereads === 1 ? '' : 's') + ')' : '') + ': ' + files.length + ' files hash as published, ' + webApps.length + ' web-app deployments on v' + vs.join(', v') +
+    ' with their /exec URLs unchanged' + (notes.length ? ' (' + notes.join('; ') + ')' : '') + '. ' + accessNotes.join(', ') +
+    sisterTimings_(), problems.length ? 'error' : 'ok');
   return problems;
 }
 
@@ -21063,6 +21348,10 @@ function sisterPutBack_(p, inf, webApps, sourceFiles) {
       if (h !== (inf.newHashes || {})[name]) { notes.push(name + ' left as it is (changed since the run)'); return; }
       restore.push(name);
     });
+    // appsscript.json, when the run set its webapp section (one per access) and it still holds one of those.
+    var mh = sisterFileHash_(head, 'appsscript');
+    if (inf.originalManifest && mh !== inf.originalManifest && (inf.manifests || []).indexOf(mh) >= 0 &&
+        (inf.names || []).indexOf('appsscript') < 0) restore.push('appsscript');
     if (restore.length) {
       var src = sourceFiles || sisterContent_(p, inf.base);
       var next = head.map(function (f) { return { name: f.name, type: f.type, source: f.source }; });
@@ -21104,22 +21393,24 @@ function sisterConverge_(scriptId, now) {
   try {
     var webApps = sisterWebApps_(p);
     var ids = Object.keys(inf.deployed || {});
-    var pend = st.pending && st.pending.key === inf.key ? Number(st.pending.version) : 0;
-    var finished = pend && ids.length && ids.every(function (id) {
+    var target = sisterPendingTargets_(st.pending && st.pending.key === inf.key ? st.pending : null, ids);
+    var finished = target && ids.length && ids.every(function (id) {
       var d = webApps.filter(function (x) { return x.id === id; })[0];
-      return d && d.version === pend;
+      return d && d.version === target[id];
     });
     if (finished) {
+      var vs = sisterDistinct_(ids.map(function (id) { return target[id]; }));
       saveSisterState_(function (s) {
         var x = s.projects[scriptId];
-        x.done = inf.key; x.doneAt = now; x.build = inf.build; x.version = pend;
+        x.done = inf.key; x.doneAt = now; x.build = inf.build; x.version = target[ids[0]];
         x.fileHashes = Object.assign({}, x.fileHashes || {}, inf.newHashes || {});
-        x.deployments = {}; ids.forEach(function (id) { x.deployments[id] = pend; });
+        x.deployments = {}; ids.forEach(function (id) { x.deployments[id] = target[id]; });
         x.inflight = null; x.pending = null; x.failed = ''; x.failCount = 0; x.driftCheckedAt = now; x.driftSig = '';
       });
-      sisterLog_(p, 'converge', 'the run that was cut off had finished: every web-app deployment runs v' + pend +
+      sisterLog_(p, 'converge', 'the run that was cut off had finished: every web-app deployment runs ' +
+        (vs.length === 1 ? 'v' + vs[0] : ids.map(function (id) { return id + ' v' + target[id]; }).join(', ')) +
         '. Recorded as done; nothing moved.', 'ok');
-      return { status: 'converged', direction: 'forward', version: pend };
+      return { status: 'converged', direction: 'forward', version: target[ids[0]] };
     }
     var back = sisterPutBack_(p, inf, webApps, null);
     var notes = back.notes;
@@ -21145,6 +21436,23 @@ function sisterConverge_(scriptId, now) {
     else console.warn('sister-deploy converge: ' + line);
     return { status: 'error', code: codeOf_(e) };
   }
+}
+
+/**
+ * Where an apply of this blob puts each deployment ({ id: version }), from
+ * its state.pending: `deployments` (one version per access), or the single
+ * `version` of a record written before there was more than one. Null while
+ * any of `ids` has no version yet (the run was cut off before making it).
+ */
+function sisterPendingTargets_(pend, ids) {
+  if (!pend) return null;
+  var out = {};
+  var all = ids.every(function (id) {
+    var v = pend.deployments ? Number(pend.deployments[id]) || 0 : Number(pend.version) || 0;
+    out[id] = v;
+    return v > 0;
+  });
+  return all ? out : null;
 }
 
 // ── hand edits and hand moves, hourly ─────────────────────────────────
@@ -21188,16 +21496,25 @@ function sisterDriftCheck_(now) {
     saveSisterState_(function (s) { s.projects[pick].driftSig = sig; });
     if (sig) {
       sisterLog_(p, 'drift', '[TS-SIS-35] ' + fail_('TS-SIS-35', 'Changed by hand since sister-deploy applied build ' + p.build +
-        ' (v' + st0.version + '): ' + sig + '. The next apply refuses a hand-edited file (TS-SIS-28) unless it is published ' +
-        'with --force, and moves every sealed web-app deployment to its new version.').message, 'warn');
+        ' (' + sisterLeftText_(st0) + '): ' + sig + '. The next apply refuses a hand-edited file (TS-SIS-28) unless it is published ' +
+        'with --force, and moves every sealed web-app deployment to a new version with its own access.').message, 'warn');
     } else {
-      sisterLog_(p, 'drift', 'back as sister-deploy left it (v' + st0.version + ').', 'ok');
+      sisterLog_(p, 'drift', 'back as sister-deploy left it (' + sisterLeftText_(st0) + ').', 'ok');
     }
     return { scriptId: pick, drift: sig };
   } catch (e) {
     console.warn('sister-deploy drift check: ' + String((e && e.message) || e).slice(0, 200));
     return null;
   }
+}
+
+/** "v51" when every deployment was left on one version, else "STAFF v52, API v51". */
+function sisterLeftText_(st) {
+  var deps = st.deployments || {};
+  var ids = Object.keys(deps);
+  var vs = sisterDistinct_(ids.map(function (id) { return Number(deps[id]); }));
+  if (vs.length > 1) return ids.map(function (id) { return id + ' v' + deps[id]; }).join(', ');
+  return 'v' + (vs[0] || st.version);
 }
 
 // ── for the About screen (deployStatus_) ──────────────────────────────
@@ -22222,4 +22539,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'c1ea5c9 2026-12-10';
+var BACKEND_BUILD = '0b90868-dirty 2026-12-10';

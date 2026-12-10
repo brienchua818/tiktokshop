@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "97e763668d9be3a56fab597bbab5b8d0478d4a5840ef4e485a06b560fb079874",
+      "blobSha256": "b8a79bfe84e1e8f6d3ecd15e5e790d1d4e836db8d075be8f47454ea3fac9edd6",
       "branch": "factory-trips",
-      "build": "ed0b4b1 2026-12-09",
-      "createdAt": "2026-12-09T21:21:04Z",
+      "build": "6060a7e 2026-12-10",
+      "createdAt": "2026-12-10T04:43:08Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -15,10 +15,10 @@
       "deployments": 2,
       "files": [
         {
-          "bytes": 410585,
+          "bytes": 413201,
           "name": "Code",
           "path": "scheduler-gas/Code.gs",
-          "sha256": "6a55865b66e9c42030fa978be7fad9b010ac93a51110a05c70b075560ed13b49",
+          "sha256": "e8c90660a2cd49946f9fc2ff3a3e426da5ace047e0382e98af2dc037419fef50",
           "type": "SERVER_JS"
         },
         {
@@ -43,7 +43,7 @@
           "type": "HTML"
         }
       ],
-      "force": true,
+      "force": false,
       "keyFp": "c6d470d1d0a4d505",
       "mode": "apply",
       "name": "scheduler",

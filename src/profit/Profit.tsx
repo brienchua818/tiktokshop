@@ -42,10 +42,13 @@ type Fields = {
   freight: string
   deliveryFee: string
   freeDelivery: boolean
+  /** Brien, 12 Dec 2026: the 5% agent fee, on unless the agent is not paid on this buy. */
+  agentFee: boolean
 }
 
 const START: Fields = {
   freeDelivery: false,
+  agentFee: true,
   cost: '5',
   currency: 'USD',
   cbm: '0.02',
@@ -73,6 +76,8 @@ function load(): Saved {
         ...(s.fields ?? {}),
         // A currency this version does not offer reads as the default, not as S$.
         currency: ['USD', 'SGD', 'CNY'].includes(String(s.fields?.currency)) ? s.fields!.currency! : START.currency,
+        // Only a stored false turns the fee off; a phone saved before the switch existed keeps it on.
+        agentFee: s.fields?.agentFee !== false,
       },
       price: typeof s.price === 'number' && s.price > 0 ? s.price : null,
       endings: s.endings !== false,
@@ -111,6 +116,7 @@ export default function Profit() {
     freightOverride: num(f.freight),
     deliveryOverride: num(f.deliveryFee),
     freeDelivery: f.freeDelivery,
+    agentFee: f.agentFee,
   }
   const costs = unitCosts(input)
   const qty = Math.max(1, Math.round(num(f.qty) ?? 1))
@@ -347,7 +353,7 @@ export default function Profit() {
               <Result title="Affiliate sells" tone="aff" price={p} cost={costs!.total} affiliate target={marks.aff} qty={qty} />
             </div>
             <div className="order-4 min-w-0 md:col-start-2 md:row-start-3">
-              <Breakdown price={p} costs={costs!} seller={seller} onSeller={setSeller} />
+              <Breakdown price={p} costs={costs!} agentFee={f.agentFee} seller={seller} onSeller={setSeller} />
             </div>
           </>
         )}
@@ -396,6 +402,11 @@ function CostCard({
         value={f.currency}
         options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]}
         onPick={(v) => set('currency', v as Fields['currency'])}
+      />
+      <Switch
+        on={f.agentFee}
+        label={f.agentFee ? '5% agent fee: added to the supplier cost' : '5% agent fee: off, no agent on this buy'}
+        onToggle={() => set('agentFee', !f.agentFee)}
       />
       <div className="grid grid-cols-2 gap-2">
         <Field label="CBM" suffix="m³">
@@ -453,7 +464,7 @@ function CostCard({
 
       <div className="border-t border-line pt-2 text-sm">
         <Row
-          label={`Cost + 5% agent${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
+          label={`${f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
           value={costs ? money(costs.base) : '-'}
         />
         <Row label="Sea freight" value={costs ? money(costs.freight) : '-'} />
@@ -715,11 +726,13 @@ function MarginRing({ margin, target, tone }: { margin: number; target: number; 
 function Breakdown({
   price,
   costs,
+  agentFee,
   seller,
   onSeller,
 }: {
   price: number
   costs: Costs
+  agentFee: boolean
   seller: 'host' | 'aff'
   onSeller: (s: 'host' | 'aff') => void
 }) {
@@ -728,7 +741,7 @@ function Breakdown({
     ['Output GST 9%', price - price / (1 + RATES.gst), 'var(--c-pf-gst)'],
     ['TikTok fees', price * (RATES.commission + RATES.liveXtra + RATES.transaction) + Math.min(price * RATES.cashback, RATES.cashbackCap), 'var(--c-pf-fees)'],
     ...(aff ? ([['Affiliate 17%', price * RATES.affiliate, 'var(--c-pf-aff)']] as [string, number, string][]) : []),
-    ['Cost, agent and freight', costs.base + costs.freight, 'var(--c-pf-cost)'],
+    [agentFee ? 'Cost, agent and freight' : 'Cost and freight', costs.base + costs.freight, 'var(--c-pf-cost)'],
     ['Delivery', costs.delivery, 'var(--c-pf-del)'],
   ]
   const net = netProfit(price, costs.total, aff)

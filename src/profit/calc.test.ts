@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   RATES,
+  baseCost,
   exactPrice,
   listPrice,
   targetPrice,
@@ -125,6 +126,23 @@ describe('profit maths matches the QUICK PRICE sheet', () => {
     expect(cents(cny.base)).toBe(10.5)
     expect(cents(cny.total)).toBe(cents(sgd.total))
     expect(listPrice(cny.total, RATES.target, false)).toBe(listPrice(sgd.total, RATES.target, false))
+  })
+
+  it('leaves the 5% agent out only when the agent fee is switched off (Brien, 12 Dec)', () => {
+    const base: CostInput = { cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt' }
+    const on = unitCosts(base)!
+    const explicitOn = unitCosts({ ...base, agentFee: true })!
+    const off = unitCosts({ ...base, agentFee: false })!
+    // CN¥52 = S$10: S$10.50 with the agent, S$10.00 without; freight and delivery untouched.
+    expect(cents(on.base)).toBe(10.5)
+    expect(explicitOn.base).toBe(on.base)
+    expect(cents(off.base)).toBe(10)
+    expect(off.freight).toBe(on.freight)
+    expect(off.delivery).toBe(on.delivery)
+    expect(cents(on.total - off.total)).toBe(0.5)
+    // US$5 at 1.3: S$6.825 with the agent, S$6.50 without.
+    expect(baseCost(5, 'USD')).toBeCloseTo(6.825, 9)
+    expect(baseCost(5, 'USD', false)).toBeCloseTo(6.5, 9)
   })
 
   it('gives no cost until there is a cost and a size', () => {

@@ -78,10 +78,15 @@ export type CostInput = {
   deliveryOverride?: number | null
   /** Brien, 1 Dec 2026: free delivery means we pay none, whatever else is set. */
   freeDelivery?: boolean
+  /**
+   * Brien, 12 Dec 2026: the 5% agent fee is paid only when the agent sources
+   * the buy, so it can be switched off. Absent means on, as before.
+   */
+  agentFee?: boolean
 }
 
 export type Costs = {
-  /** Supplier cost plus agent, in S$. */
+  /** Supplier cost plus agent (when the agent fee is on), in S$. */
   base: number
   freight: number
   delivery: number
@@ -107,9 +112,13 @@ export function costToSgd(amount: number, currency: CostInput['currency']): numb
   return amount * toSgd(currency)
 }
 
-/** Supplier cost plus the sourcing agent, in S$: the `base` of unitCosts. */
-export function baseCost(amount: number, currency: CostInput['currency']): number {
-  return costToSgd(amount * (1 + RATES.agent), currency)
+/**
+ * Supplier cost plus the sourcing agent, in S$: the `base` of unitCosts.
+ * `agent` false leaves the 5% out (Brien, 12 Dec 2026: no agent fee on buys
+ * the agent did not source); every caller that does not say keeps it on.
+ */
+export function baseCost(amount: number, currency: CostInput['currency'], agent = true): number {
+  return costToSgd(amount * (1 + (agent ? RATES.agent : 0)), currency)
 }
 
 /** The cost of one unit, or null while the inputs cannot give one. */
@@ -118,7 +127,7 @@ export function unitCosts(input: CostInput): Costs | null {
   const fromCarton = !!(l && w && h && l > 0 && w > 0 && h > 0)
   const cbm = fromCarton ? (l! * w! * h!) / 1e6 : input.cbm
   if (input.cost == null || !(input.cost > 0) || cbm == null || !(cbm >= 0)) return null
-  const base = baseCost(input.cost, input.currency)
+  const base = baseCost(input.cost, input.currency, input.agentFee !== false)
   const freight = input.freightOverride != null ? input.freightOverride : cbm * RATES.freightPerCbm
   const delivery = input.freeDelivery
     ? 0

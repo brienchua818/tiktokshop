@@ -129,3 +129,34 @@ describe('Profit tab', () => {
     expect(rings[1]!.textContent).toContain('18.0%')
   })
 })
+
+/** Sets a React-controlled input's value the way a keyboard would. */
+async function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    document.body.innerHTML = ''
+  })
+
+  it('opens on Singapore and switches to ringgit prices for a painting', async () => {
+    const el = await mount()
+    expect(button(el, /^Singapore$/).getAttribute('aria-pressed')).toBe('true')
+    await act(async () => button(el, /Malaysia/).click())
+    expect(el.querySelector('input[aria-label="Selling price in S$"]')).toBeNull()
+    const weight = el.querySelector('input[aria-label="Packed weight in kg"]') as HTMLInputElement
+    expect(weight.value).toBe('5') // Brien: 5 kg as the default shipping weight
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    // CN¥100 + 5% agent, 5 kg Peninsular, buyer pays shipping: see calc-my.test.ts for the working.
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM141')
+    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('141')
+    // The choice of market is remembered on this device.
+    expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
+  })
+})

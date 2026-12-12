@@ -56,6 +56,33 @@ describe('Profit tab', () => {
     expect(el.textContent).toContain('S$54.60')
   })
 
+  it('switches the 5% agent fee off and on again (Brien, 12 Dec)', async () => {
+    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'SGD' } }))
+    const el = await mount()
+    const toggle = () => button(el, /5% agent fee/)
+    // A phone saved before the switch existed opens with the fee on.
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(el.textContent).toContain('Cost + 5% agent')
+    expect(el.textContent).toContain('S$54.60')
+    await act(async () => toggle().click())
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(el.textContent).toContain('Cost, no agent fee')
+    expect(el.textContent).not.toContain('S$54.60')
+    // S$52 with nothing added.
+    expect(el.textContent).toContain('S$52.00')
+    expect(JSON.parse(localStorage.getItem('tikshop.profit')!).fields.agentFee).toBe(false)
+    await act(async () => toggle().click())
+    expect(toggle().getAttribute('aria-pressed')).toBe('true')
+    expect(el.textContent).toContain('S$54.60')
+  })
+
+  it('opens with the agent fee off when that was the last choice on this phone', async () => {
+    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'SGD', agentFee: false } }))
+    const el = await mount()
+    expect(button(el, /5% agent fee/).getAttribute('aria-pressed')).toBe('false')
+    expect(el.textContent).toContain('S$52.00')
+  })
+
   it('a stored currency this version does not offer opens on the default, not on S$', async () => {
     localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '5', currency: 'EUR' } }))
     const el = await mount()

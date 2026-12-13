@@ -131,8 +131,9 @@ describe('Profit tab', () => {
 })
 
 /** Sets a React-controlled input's value the way a keyboard would. */
-async function typeInto(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!
   await act(async () => {
     setter.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -154,11 +155,12 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(weight.value).toBe('5') // Brien: 5 kg as the default shipping weight
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
     // CN¥100 + 5% agent, 60 × 60 painting (5 kg carton), Peninsular, buyer pays shipping, JD as billed in
-    // November with the 10% peak surcharge, carton and padding RM4.84 + SST: RM78.85 / (1 − 17.82% − 35%)
-    // = RM167.13. See calc-my.test.ts for the working.
+    // November with the 10% peak surcharge, carton and padding RM4.84 + SST: RM78.85, plus 10% sales tax at
+    // import on the RM61.35 painting and RM4.39 freight (RM6.57): RM85.43 / (1 − 17.82% − 35%) = RM181.07.
+    // See calc-my.test.ts for the working.
     expect(button(el, /^60×60$/).getAttribute('aria-pressed')).toBe('true')
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM168')
-    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('168')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM182')
+    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('182')
     // The choice of market is remembered on this device.
     expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
   })
@@ -170,10 +172,10 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(el.querySelector('input[aria-label="Agency commission in percent"]')).toBeNull()
     await act(async () => button(el, /Agency commission/).click())
     expect((el.querySelector('input[aria-label="Agency commission in percent"]') as HTMLInputElement).value).toBe('10')
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM213') // RM78.85 / 37.18% = RM212.08
-    // Turning JD off takes out its RM3.13 and the 6% SST on the carton: RM75.44 / 37.18% = RM202.89.
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM230') // RM85.43 / 37.18% = RM229.77
+    // Turning JD off takes out its RM3.13 and the 6% SST on the carton: RM82.01 / 37.18% = RM220.58.
     await act(async () => button(el, /JD warehouse/).click())
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM203')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM221')
   })
 
   it('a painting size fills in its carton, its price and the size JD stores it at', async () => {
@@ -185,7 +187,42 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(val('Carton box per painting in RM')).toBe('6.12')
     expect(val('Carton length in cm')).toBe('92.5')
     expect(val('Stored painting length in cm')).toBe('91')
-    // The 92.5 × 62.5 × 6 cm carton bills as 7 kg: RM82.83 / 47.18% = RM175.57.
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM176')
+    // The 92.5 × 62.5 × 6 cm carton bills as 7 kg; with 10% import sales tax: RM89.62 / 47.18% = RM189.95.
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM190')
+  })
+
+  it('import sales tax is 10% by default and can be set to 0', async () => {
+    const el = await mount()
+    await act(async () => button(el, /Malaysia/).click())
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    const tax = el.querySelector('input[aria-label="Malaysian sales tax at import in percent"]') as HTMLInputElement
+    expect(tax.value).toBe('10')
+    expect(el.textContent).toContain('Import duty + sales tax')
+    await typeInto(tax, '0')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM168') // as before the tax: RM78.85 / 47.18%
+  })
+})
+
+describe('Profit tab, whole list', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    document.body.innerHTML = ''
+  })
+
+  it('reads pasted cells and prices every row with the Singapore settings', async () => {
+    const el = await mount()
+    await act(async () => button(el, /^Whole list$/).click())
+    expect(localStorage.getItem('tikshop.profit.view')).toBe('list')
+    await act(async () => button(el, /^Paste cells$/).click())
+    const area = el.querySelector('textarea[aria-label="Cells pasted from Google Sheets or Excel"]') as HTMLTextAreaElement
+    await typeInto(area, 'Product name\tUnit price (USD)\tCBM\tWeight kg\nLamp\t5\t0.02\t5\nNo cost here\t\t0.02\t5')
+    await act(async () => button(el, /Read the pasted cells/).click())
+    const lamp = el.querySelector('section[aria-label="Lamp"]')!
+    // US$5, 0.02 CBM, 5 kg, J&T: the one-item tab's own opening numbers.
+    expect(lamp.textContent).toContain('S$10.87')
+    expect(lamp.textContent).toContain('S$28.88')
+    expect(lamp.textContent).toContain('S$52.88')
+    expect(el.querySelector('section[aria-label="No cost here"]')!.textContent).toContain('No cost')
+    expect(el.textContent).toContain('Download the list with prices')
   })
 })

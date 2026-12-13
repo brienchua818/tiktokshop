@@ -242,6 +242,20 @@ export type MyInput = {
   agency: number | null
   /** Affiliate commission, 0–1. */
   affiliateRate: number
+  /**
+   * Brien, 13 Dec 2026: "For msia do we need to factor in sst?" Malaysian
+   * sales tax charged at import, 0–1: 10% on wall art (headings 97.01, 49.11,
+   * 44.14 are in neither the 5% list nor the exempt list of the Sales Tax
+   * (Rate of Sales Tax) Order 2025, P.U.(A) 170/2025, and P.U.(A) 171/2025, in
+   * force 1 Jul 2025). Absent means none, as before.
+   */
+  importTax?: number | null
+  /**
+   * Import duty, 0–1: 0 for goods from China with an ACFTA Form E; printed
+   * pictures (49.11) and frames (44.14) are listed at 20% without it
+   * (third-party copy of JKDM's tariff, not confirmed on JKDM's own finder).
+   */
+  importDuty?: number | null
 }
 
 export type MyCosts = {
@@ -254,6 +268,8 @@ export type MyCosts = {
   carton: number
   /** Expected cost of returns we pay for, per order. */
   returns: number
+  /** Import duty plus sales tax at import, per piece. */
+  importTax: number
   /** Chargeable weight and the shipping fee before SST, whoever pays it. */
   kg: number
   volumetric: number | null
@@ -272,6 +288,8 @@ export type MyCosts = {
   affiliateRate: number
 }
 
+const clamp01 = (x: number | null | undefined) => Math.min(1, Math.max(0, x ?? 0))
+
 export function myCosts(input: MyInput): MyCosts | null {
   if (input.cost == null || !(input.cost > 0) || !(input.myrPerSgd > 0)) return null
   const fx = toMyr(input.currency, input.myrPerSgd)
@@ -279,6 +297,12 @@ export function myCosts(input: MyInput): MyCosts | null {
   const { kg, volumetric, oversize } = chargeableKg(input.kg, input.dims)
   const cbm = cbmOf(input.dims)
   const freight = input.freightOverride != null ? input.freightOverride : cbm * MY_RATES.freightSgdPerCbm * input.myrPerSgd
+  // Customs value is cost, insurance and freight: the supplier's price and the
+  // sea freight. The agent's buying fee is not part of it. Sales tax is charged
+  // on that value plus the duty.
+  const cif = input.cost * fx + freight
+  const duty = cif * clamp01(input.importDuty)
+  const importTax = duty + (cif + duty) * clamp01(input.importTax)
   const warehouse = input.warehouse ? warehouseCost(input.warehouse, input.stock ?? input.dims) : null
   const packing = warehouse?.total ?? 0
   const jdSst = warehouse ? 1 + JD_RATES.sst : 1
@@ -293,7 +317,7 @@ export function myCosts(input: MyInput): MyCosts | null {
   const returns =
     Math.min(1, Math.max(0, input.returns ?? 0)) * (2 * (shippingFee + sst) + MY_RATES.platformFee + carton + returnInspect)
   const fixed =
-    base + freight + packing + carton + returns + sellerShipping + MY_RATES.platformFee + buyerShipping * MY_RATES.transaction
+    base + freight + importTax + packing + carton + returns + sellerShipping + MY_RATES.platformFee + buyerShipping * MY_RATES.transaction
   return {
     base,
     freight,
@@ -301,6 +325,7 @@ export function myCosts(input: MyInput): MyCosts | null {
     warehouse,
     carton,
     returns,
+    importTax,
     kg,
     volumetric,
     shippingFee,
@@ -352,6 +377,7 @@ export function myBreakdown(price: number, c: MyCosts, affiliate: boolean): MyBr
     aff -
     c.base -
     c.freight -
+    c.importTax -
     c.packing -
     c.carton -
     c.returns -

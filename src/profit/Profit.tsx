@@ -15,6 +15,7 @@ import {
 } from './calc'
 import { ClearInput, Field, Row, Segmented, Switch } from './ui'
 import ProfitMY from './ProfitMY'
+import ProfitList from './ProfitList'
 
 /**
  * Profit: drag the selling price and read both sellers' profit.
@@ -31,6 +32,7 @@ import ProfitMY from './ProfitMY'
 
 const KEY = 'tikshop.profit'
 const MARKET_KEY = 'tikshop.profit.market'
+const VIEW_KEY = 'tikshop.profit.view'
 
 type Market = 'sg' | 'my'
 
@@ -55,19 +57,39 @@ export default function Profit() {
       /* the choice just is not remembered */
     }
   }
+  // Brien, 13 Dec 2026: a whole SKU list at once, beside the one-item calculator.
+  const [view, setViewState] = useState<'one' | 'list'>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'one'
+    } catch {
+      return 'one'
+    }
+  })
+  const setView = (v: 'one' | 'list') => {
+    setViewState(v)
+    try {
+      localStorage.setItem(VIEW_KEY, v)
+    } catch {
+      /* not remembered */
+    }
+  }
   return (
     <div className="flex flex-col gap-3">
-      <Segmented
-        label="Market"
-        value={market}
-        options={[['sg', 'Singapore'], ['my', 'Malaysia · Sinaran Kayangan']]}
-        onPick={(v) => setMarket(v as Market)}
-      />
-      {market === 'sg' ? <ProfitSG /> : <ProfitMY />}
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <Segmented
+          label="Market"
+          value={market}
+          options={[['sg', 'Singapore'], ['my', 'Malaysia · Sinaran Kayangan']]}
+          onPick={(v) => setMarket(v as Market)}
+        />
+        <Segmented label="Work out" value={view} options={[['one', 'One item'], ['list', 'Whole list']]} onPick={(v) => setView(v as 'one' | 'list')} />
+      </div>
+      {view === 'list' ? <ProfitList market={market} loadSg={loadSgFields} /> : market === 'sg' ? <ProfitSG /> : <ProfitMY />}
     </div>
   )
 }
 
+export type SgFields = Fields
 type Fields = {
   cost: string
   currency: 'USD' | 'SGD' | 'CNY'
@@ -102,6 +124,11 @@ const START: Fields = {
 }
 
 type Saved = { fields: Fields; price: number | null; endings: boolean; seller: 'host' | 'aff' }
+
+/** The Singapore calculator's figures as last typed on this phone (the whole-list view prices with them). */
+export function loadSgFields(): SgFields {
+  return load().fields
+}
 
 function load(): Saved {
   const fallback: Saved = { fields: START, price: null, endings: true, seller: 'aff' }

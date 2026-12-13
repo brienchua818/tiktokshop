@@ -25,7 +25,7 @@ import { ClearInput, Field, Row, Segmented, Switch } from './ui'
 
 const KEY = 'tikshop.profit.my'
 
-type Fields = {
+export type MyFields = {
   cost: string
   currency: MyCurrency
   agentFee: boolean
@@ -54,7 +54,11 @@ type Fields = {
   agencyOn: boolean
   agency: string
   affiliate: string
+  /** Brien, 13 Dec 2026: Malaysian sales tax at import, %, and import duty, %. */
+  importTax: string
+  importDuty: string
 }
+type Fields = MyFields
 
 const money = (v: number) => String(+v.toFixed(2))
 
@@ -96,11 +100,18 @@ const START: Fields = {
   agencyOn: false,
   agency: String(MY_RATES.agency * 100),
   affiliate: String(MY_RATES.affiliate * 100),
+  importTax: '10',
+  importDuty: '0',
   // Opens on the smallest painting, whose 62.5 × 62.5 × 6 cm carton bills as 5 kg.
   ...sizeFields('60×60'),
 }
 
 type Saved = { fields: Fields; price: number | null }
+
+/** The Malaysia calculator's figures as last typed on this phone (the whole-list view prices with them). */
+export function loadMyFields(): MyFields {
+  return load().fields
+}
 
 function load(): Saved {
   try {
@@ -120,6 +131,39 @@ const num = (s: string): number | null => {
   const v = parseFloat(s)
   return Number.isFinite(v) ? v : null
 }
+export function myInputOf(f: MyFields): MyInput {
+  return {
+    cost: num(f.cost),
+    currency: f.currency,
+    agentFee: f.agentFee,
+    myrPerSgd: num(f.rate) ?? 0,
+    kg: num(f.kg),
+    dims: [num(f.l), num(f.w), num(f.h)],
+    stock: f.sl || f.sw || f.sh ? [num(f.sl), num(f.sw), num(f.sh)] : undefined,
+    zone: f.zone,
+    freeShipping: f.freeShipping,
+    shippingOverride: num(f.shipping),
+    freightOverride: num(f.freight),
+    warehouse: f.jdOn
+      ? {
+          inbound: num(f.jdInbound),
+          outbound: num(f.jdOutbound),
+          packaging: num(f.jdPackaging),
+          peak: (num(f.jdPeak) ?? 0) / 100,
+          storagePerCbmDay: num(f.jdStorage),
+          days: num(f.jdDays),
+        }
+      : null,
+    carton: num(f.carton),
+    returns: (num(f.returns) ?? 0) / 100,
+    bxp: f.bxp,
+    agency: f.agencyOn ? (num(f.agency) ?? 0) / 100 : null,
+    affiliateRate: (num(f.affiliate) ?? 0) / 100,
+    importTax: (num(f.importTax) ?? 0) / 100,
+    importDuty: (num(f.importDuty) ?? 0) / 100,
+  }
+}
+
 const rm = (v: number, dp = 2) =>
   (v < 0 ? '-RM' : 'RM') + Math.abs(v).toLocaleString('en-MY', { minimumFractionDigits: dp, maximumFractionDigits: dp })
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
@@ -153,34 +197,7 @@ export default function ProfitMY() {
     save(f, v)
   }
 
-  const input: MyInput = {
-    cost: num(f.cost),
-    currency: f.currency,
-    agentFee: f.agentFee,
-    myrPerSgd: num(f.rate) ?? 0,
-    kg: num(f.kg),
-    dims: [num(f.l), num(f.w), num(f.h)],
-    stock: f.sl || f.sw || f.sh ? [num(f.sl), num(f.sw), num(f.sh)] : undefined,
-    zone: f.zone,
-    freeShipping: f.freeShipping,
-    shippingOverride: num(f.shipping),
-    freightOverride: num(f.freight),
-    warehouse: f.jdOn
-      ? {
-          inbound: num(f.jdInbound),
-          outbound: num(f.jdOutbound),
-          packaging: num(f.jdPackaging),
-          peak: (num(f.jdPeak) ?? 0) / 100,
-          storagePerCbmDay: num(f.jdStorage),
-          days: num(f.jdDays),
-        }
-      : null,
-    carton: num(f.carton),
-    returns: (num(f.returns) ?? 0) / 100,
-    bxp: f.bxp,
-    agency: f.agencyOn ? (num(f.agency) ?? 0) / 100 : null,
-    affiliateRate: (num(f.affiliate) ?? 0) / 100,
-  }
+  const input = myInputOf(f)
   const costs = myCosts(input)
   const marks = costs && {
     hostEven: myListPrice(costs, 0, false),
@@ -422,10 +439,21 @@ export default function ProfitMY() {
             <Field label="Freight RM">
               <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Sea freight per painting in RM" />
             </Field>
+            <Field label="Sales tax at import" suffix="%">
+              <ClearInput value={f.importTax} inputMode="decimal" placeholder="0" onValue={(v) => set('importTax', v)} label="Malaysian sales tax at import in percent" suffix />
+            </Field>
+            <Field label="Import duty" suffix="%">
+              <ClearInput value={f.importDuty} inputMode="decimal" placeholder="0" onValue={(v) => set('importDuty', v)} label="Import duty in percent" suffix />
+            </Field>
           </div>
+          <p className="text-xs text-faint">
+            Customs charges sales tax (10% on wall art since 1 Jul 2025) on the supplier price plus freight plus any duty. Duty is 0%
+            from China with a Form E certificate; printed canvas and frames are listed at 20% without one.
+          </p>
           <div className="border-t border-line pt-2 text-sm">
             <Row label={f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
             <Row label="Sea freight" value={costs ? rm(costs.freight) : '-'} />
+            {costs && costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(costs.importTax)} />}
             <Row label={f.jdOn ? 'Carton + padding, with SST' : 'Carton + padding'} value={costs ? rm(costs.carton) : '-'} />
             {costs?.warehouse && (
               <Row
@@ -504,6 +532,7 @@ function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<R
       {costs.agency > 0 && <Row label={`Agency ${pct(costs.agency)}`} value={rm(-b.agency)} />}
       <Row label="Shipping we pay" value={rm(-costs.sellerShipping)} />
       <Row label="Painting and freight" value={rm(-(costs.base + costs.freight))} />
+      {costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(-costs.importTax)} />}
       <Row label="Carton + padding" value={rm(-costs.carton)} />
       {costs.warehouse && <Row label="JD warehouse, with SST" value={rm(-costs.packing)} />}
       {costs.returns > 0 && <Row label="Returns we pay for" value={rm(-costs.returns)} />}

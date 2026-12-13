@@ -13,7 +13,8 @@ import {
   type Costs,
   type Verdict,
 } from './calc'
-import { ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { BreakdownDetails, ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { sgBreakdown } from './breakdown'
 import ProfitMY from './ProfitMY'
 import ProfitList from './ProfitList'
 
@@ -419,7 +420,7 @@ function ProfitSG() {
               <Result title="Affiliate sells" tone="aff" price={p} cost={costs!.total} affiliate target={marks.aff} qty={qty} />
             </div>
             <div className="order-4 min-w-0 md:col-start-2 md:row-start-3">
-              <Breakdown price={p} costs={costs!} agentFee={f.agentFee} seller={seller} onSeller={setSeller} />
+              <Breakdown price={p} input={input} costs={costs!} agentFee={f.agentFee} seller={seller} onSeller={setSeller} />
             </div>
           </>
         )}
@@ -665,12 +666,14 @@ function MarginRing({ margin, target, tone }: { margin: number; target: number; 
 
 function Breakdown({
   price,
+  input,
   costs,
   agentFee,
   seller,
   onSeller,
 }: {
   price: number
+  input: CostInput
   costs: Costs
   agentFee: boolean
   seller: 'host' | 'aff'
@@ -715,24 +718,7 @@ function Breakdown({
         ))}
         {net > 0 && <div style={{ width: `${(net / whole) * 100}%`, background: 'var(--c-pf-net)' }} />}
       </div>
-      <div className="divide-y divide-hair text-sm">
-        <Line label="Selling price" value={price} share={1} colour="var(--c-fg)" strong />
-        {parts.map(([label, v, colour]) => (
-          <Line key={label} label={label} value={-v} share={v / price} colour={colour} />
-        ))}
-        <Line label="Net profit" value={net} share={Math.abs(net) / price} colour={net < 0 ? 'var(--c-zone-loss)' : 'var(--c-pf-net)'} strong />
-      </div>
+      <BreakdownDetails b={sgBreakdown(price, input, costs, aff)} money={money} />
     </section>
-  )
-}
-
-function Line({ label, value, share, colour, strong }: { label: string; value: number; share: number; colour: string; strong?: boolean }) {
-  return (
-    <div className="grid grid-cols-[10px_minmax(0,1fr)_auto_44px] items-center gap-2 py-1.5">
-      <span className="h-2.5 w-2.5 rounded-sm" style={{ background: colour }} />
-      <span className={`min-w-0 truncate ${strong ? 'text-fg font-semibold' : 'text-muted'}`}>{label}</span>
-      <span className={`tabular-nums ${strong ? 'font-semibold' : ''} ${value < 0 && strong ? 'text-bad' : 'text-fg'}`}>{money(value)}</span>
-      <span className="text-right text-xs tabular-nums text-faint">{pct(share)}</span>
-    </div>
   )
 }

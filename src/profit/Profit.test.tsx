@@ -31,6 +31,26 @@ describe('Profit tab', () => {
     expect((el.querySelector('input[aria-label="Selling price in S$"]') as HTMLInputElement).value).toBe('28.88')
   })
 
+  it('has a closed line-by-line breakdown whose lines add up to the net', async () => {
+    const el = await mount()
+    const card = el.querySelector('section[aria-label="Where every dollar goes"]')!
+    const details = card.querySelector('details')!
+    expect(details.open).toBe(false)
+    const text = card.textContent ?? ''
+    for (const line of ['Output GST 9%', 'TikTok commission 7.085%', 'LIVE Xtra 3.27%', 'Transaction fee 3.27%', 'BXP cashback 5.45%', 'Product', 'Agent fee 5%', 'Freight', 'Delivery'])
+      expect(text).toContain(line)
+    expect(text).toContain('US$5 × 1.3')
+    // At S$28.88, we host: every line in cents, and the net row is the price less all of them.
+    const cents = [...card.querySelectorAll('details .tabular-nums.text-right')]
+      .map((n) => n.textContent ?? '')
+      .filter((t) => t.includes('S$'))
+      .map((t) => Math.round(parseFloat(t.replace(/[^\d.-]/g, '')) * 100))
+    const [price, ...rest] = cents
+    const net = rest.pop()!
+    expect(price).toBe(2888)
+    expect(price! + rest.reduce((a, b) => a + b, 0)).toBe(net)
+  })
+
   it('takes delivery out of the cost when delivery is free', async () => {
     const el = await mount()
     const toggle = button(el, /Free delivery/)
@@ -175,7 +195,14 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
     const isis = el.querySelector('input[aria-label="Isis commission in percent"]') as HTMLInputElement
     expect(isis.value).toBe('10')
-    expect(el.textContent).toContain('Isis 10.0%')
+    expect(el.textContent).toContain('Isis 10%')
+    // The breakdown sits behind a tap, closed, and lists Isis's cut at the RM204 price.
+    const card = el.querySelector('section[aria-label="Where the ringgit goes"]')!
+    const details = card.querySelector('details')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('summary')!.textContent).toContain('Show breakdown')
+    expect(card.textContent).toContain('Isis 10%-RM20.40')
+    expect(card.textContent).toContain('Net profitRM71.52')
     // Turning JD off takes out its RM2.95: RM75.47 / 38.5% = RM196.03.
     await act(async () => button(el, /JD warehouse/).click())
     expect(button(el, /35% net after Isis/).textContent).toContain('RM197')
@@ -236,5 +263,12 @@ describe('Profit tab, whole list', () => {
     expect(lamp.textContent).toContain('S$52.88')
     expect(el.querySelector('section[aria-label="No cost here"]')!.textContent).toContain('No cost')
     expect(el.textContent).toContain('Download the list with prices')
+    // Each product has its own breakdown, at whichever of its prices is picked.
+    expect(lamp.querySelector('details summary')!.textContent).toContain('Show breakdown')
+    expect(lamp.querySelector('details')!.textContent).not.toContain('Affiliate 17%')
+    await act(async () => button(lamp as HTMLElement, /^Affiliate 35%/).click())
+    expect(button(lamp as HTMLElement, /^Affiliate 35%/).getAttribute('aria-pressed')).toBe('true')
+    expect(lamp.querySelector('details')!.textContent).toContain('Affiliate 17%')
+    expect(lamp.querySelector('details')!.textContent).toContain('Selling priceS$52.88')
   })
 })

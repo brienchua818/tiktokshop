@@ -16,6 +16,7 @@
 import { RATES, listPrice, netProfit, targetPrice, unitCosts, verdict, type CostInput, type Verdict } from './calc'
 import { MY_RATES, PAINTING_SIZES, myCosts, myListPrice, myNet, type MyCurrency, type MyInput } from './calc-my'
 import type { Grid } from './sheet'
+import { myPriceBreakdown, sgBreakdown, type PriceBreakdown } from './breakdown'
 
 export type FieldKey = 'name' | 'sku' | 'cost' | 'currency' | 'qty' | 'cbm' | 'kg' | 'l' | 'w' | 'h' | 'price'
 
@@ -255,6 +256,8 @@ export type Result = {
   netAff: number | null
   verdict: Verdict | null
   flags: Flag[]
+  /** Every line of one sale at a price, for "Show breakdown"; null when the row cannot be priced. */
+  explain: ((price: number, affiliate: boolean) => PriceBreakdown) | null
 }
 
 /** The Singapore calculator's list-wide settings (taken from the one-item screen). */
@@ -275,7 +278,7 @@ export function priceSg(item: Item, s: SgSettings): Result {
     agentFee: s.agentFee,
   }
   const c = unitCosts(input)
-  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null }
+  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null, explain: null }
   if (item.cost == null) return { item, ...empty, flags: [{ text: 'No cost', tone: 'bad' }] }
   if (!c) return { item, ...empty, flags: [{ text: 'No size: add CBM or carton L × W × H', tone: 'bad' }] }
   if (s.delivery === 'jnt' && !s.freeDelivery && item.kg == null) flags.push({ text: 'No weight: J&T 1 kg fee used', tone: 'warn' })
@@ -300,6 +303,7 @@ export function priceSg(item: Item, s: SgSettings): Result {
     netAff,
     verdict: v,
     flags,
+    explain: (price, affiliate) => sgBreakdown(price, input, c, affiliate),
   }
 }
 
@@ -335,7 +339,7 @@ export function priceMy(item: Item, s: MySettings): Result {
     stock: preset ? preset.stock : undefined,
     carton: preset ? preset.carton : s.carton,
   }
-  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null }
+  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null, explain: null }
   if (item.cost == null) return { item, ...empty, flags: [{ text: 'No cost', tone: 'bad' }] }
   const c = myCosts(input)
   if (!c) return { item, ...empty, flags: [{ text: 'Check the RM rate', tone: 'bad' }] }
@@ -363,6 +367,7 @@ export function priceMy(item: Item, s: MySettings): Result {
     netAff: null,
     verdict: v,
     flags,
+    explain: (price) => myPriceBreakdown(price, input, c),
   }
 }
 

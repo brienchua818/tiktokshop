@@ -13,7 +13,8 @@ import {
   type MyInput,
   type Zone,
 } from './calc-my'
-import { ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { BreakdownDetails, ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { myPriceBreakdown } from './breakdown'
 
 /**
  * Sinaran Kayangan: TikTok Shop Malaysia profit for one painting, in ringgit.
@@ -295,7 +296,7 @@ export default function ProfitMY() {
           <div className="order-2 min-w-0 md:col-start-2 md:row-start-2">
             <MyResult title="Net after Isis" price={p} costs={costs} />
           </div>
-          <MyBreakdownCard price={p} costs={costs} />
+          <MyBreakdownCard price={p} input={input} costs={costs} />
         </>
       )}
 
@@ -508,26 +509,11 @@ function MyResult({ title, price, costs }: { title: string; price: number; costs
   )
 }
 
-function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<ReturnType<typeof myCosts>> }) {
-  const bxp = costs.bxp
-  const b = myBreakdown(price, costs, false)
-  const fees = myFees(costs)
+function MyBreakdownCard({ price, input, costs }: { price: number; input: MyInput; costs: NonNullable<ReturnType<typeof myCosts>> }) {
   return (
-    <section className="order-4 min-w-0 md:col-start-2 md:row-start-3 bg-raised border border-line2 rounded-xl p-3 text-sm" aria-label="Where the ringgit goes">
-      <p className="text-xs font-semibold tracking-wide text-muted uppercase mb-1">Where the ringgit goes</p>
-      <Row label="Selling price" value={rm(price)} />
-      <Row label={`Commission ${rate(bxp ? fees.commissionBxp : fees.commissionNonBxp)}`} value={rm(-b.commission)} />
-      {bxp && <Row label={`Bonus Extra Programme ${rate(fees.bxp)}`} value={rm(-b.bxp)} />}
-      <Row label={`Transaction ${rate(fees.transaction)}`} value={rm(-b.transaction)} />
-      <Row label="Platform support fee" value={rm(-b.platform)} />
-      {costs.agency > 0 && <Row label={`Isis ${pct(costs.agency)}`} value={rm(-b.agency)} />}
-      <Row label="Shipping we pay" value={rm(-costs.sellerShipping)} />
-      <Row label="Painting and freight" value={rm(-(costs.base + costs.freight))} />
-      {costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(-costs.importTax)} />}
-      <Row label="Carton + padding" value={rm(-costs.carton)} />
-      {costs.warehouse && <Row label={costs.sst ? 'JD warehouse, with SST' : 'JD warehouse'} value={rm(-costs.packing)} />}
-      {costs.returns > 0 && <Row label="Returns we pay for" value={rm(-costs.returns)} />}
-      <Row label="Net profit" value={rm(b.net)} />
+    <section className="order-4 min-w-0 md:col-start-2 md:row-start-3 bg-raised border border-line2 rounded-xl px-3 py-1 text-sm" aria-label="Where the ringgit goes">
+      <p className="pt-2 text-xs font-semibold tracking-wide text-muted uppercase">Where the ringgit goes</p>
+      <BreakdownDetails b={myPriceBreakdown(price, input, costs)} money={(v) => rm(v)} />
     </section>
   )
 }

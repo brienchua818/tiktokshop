@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { inCents, type BreakLine, type PriceBreakdown } from './breakdown'
 
 /** Controls shared by the Singapore and Malaysia profit calculators. */
 
@@ -125,5 +126,93 @@ export function Row({ label, value }: { label: string; value: string }) {
       <span className="min-w-0 truncate">{label}</span>
       <span className="tabular-nums text-fg">{value}</span>
     </div>
+  )
+}
+
+const share = (v: number, of: number) => (of ? `${((v / of) * 100).toFixed(1)}%` : '')
+
+function BreakRow({ label, note, value, part, strong, bad }: { label: string; note?: string; value: string; part: string; strong?: boolean; bad?: boolean }) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_3.25rem] items-baseline gap-2 py-1.5">
+      <span className="min-w-0">
+        <span className={`block ${strong ? 'text-fg font-semibold' : 'text-fg2'}`}>{label}</span>
+        {note && <span className="block text-[11px] leading-snug text-faint">{note}</span>}
+      </span>
+      <span className={`tabular-nums text-right ${strong ? 'font-semibold' : ''} ${bad ? 'text-bad' : 'text-fg'}`}>{value}</span>
+      <span className="text-right text-xs tabular-nums text-faint">{part}</span>
+    </div>
+  )
+}
+
+/**
+ * Every line of one sale, from the selling price down to the net, in cents
+ * that add up exactly (Brien, 13 Dec 2026: the breakdown for each calculation,
+ * a click away, to analyse different products).
+ */
+export function BreakdownTable({ b, money }: { b: PriceBreakdown; money: (v: number) => string }) {
+  const c = inCents(b)
+  const groups: [string, BreakLine[]][] = [
+    ['Fees and commission', c.lines.filter((l) => l.kind === 'fee')],
+    ['Costs', c.lines.filter((l) => l.kind === 'cost')],
+  ]
+  return (
+    <div className="text-sm">
+      <BreakRow label="Selling price" value={money(c.price)} part="100%" strong />
+      {groups.map(([title, lines]) => {
+        if (!lines.length) return null
+        const sum = Math.round(lines.reduce((s, l) => s + l.amount * 100, 0)) / 100
+        return (
+          <div key={title} className="border-t border-hair pt-1">
+            <div className="flex justify-between gap-2 pt-1 text-[11px] font-semibold tracking-wide uppercase text-muted">
+              <span>{title}</span>
+              <span className="tabular-nums">
+                {money(-sum)} · {share(sum, c.price)}
+              </span>
+            </div>
+            {lines.map((l) => (
+              <BreakRow key={l.label} label={l.label} note={l.note} value={money(-l.amount)} part={share(l.amount, c.price)} />
+            ))}
+          </div>
+        )
+      })}
+      <div className="border-t border-line">
+        <BreakRow label="Net profit" value={money(c.net)} part={share(c.net, c.price)} strong bad={c.net < 0} />
+      </div>
+    </div>
+  )
+}
+
+/** The breakdown behind a tap, closed until opened, with the net on the closed line. */
+export function BreakdownDetails({
+  b,
+  money,
+  children,
+  label = 'breakdown',
+}: {
+  b: PriceBreakdown
+  money: (v: number) => string
+  children?: React.ReactNode
+  label?: string
+}) {
+  const c = inCents(b)
+  return (
+    <details className="group min-w-0">
+      <summary className="min-h-11 flex items-center justify-between gap-2 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+        <span className="text-sm font-semibold text-accent">
+          <span className="group-open:hidden">Show {label}</span>
+          <span className="hidden group-open:inline">Hide {label}</span>
+          <span aria-hidden="true" className="ml-1 inline-block transition-transform group-open:rotate-180">
+            ▾
+          </span>
+        </span>
+        <span className={`text-xs tabular-nums ${c.net < 0 ? 'text-bad' : 'text-faint'}`}>
+          net {money(c.net)} · {share(c.net, c.price)}
+        </span>
+      </summary>
+      <div className="space-y-2 pb-1">
+        {children}
+        <BreakdownTable b={b} money={money} />
+      </div>
+    </details>
   )
 }

@@ -21,7 +21,7 @@ import {
 import { parseDelimited, readSheetFile, type Grid } from './sheet'
 import { loadMyFields, myInputOf } from './ProfitMY'
 import type { SgFields } from './Profit'
-import { Segmented } from './ui'
+import { BreakdownDetails, Segmented } from './ui'
 
 /**
  * Profit, whole list: upload or paste a supplier's SKU list and see every
@@ -392,6 +392,7 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
           At your {fmt(p)}: we host {fmt(r.netHost)} ({((r.netHost / p) * 100).toFixed(1)}%), affiliate {fmt(r.netAff)} ({((r.netAff / p) * 100).toFixed(1)}%)
         </p>
       )}
+      {r.explain && <ItemBreakdown r={r} single={single} fmt={fmt} />}
       {r.flags.length > 0 && (
         <ul className="flex flex-wrap gap-1">
           {r.flags.map((f) => (
@@ -402,5 +403,54 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
         </ul>
       )}
     </section>
+  )
+}
+
+/**
+ * Brien, 13 Dec 2026: the line-by-line breakdown for each product, a tap away,
+ * at whichever of its prices he wants to look at.
+ */
+function ItemBreakdown({ r, single, fmt }: { r: Result; single: boolean; fmt: (v: number | null, dp?: number) => string }) {
+  const p = r.item.price
+  const all: [string, number | null, boolean][] =
+    single
+      ? [
+          ['Your price', p, false],
+          ['35% price', r.host, false],
+          ['Break-even', r.hostEven, false],
+        ]
+      : [
+          ['Your price, affiliate', p, true],
+          ['Your price, we host', p, false],
+          ['Host 35%', r.host, false],
+          ['Affiliate 35%', r.aff, true],
+          ['Host even', r.hostEven, false],
+          ['Affiliate even', r.affEven, true],
+        ]
+  const options = all.filter((o): o is [string, number, boolean] => o[1] != null && o[1] > 0)
+  const [pick, setPick] = useState(0)
+  const chosen = Math.min(pick, options.length - 1)
+  const at = options[chosen]
+  if (!at || !r.explain) return null
+  const money = (v: number) => fmt(v, 2)
+  return (
+    <BreakdownDetails b={r.explain(at[1], at[2])} money={money}>
+      {options.length > 1 && (
+        <div className={`grid ${single ? 'grid-cols-3' : 'grid-cols-2'} gap-1`} role="group" aria-label="Breakdown at">
+          {options.map(([label, v], i) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={i === chosen}
+              onClick={() => setPick(i)}
+              className="min-h-11 min-w-0 px-2 rounded-lg border border-line2 bg-sunken text-left text-xs text-faint aria-pressed:bg-chip2 aria-pressed:text-fg aria-pressed:font-semibold"
+            >
+              <span className="block truncate">{label}</span>
+              <span className="block tabular-nums">{fmt(v, 2)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </BreakdownDetails>
   )
 }

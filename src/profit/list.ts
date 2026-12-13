@@ -343,24 +343,24 @@ export function priceMy(item: Item, s: MySettings): Result {
   if (!item.dims.every((d) => d && d > 0)) flags.push({ text: 'No carton size: weight only', tone: 'warn' })
   if (c.oversize) flags.push({ text: 'Over TikTok size limit', tone: 'bad' })
   if (c.bulky) flags.push({ text: 'Over 15 kg: Bulky rate card', tone: 'bad' })
+  // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream for 10%, so there is
+  // one price per painting with Isis's cut in it, and no host or affiliate split.
   const host = myListPrice(c, MY_RATES.target, false)
-  const aff = myListPrice(c, MY_RATES.target, true)
   if (host == null) flags.push({ text: 'No price reaches 35%', tone: 'bad' })
   const p = item.price
   const netHost = p ? myNet(p, c, false) : null
-  const netAff = p ? myNet(p, c, true) : null
   let v: Verdict | null = null
-  if (p && netAff != null) v = netAff / p >= MY_RATES.target - 1e-6 ? 'ok' : netAff > 0 ? 'thin' : 'loss'
+  if (p && netHost != null) v = netHost / p >= MY_RATES.target - 1e-6 ? 'ok' : netHost > 0 ? 'thin' : 'loss'
   if (v === 'loss') flags.push({ text: 'Loses money at your price', tone: 'bad' })
   return {
     item,
     cost: c.fixed,
     hostEven: myListPrice(c, 0, false),
     host,
-    affEven: myListPrice(c, 0, true),
-    aff,
+    affEven: null,
+    aff: null,
     netHost,
-    netAff,
+    netAff: null,
     verdict: v,
     flags,
   }
@@ -370,7 +370,7 @@ export type Summary = {
   items: number
   priced: number
   flagged: number
-  /** At the list's own prices: how many make the 35% mark, make less, or lose money (affiliate selling). */
+  /** At the list's own prices: how many make the 35% mark, make less, or lose money (affiliate selling in Singapore, after Isis in Malaysia). */
   ok: number
   thin: number
   loss: number
@@ -396,9 +396,21 @@ const csvCell = (v: string | number | null | undefined) => {
  * The list as the supplier sent it, with the worked-out columns added on the
  * right and the settings used printed underneath, as the Manu sheet does.
  */
-export function toCsv(header: Header, results: Result[], money: string, settings: string[]): string {
+export function toCsv(header: Header, results: Result[], money: string, settings: string[], single = false): string {
   const width = Math.max(header.labels.length, ...results.map((r) => r.item.cells.length))
   const original = Array.from({ length: width }, (_, c) => header.labels[c] ?? '')
+  if (single) {
+    // Malaysia: one price per painting, Isis's commission inside it.
+    const lines = [[...original, `Cost to cover (${money})`, `Break-even (${money})`, `35% price (${money})`, `Net at your price (${money})`, 'Margin at your price', 'Warnings'].map(csvCell).join(',')]
+    for (const r of results) {
+      const p = r.item.price
+      const cells = Array.from({ length: width }, (_, c) => r.item.cells[c] ?? '')
+      const margin = p && r.netHost != null ? `${((r.netHost / p) * 100).toFixed(1)}%` : ''
+      lines.push([...cells, r.cost, r.hostEven, r.host, r.netHost, margin, r.flags.map((f) => f.text).join('; ')].map(csvCell).join(','))
+    }
+    lines.push('', csvCell('Settings used'), ...settings.map((s) => csvCell(s)))
+    return lines.join('\r\n') + '\r\n'
+  }
   const added = [
     `Cost to cover (${money})`,
     `We host break-even (${money})`,
@@ -455,7 +467,7 @@ export function mySettingsText(s: MySettings): string[] {
     `Market: Malaysia (Sinaran Kayangan), prices in RM, whole ringgit`,
     `Costs in ${s.currency} unless the row says otherwise; RM ${s.myrPerSgd} per S$; agent fee ${s.agentFee ? 'on (5%)' : 'off'}`,
     `Shipping ${zone}, ${s.freeShipping ? 'free to buyer (we pay)' : 'buyer pays'}; default weight ${s.kg ?? 0} kg for rows with none`,
-    `JD warehouse ${s.warehouse ? `on, ${s.warehouse.days ?? 0} days storage` : 'off'}; BXP ${s.bxp ? 'on' : 'off'}; agency ${s.agency ? `${+(s.agency * 100).toFixed(1)}%` : 'off'}; affiliate ${+(s.affiliateRate * 100).toFixed(1)}%; returns ${+((s.returns ?? 0) * 100).toFixed(1)}%`,
+    `JD warehouse ${s.warehouse ? `on, ${s.warehouse.days ?? 0} days storage` : 'off'}; BXP ${s.bxp ? 'on' : 'off'}; Isis ${+((s.agency ?? 0) * 100).toFixed(1)}% of each sale; returns ${+((s.returns ?? 0) * 100).toFixed(1)}%`,
     `Carton price from the painting size when the carton matches one of the five sizes, else RM${s.carton ?? 0}`,
     `Freight CN¥${MY_RATES.freightCnyPerCbm} per CBM of carton${s.freightOverride != null ? ` (or RM${s.freightOverride} a piece as typed)` : ''}; SST ${s.sst ?? true ? 'paid' : 'not paid'}; import tax ${+((s.importTax ?? 0) * 100).toFixed(1)}%, duty ${+((s.importDuty ?? 0) * 100).toFixed(1)}%`,
     `Target net margin ${MY_RATES.target * 100}%`,

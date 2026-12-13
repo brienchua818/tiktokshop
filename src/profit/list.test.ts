@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parseDelimited, readXlsx, readSheetFile, type Grid } from './sheet'
 import { findHeader, guessCurrency, guessMapping, guessUnit, matchPainting, priceMy, priceSg, readItems, summarise, toCsv, type MySettings, type SgSettings } from './list'
 import { targetPrice, unitCosts, listPrice } from './calc'
-import { MY_RATES, myCosts, myListPrice, type MyInput } from './calc-my'
+import { MY_RATES, myCosts, myListPrice, myNet, type MyInput } from './calc-my'
 
 // A small zip writer for the tests: stored (method 0) or deflated (method 8) entries.
 async function makeZip(files: Record<string, string>, deflate = false): Promise<Uint8Array> {
@@ -201,7 +201,14 @@ describe('pricing every row with the one-item maths', () => {
     const direct = myCosts({ ...myBase, dims: items[0].dims, stock: [61, 61, 4], carton: matchPainting(items[0].dims)!.carton })!
     expect(a.cost).toBeCloseTo(direct.fixed, 6)
     expect(a.host).toBe(myListPrice(direct, MY_RATES.target, false))
-    expect(a.netAff).not.toBeNull()
+    // Malaysia has one price per painting (Isis runs every sale): no affiliate figures.
+    expect(a.aff).toBeNull()
+    expect(a.netAff).toBeNull()
+    expect(a.netHost).toBeCloseTo(myNet(170, direct, false), 6)
+    expect(a.verdict).toBe(a.netHost! / 170 >= 0.35 ? 'ok' : a.netHost! > 0 ? 'thin' : 'loss')
+    const csv = toCsv(h, [a], 'RM', ['Market: Malaysia'], true)
+    expect(csv.split('\r\n')[0]).toContain('Break-even (RM),35% price (RM),Net at your price (RM),Margin at your price')
+    expect(csv).not.toContain('Affiliate')
 
     expect(priceMy(items[1], mySettings).flags.map((f) => f.text)).toContain('Over TikTok size limit')
     // No preset: the one-item carton figure, and the default weight with a warning.

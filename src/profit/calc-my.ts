@@ -65,7 +65,7 @@ export const MY_RATES = {
   target: 0.35,
   /** Affiliate commission, the Singapore tab's 17% until Brien sets a Malaysia figure. Editable on screen. */
   affiliate: 0.17,
-  /** Brien, 13 Dec 2026: the agency running his promos, iStoreISend, takes 10% of each sale. Editable on screen. */
+  /** Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale. Editable on screen. */
   agency: 0.1,
 } as const
 

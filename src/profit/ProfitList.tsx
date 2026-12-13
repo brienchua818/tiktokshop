@@ -108,7 +108,13 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
       })
     if (sort === 'cost') by((x) => x.cost, true)
     if (sort === 'host') by((x) => x.host, true)
-    if (sort === 'margin') by((x) => (x.item.price && x.netAff != null ? x.netAff / x.item.price : x.cost && x.aff ? -x.aff / x.cost : null))
+    // Margin as the list's own price makes it (affiliate selling in Singapore, after Isis in Malaysia).
+    if (sort === 'margin')
+      by((x) => {
+        const net = x.netAff ?? x.netHost
+        const mark = x.aff ?? x.host
+        return x.item.price && net != null ? net / x.item.price : x.cost && mark ? -mark / x.cost : null
+      })
     return r
   }, [results, sort, onlyFlagged])
 
@@ -147,7 +153,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
   }
   function download() {
     if (!header) return
-    const csv = toCsv(header, results, sym, settingsLines)
+    const csv = toCsv(header, results, sym, settingsLines, market === 'my')
     const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
@@ -271,7 +277,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
             </div>
             {summary.ok + summary.thin + summary.loss > 0 && (
               <p className="text-sm text-fg2">
-                At your own prices, affiliate selling: {summary.ok} make 35% or more, {summary.thin} make less, {summary.loss} lose money.
+                At your own prices, {market === 'sg' ? 'affiliate selling' : "after Isis's cut"}: {summary.ok} make 35% or more, {summary.thin} make less, {summary.loss} lose money.
               </p>
             )}
             {skipped > 0 && <p className="text-xs text-faint">{skipped} rows under the table (notes, totals, terms) were left out.</p>}
@@ -339,6 +345,8 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
   const { item } = r
   const title = item.name || item.sku || `Row ${item.sheetRow}`
   const p = item.price
+  // Malaysia has one price per painting (Isis runs every sale), so no affiliate figures.
+  const single = r.aff == null && r.affEven == null
   return (
     <section className="min-w-0 rounded-xl border border-line2 bg-raised p-3 space-y-2" aria-label={title}>
       <div className="flex items-start justify-between gap-2">
@@ -354,14 +362,18 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
         {r.verdict && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${VERDICT[r.verdict][1]}`}>{VERDICT[r.verdict][0]}</span>}
       </div>
       {r.host != null || r.hostEven != null ? (
-        <div className="grid grid-cols-4 gap-1 text-center tabular-nums">
-          {(
-            [
-              ['Host even', r.hostEven, 'text-bad'],
-              ['Host 35%', r.host, 'text-host'],
-              ['Aff. even', r.affEven, 'text-bad'],
-              ['Aff. 35%', r.aff, 'text-aff'],
-            ] as const
+        <div className={`grid ${single ? 'grid-cols-2' : 'grid-cols-4'} gap-1 text-center tabular-nums`}>
+          {(single
+            ? ([
+                ['Break-even', r.hostEven, 'text-bad'],
+                ['35% net', r.host, 'text-host'],
+              ] as const)
+            : ([
+                ['Host even', r.hostEven, 'text-bad'],
+                ['Host 35%', r.host, 'text-host'],
+                ['Aff. even', r.affEven, 'text-bad'],
+                ['Aff. 35%', r.aff, 'text-aff'],
+              ] as const)
           ).map(([label, v, tone]) => (
             <div key={label} className="rounded-lg bg-sunken py-1 min-w-0">
               <span className="block text-[10px] text-faint truncate">{label}</span>
@@ -370,6 +382,11 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
           ))}
         </div>
       ) : null}
+      {single && p != null && r.netHost != null && (
+        <p className="text-xs text-fg2">
+          At your {fmt(p)}: net {fmt(r.netHost)} ({((r.netHost / p) * 100).toFixed(1)}%) after Isis
+        </p>
+      )}
       {p != null && r.netAff != null && r.netHost != null && (
         <p className="text-xs text-fg2">
           At your {fmt(p)}: we host {fmt(r.netHost)} ({((r.netHost / p) * 100).toFixed(1)}%), affiliate {fmt(r.netAff)} ({((r.netAff / p) * 100).toFixed(1)}%)

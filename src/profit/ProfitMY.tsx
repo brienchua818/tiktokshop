@@ -101,7 +101,7 @@ const START: Fields = {
   carton: '',
   returns: '',
   bxp: false,
-  agencyOn: false,
+  agencyOn: true,
   agency: String(MY_RATES.agency * 100),
   affiliate: String(MY_RATES.affiliate * 100),
   // Brien's CNY 580 per CBM freight is all inclusive, and he pays no SST.
@@ -163,7 +163,8 @@ export function myInputOf(f: MyFields): MyInput {
     carton: num(f.carton),
     returns: (num(f.returns) ?? 0) / 100,
     bxp: f.bxp,
-    agency: f.agencyOn ? (num(f.agency) ?? 0) / 100 : null,
+    // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale.
+    agency: (num(f.agency) ?? 0) / 100,
     affiliateRate: (num(f.affiliate) ?? 0) / 100,
     importTax: (num(f.importTax) ?? 0) / 100,
     importDuty: (num(f.importDuty) ?? 0) / 100,
@@ -209,13 +210,12 @@ export default function ProfitMY() {
   const input = myInputOf(f)
   const costs = myCosts(input)
   const fees = myFees({ sst: f.sstOn })
+  // One price per painting: Isis sells every one, so there is no host or affiliate split.
   const marks = costs && {
-    hostEven: myListPrice(costs, 0, false),
-    host: myListPrice(costs, MY_RATES.target, false),
-    affEven: myListPrice(costs, 0, true),
-    aff: myListPrice(costs, MY_RATES.target, true),
+    even: myListPrice(costs, 0, false),
+    target: myListPrice(costs, MY_RATES.target, false),
   }
-  const p = price ?? marks?.host ?? null
+  const p = price ?? marks?.target ?? null
 
   return (
     <div className="flex flex-col gap-3 pb-2 md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start">
@@ -268,10 +268,8 @@ export default function ProfitMY() {
           <div className="grid grid-cols-2 gap-2">
             {(
               [
-                ['Host · break-even', marks.hostEven, 'text-bad border-bad-line'],
-                ['Host · 35% net', marks.host, 'text-host border-host'],
-                ['Affiliate · break-even', marks.affEven, 'text-bad border-bad-line'],
-                ['Affiliate · 35% net', marks.aff, 'text-aff border-aff'],
+                ['Break-even', marks.even, 'text-bad border-bad-line'],
+                ['35% net after Isis', marks.target, 'text-host border-host'],
               ] as const
             ).map(([label, v, tone]) => (
               <button
@@ -294,9 +292,8 @@ export default function ProfitMY() {
 
       {costs && p != null && (
         <>
-          <div className="order-2 min-w-0 md:col-start-2 md:row-start-2 grid grid-cols-2 gap-2">
-            <MyResult title="If we host" tone="host" price={p} affiliate={false} costs={costs} />
-            <MyResult title="Affiliate sells" tone="aff" price={p} affiliate costs={costs} />
+          <div className="order-2 min-w-0 md:col-start-2 md:row-start-2">
+            <MyResult title="Net after Isis" price={p} costs={costs} />
           </div>
           <MyBreakdownCard price={p} costs={costs} />
         </>
@@ -377,22 +374,12 @@ export default function ProfitMY() {
             label={f.sstOn ? 'Malaysian SST: paid on TikTok fees (8%), shipping and JD (6%)' : 'Malaysian SST: not paid'}
             onToggle={() => set('sstOn', !f.sstOn)}
           />
-          <Switch
-            on={f.agencyOn}
-            label={f.agencyOn ? 'Agency commission: on, taken from every sale' : 'Agency commission: off'}
-            onToggle={() => set('agencyOn', !f.agencyOn)}
-          />
-          {f.agencyOn && (
-            <Field label="Agency commission (iStoreISend)" suffix="%">
-              <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Agency commission in percent" suffix />
-            </Field>
-          )}
           <div className="grid grid-cols-2 gap-2">
+            <Field label="Isis commission" suffix="%">
+              <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Isis commission in percent" suffix />
+            </Field>
             <Field label={f.jdOn && f.sstOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
               <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
-            </Field>
-            <Field label="Affiliate commission" suffix="%">
-              <ClearInput value={f.affiliate} inputMode="decimal" onValue={(v) => set('affiliate', v)} label="Affiliate commission in percent" suffix />
             </Field>
             <Field label="Returns we pay for" suffix="%">
               <ClearInput value={f.returns} inputMode="decimal" placeholder="0" onValue={(v) => set('returns', v)} label="Share of orders returned at our cost in percent" suffix />
@@ -507,25 +494,13 @@ const VERDICT = {
   loss: ['Loss', 'bg-bad-tint text-bad'],
 } as const
 
-function MyResult({
-  title,
-  tone,
-  price,
-  affiliate,
-  costs,
-}: {
-  title: string
-  tone: 'host' | 'aff'
-  price: number
-  affiliate: boolean
-  costs: NonNullable<ReturnType<typeof myCosts>>
-}) {
-  const net = myBreakdown(price, costs, affiliate).net
+function MyResult({ title, price, costs }: { title: string; price: number; costs: NonNullable<ReturnType<typeof myCosts>> }) {
+  const net = myBreakdown(price, costs, false).net
   const margin = net / price
   const [word, chip] = VERDICT[net < 0 ? 'loss' : margin + 1e-9 < MY_RATES.target ? 'thin' : 'ok']
   return (
-    <section className={`min-w-0 rounded-xl border bg-raised p-3 ${tone === 'host' ? 'border-host' : 'border-aff'}`} aria-label={title}>
-      <p className={`text-[11px] font-bold tracking-wider uppercase truncate ${tone === 'host' ? 'text-host' : 'text-aff'}`}>{title}</p>
+    <section className="min-w-0 rounded-xl border bg-raised p-3 border-host" aria-label={title}>
+      <p className="text-[11px] font-bold tracking-wider uppercase truncate text-host">{title}</p>
       <p className={`mt-1 text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{rm(net)}</p>
       <p className="text-xs text-faint truncate">net per painting · {pct(margin)}</p>
       <span className={`mt-2 inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${chip}`}>{word}</span>
@@ -536,17 +511,16 @@ function MyResult({
 function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<ReturnType<typeof myCosts>> }) {
   const bxp = costs.bxp
   const b = myBreakdown(price, costs, false)
-  const aff = myBreakdown(price, costs, true)
   const fees = myFees(costs)
   return (
     <section className="order-4 min-w-0 md:col-start-2 md:row-start-3 bg-raised border border-line2 rounded-xl p-3 text-sm" aria-label="Where the ringgit goes">
-      <p className="text-xs font-semibold tracking-wide text-muted uppercase mb-1">Where the ringgit goes · we host</p>
+      <p className="text-xs font-semibold tracking-wide text-muted uppercase mb-1">Where the ringgit goes</p>
       <Row label="Selling price" value={rm(price)} />
       <Row label={`Commission ${rate(bxp ? fees.commissionBxp : fees.commissionNonBxp)}`} value={rm(-b.commission)} />
       {bxp && <Row label={`Bonus Extra Programme ${rate(fees.bxp)}`} value={rm(-b.bxp)} />}
       <Row label={`Transaction ${rate(fees.transaction)}`} value={rm(-b.transaction)} />
       <Row label="Platform support fee" value={rm(-b.platform)} />
-      {costs.agency > 0 && <Row label={`Agency ${pct(costs.agency)}`} value={rm(-b.agency)} />}
+      {costs.agency > 0 && <Row label={`Isis ${pct(costs.agency)}`} value={rm(-b.agency)} />}
       <Row label="Shipping we pay" value={rm(-costs.sellerShipping)} />
       <Row label="Painting and freight" value={rm(-(costs.base + costs.freight))} />
       {costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(-costs.importTax)} />}
@@ -554,7 +528,6 @@ function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<R
       {costs.warehouse && <Row label={costs.sst ? 'JD warehouse, with SST' : 'JD warehouse'} value={rm(-costs.packing)} />}
       {costs.returns > 0 && <Row label="Returns we pay for" value={rm(-costs.returns)} />}
       <Row label="Net profit" value={rm(b.net)} />
-      <Row label={`Affiliate ${pct(costs.affiliateRate)} (if an affiliate sells)`} value={rm(-aff.affiliate)} />
     </section>
   )
 }

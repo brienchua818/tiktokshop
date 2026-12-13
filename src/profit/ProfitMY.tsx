@@ -77,7 +77,8 @@ function sizeFields(name: string): Partial<Fields> {
 const START: Fields = {
   cost: '',
   currency: 'CNY',
-  agentFee: true,
+  // Brien, 13 Dec 2026: the 5% is only for buys a sourcing agent found; off unless switched on.
+  agentFee: false,
   rate: String(MY_RATES.myrPerSgd),
   kg: '5',
   l: '',
@@ -315,7 +316,7 @@ export default function ProfitMY() {
           />
           <Switch
             on={f.agentFee}
-            label={f.agentFee ? '5% agent fee: added to the supplier cost' : '5% agent fee: off, no agent on this buy'}
+            label={f.agentFee ? '5% sourcing agent fee: added to the supplier cost' : '5% sourcing agent fee: off'}
             onToggle={() => set('agentFee', !f.agentFee)}
           />
           <Field label="RM per S$1" suffix="RM">

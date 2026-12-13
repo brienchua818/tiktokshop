@@ -42,13 +42,18 @@ type Fields = {
   freight: string
   deliveryFee: string
   freeDelivery: boolean
-  /** Brien, 12 Dec 2026: the 5% agent fee, on unless the agent is not paid on this buy. */
-  agentFee: boolean
+  /**
+   * Brien, 13 Dec 2026: the 5% agent fee applies only when a sourcing agent
+   * finds the product for us, so it is off unless switched on. (It shipped on
+   * 12 Dec as `agentFee`, on by default; that stored key is ignored, so every
+   * phone starts off.)
+   */
+  sourcingAgent: boolean
 }
 
 const START: Fields = {
   freeDelivery: false,
-  agentFee: true,
+  sourcingAgent: false,
   cost: '5',
   currency: 'USD',
   cbm: '0.02',
@@ -73,11 +78,12 @@ function load(): Saved {
     return {
       fields: {
         ...START,
-        ...(s.fields ?? {}),
+        ...withoutOldAgentKey(s.fields),
         // A currency this version does not offer reads as the default, not as S$.
         currency: ['USD', 'SGD', 'CNY'].includes(String(s.fields?.currency)) ? s.fields!.currency! : START.currency,
-        // Only a stored false turns the fee off; a phone saved before the switch existed keeps it on.
-        agentFee: s.fields?.agentFee !== false,
+        // Only a stored true turns the fee on. The 12 Dec key `agentFee` was saved true on every
+        // phone that opened the tab while on was the default, so it says nothing about a choice.
+        sourcingAgent: s.fields?.sourcingAgent === true,
       },
       price: typeof s.price === 'number' && s.price > 0 ? s.price : null,
       endings: s.endings !== false,
@@ -86,6 +92,13 @@ function load(): Saved {
   } catch {
     return fallback
   }
+}
+
+/** Stored fields less the 12 Dec `agentFee` key, so it is not saved back. */
+function withoutOldAgentKey(fields: Partial<Fields> | undefined): Partial<Fields> {
+  const { agentFee: _old, ...rest } = (fields ?? {}) as Partial<Fields> & { agentFee?: unknown }
+  void _old
+  return rest
 }
 
 const num = (s: string): number | null => {
@@ -116,7 +129,7 @@ export default function Profit() {
     freightOverride: num(f.freight),
     deliveryOverride: num(f.deliveryFee),
     freeDelivery: f.freeDelivery,
-    agentFee: f.agentFee,
+    agentFee: f.sourcingAgent,
   }
   const costs = unitCosts(input)
   const qty = Math.max(1, Math.round(num(f.qty) ?? 1))
@@ -353,7 +366,7 @@ export default function Profit() {
               <Result title="Affiliate sells" tone="aff" price={p} cost={costs!.total} affiliate target={marks.aff} qty={qty} />
             </div>
             <div className="order-4 min-w-0 md:col-start-2 md:row-start-3">
-              <Breakdown price={p} costs={costs!} agentFee={f.agentFee} seller={seller} onSeller={setSeller} />
+              <Breakdown price={p} costs={costs!} agentFee={f.sourcingAgent} seller={seller} onSeller={setSeller} />
             </div>
           </>
         )}
@@ -404,9 +417,9 @@ function CostCard({
         onPick={(v) => set('currency', v as Fields['currency'])}
       />
       <Switch
-        on={f.agentFee}
-        label={f.agentFee ? '5% agent fee: added to the supplier cost' : '5% agent fee: off, no agent on this buy'}
-        onToggle={() => set('agentFee', !f.agentFee)}
+        on={f.sourcingAgent}
+        label={f.sourcingAgent ? '5% agent fee: on, a sourcing agent found this' : '5% agent fee: off, no sourcing agent'}
+        onToggle={() => set('sourcingAgent', !f.sourcingAgent)}
       />
       <div className="grid grid-cols-2 gap-2">
         <Field label="CBM" suffix="m³">
@@ -464,7 +477,7 @@ function CostCard({
 
       <div className="border-t border-line pt-2 text-sm">
         <Row
-          label={`${f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
+          label={`${f.sourcingAgent ? 'Cost + 5% agent' : 'Supplier cost'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
           value={costs ? money(costs.base) : '-'}
         />
         <Row label="Sea freight" value={costs ? money(costs.freight) : '-'} />

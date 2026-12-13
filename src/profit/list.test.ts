@@ -90,12 +90,12 @@ describe('reading a list', () => {
   it('reads an .xlsx sheet, stored or compressed, filling merged headings across their columns', async () => {
     for (const deflate of [false, true]) {
       const grid = await readXlsx(await makeZip(MANU_LIKE, deflate))
-      expect(grid[0][0]).toBe('Address - somewhere & co')
-      expect(grid[2].slice(0, 10)).toEqual(['S,NO', 'DESCRIPTION', 'PRODUCT (In Inches)', 'PRODUCT (In Inches)', 'PRODUCT (In Inches)', 'CARTON SIZE', 'CARTON SIZE', 'CARTON SIZE', 'CBM', 'RATE'])
-      expect(grid[3][0]).toBe('S,NO') // merged down
-      expect(grid[4][1]).toBe('Sofa Table') // rich text runs joined
-      expect(grid[4][5]).toBe('92') // the cached value, not the formula
-      expect(grid[5][1]).toBe('Console')
+      expect(grid[0]![0]).toBe('Address - somewhere & co')
+      expect(grid[2]!.slice(0, 10)).toEqual(['S,NO', 'DESCRIPTION', 'PRODUCT (In Inches)', 'PRODUCT (In Inches)', 'PRODUCT (In Inches)', 'CARTON SIZE', 'CARTON SIZE', 'CARTON SIZE', 'CBM', 'RATE'])
+      expect(grid[3]![0]).toBe('S,NO') // merged down
+      expect(grid[4]![1]).toBe('Sofa Table') // rich text runs joined
+      expect(grid[4]![5]).toBe('92') // the cached value, not the formula
+      expect(grid[5]![1]).toBe('Console')
     }
   })
 
@@ -120,8 +120,8 @@ describe('finding the columns', () => {
     expect(guessUnit(grid, h, m)).toBe('in')
     const { items, skipped } = readItems(grid, h, m, 'in')
     expect(items.map((i) => i.name)).toEqual(['Sofa Table', 'Console'])
-    expect(items[0].dims).toEqual([233.68, 45.72, 86.36]) // 92 × 18 × 34 inches in cm
-    expect(items[0].cost).toBe(136)
+    expect(items[0]!.dims).toEqual([233.68, 45.72, 86.36]) // 92 × 18 × 34 inches in cm
+    expect(items[0]!.cost).toBe(136)
     expect(skipped).toBe(1)
   })
 
@@ -140,7 +140,7 @@ describe('finding the columns', () => {
     const { items, skipped } = readItems(grid, h, m, 'cm')
     expect(items).toHaveLength(2)
     expect(skipped).toBe(1)
-    expect(items[1].price).toBeNull()
+    expect(items[1]!.price).toBeNull()
   })
 })
 
@@ -152,15 +152,15 @@ describe('pricing every row with the one-item maths', () => {
     const h = findHeader(grid)!
     const m = guessMapping(h.labels)
     const { items } = readItems(grid, h, m, 'in')
-    const r = priceSg(items[0], sg)
+    const r = priceSg(items[0]!, sg)
     const c = unitCosts({ cost: 136, currency: 'USD', cbm: null, kg: null, delivery: 'bulky', dims: [233.68, 45.72, 86.36], freeDelivery: false, agentFee: true })!
     expect(r.cost).toBeCloseTo(c.total, 6)
     expect(r.host).toBe(targetPrice(c.total, false))
     expect(r.aff).toBe(targetPrice(c.total, true))
     expect(r.hostEven).toBe(listPrice(c.total, 0, false))
     expect(r.flags).toEqual([])
-    expect(priceSg({ ...items[0], cost: null }, sg).flags[0].text).toBe('No cost')
-    expect(priceSg({ ...items[0], dims: [null, null, null], cbm: null }, sg).flags[0].text).toMatch(/No size/)
+    expect(priceSg({ ...items[0]!, cost: null }, sg).flags[0]!.text).toBe('No cost')
+    expect(priceSg({ ...items[0]!, dims: [null, null, null], cbm: null }, sg).flags[0]!.text).toMatch(/No size/)
   })
 
   const myBase: MyInput = {
@@ -194,11 +194,11 @@ describe('pricing every row with the one-item maths', () => {
     )
     const h = findHeader(grid)!
     const { items } = readItems(grid, h, guessMapping(h.labels), 'cm')
-    expect(matchPainting(items[0].dims)?.name).toBe('60×60')
-    expect(matchPainting(items[1].dims)?.name).toBe('160×60') // either way round
+    expect(matchPainting(items[0]!.dims)?.name).toBe('60×60')
+    expect(matchPainting(items[1]!.dims)?.name).toBe('160×60') // either way round
 
-    const a = priceMy(items[0], mySettings)
-    const direct = myCosts({ ...myBase, dims: items[0].dims, stock: [61, 61, 4], carton: matchPainting(items[0].dims)!.carton })!
+    const a = priceMy(items[0]!, mySettings)
+    const direct = myCosts({ ...myBase, dims: items[0]!.dims, stock: [61, 61, 4], carton: matchPainting(items[0]!.dims)!.carton })!
     expect(a.cost).toBeCloseTo(direct.fixed, 6)
     expect(a.host).toBe(myListPrice(direct, MY_RATES.target, false))
     // Malaysia has one price per painting (Isis runs every sale): no affiliate figures.
@@ -210,9 +210,9 @@ describe('pricing every row with the one-item maths', () => {
     expect(csv.split('\r\n')[0]).toContain('Break-even (RM),35% price (RM),Net at your price (RM),Margin at your price')
     expect(csv).not.toContain('Affiliate')
 
-    expect(priceMy(items[1], mySettings).flags.map((f) => f.text)).toContain('Over TikTok size limit')
+    expect(priceMy(items[1]!, mySettings).flags.map((f) => f.text)).toContain('Over TikTok size limit')
     // No preset: the one-item carton figure, and the default weight with a warning.
-    const c = priceMy(items[2], mySettings)
+    const c = priceMy(items[2]!, mySettings)
     expect(c.flags.map((f) => f.text)).toContain('No weight: 5 kg used')
     expect(c.cost).toBeCloseTo(myCosts({ ...myBase, cost: 90, dims: [50, 40, 5] })!.fixed, 6)
   })
@@ -226,9 +226,9 @@ describe('pricing every row with the one-item maths', () => {
     expect(s).toMatchObject({ items: 2, priced: 2, ok: 1, loss: 1 })
     const csv = toCsv(h, results, 'S$', ['Market: Singapore'])
     const lines = csv.trim().split('\r\n')
-    expect(lines[0]).toMatch(/^Name,Cost,CBM,Weight kg,Selling price,Cost to cover \(S\$\),/)
-    expect(lines[1].startsWith('Cheap,1,0.01,1,19.88,')).toBe(true)
-    expect(lines[2]).toMatch(/Loses money at your price/)
+    expect(lines[0]!).toMatch(/^Name,Cost,CBM,Weight kg,Selling price,Cost to cover \(S\$\),/)
+    expect(lines[1]!.startsWith('Cheap,1,0.01,1,19.88,')).toBe(true)
+    expect(lines[2]!).toMatch(/Loses money at your price/)
     expect(lines.slice(-2)).toEqual(['Settings used', 'Market: Singapore'])
   })
 })

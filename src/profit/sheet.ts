@@ -131,7 +131,7 @@ export async function readXlsx(file: ArrayBuffer | Uint8Array): Promise<Grid> {
   const entries = zipEntries(buf)
   const shared: string[] = []
   const ss = await zipText(buf, entries, 'xl/sharedStrings.xml')
-  if (ss) for (const m of ss.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(textOf(m[1]))
+  if (ss) for (const m of ss.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(textOf(m[1] ?? ''))
 
   // The first sheet in the workbook's own order, through its relationship id.
   let sheetPath = 'xl/worksheets/sheet1.xml'
@@ -148,11 +148,11 @@ export async function readXlsx(file: ArrayBuffer | Uint8Array): Promise<Grid> {
 
   const grid: Grid = []
   for (const rm of sheet.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-    const r = Number(rm[1].match(/\br="(\d+)"/)?.[1] ?? grid.length + 1) - 1
+    const r = Number((rm[1] ?? '').match(/\br="(\d+)"/)?.[1] ?? grid.length + 1) - 1
     const row: string[] = (grid[r] = grid[r] ?? [])
     let next = 0
     for (const cm of (rm[2] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const attrs = cm[1]
+      const attrs = cm[1] ?? ''
       const ref = attrs.match(/\br="([A-Z]+)\d+"/)?.[1]
       const c = ref ? colIndex(ref) : next
       next = c + 1
@@ -168,16 +168,16 @@ export async function readXlsx(file: ArrayBuffer | Uint8Array): Promise<Grid> {
     }
   }
   for (let r = 0; r < grid.length; r++) {
-    grid[r] = grid[r] ?? []
-    for (let c = 0; c < grid[r].length; c++) grid[r][c] = grid[r][c] ?? ''
+    const row = (grid[r] = grid[r] ?? [])
+    for (let c = 0; c < row.length; c++) row[c] = row[c] ?? ''
   }
   for (const m of sheet.matchAll(/<mergeCell\b[^>]*\bref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/g)) {
-    const [c1, r1, c2, r2] = [colIndex(m[1]), Number(m[2]) - 1, colIndex(m[3]), Number(m[4]) - 1]
+    const [c1, r1, c2, r2] = [colIndex(m[1] ?? 'A'), Number(m[2]) - 1, colIndex(m[3] ?? 'A'), Number(m[4]) - 1]
     const v = grid[r1]?.[c1] ?? ''
     if (!v) continue
     for (let r = r1; r <= r2; r++) {
-      grid[r] = grid[r] ?? []
-      for (let c = c1; c <= c2; c++) if (!grid[r][c]) grid[r][c] = v
+      const row = (grid[r] = grid[r] ?? [])
+      for (let c = c1; c <= c2; c++) if (!row[c]) row[c] = v
     }
   }
   return grid

@@ -13,7 +13,7 @@ import {
   type Costs,
   type Verdict,
 } from './calc'
-import { BreakdownDetails, ClearInput, Field, Row, Segmented, Switch, Toggle2 } from './ui'
+import { BreakdownDetails, ClearInput, Field, HowWorked, MarginRing, Row, Segmented, Switch, Toggle2 } from './ui'
 import { sgBreakdown } from './breakdown'
 import ProfitMY from './ProfitMY'
 import ProfitList from './ProfitList'
@@ -167,8 +167,6 @@ const num = (s: string): number | null => {
 const money = (v: number, dp = 2) =>
   (v < 0 ? '-S$' : 'S$') + Math.abs(v).toLocaleString('en-SG', { minimumFractionDigits: dp, maximumFractionDigits: dp })
 const short = (v: number) => money(v, Math.abs(v) >= 100 ? 0 : 2)
-const pct = (v: number) => `${(v * 100).toFixed(1)}%`
-
 function ProfitSG() {
   const saved = useMemo(load, [])
   const [f, setF] = useState<Fields>(saved.fields)
@@ -430,11 +428,11 @@ function ProfitSG() {
           </>
         )}
 
-        <p className="order-5 md:col-start-2 md:row-start-4 text-[11px] text-faint px-1">
+        <HowWorked>
           Same maths as the QUICK PRICE tab of the India Livestream Profit Calculator sheet. Commission 7.085%, LIVE Xtra
           3.27%, transaction 3.27%, BXP cashback 5.45% (cap S$30), affiliate 17%, output GST 9%. Typed figures stay on
           this device.
-        </p>
+        </HowWorked>
     </div>
   )
 }
@@ -630,42 +628,6 @@ function Result({
         {vs && <p className="truncate text-faint">{vs}</p>}
       </div>
     </section>
-  )
-}
-
-/**
- * The net margin as a ring, as on the public Profit Slider (Brien, 2 Dec 2026): the arc is the
- * margin, the notch is the target for this price, the figure sits in the middle.
- */
-function MarginRing({ margin, target, tone }: { margin: number; target: number; tone: 'host' | 'aff' | 'bad' }) {
-  const r = 26
-  const c = 2 * Math.PI * r
-  const f = Math.max(0, Math.min(1, margin))
-  const a = 2 * Math.PI * target - Math.PI / 2
-  const ink = tone === 'host' ? 'text-host' : tone === 'aff' ? 'text-aff' : 'text-bad'
-  return (
-    <div className="relative h-14 w-14 sm:h-16 sm:w-16 shrink-0" role="img" aria-label={`Net margin ${pct(margin)}, target ${pct(target)}`}>
-      <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
-        <circle cx="32" cy="32" r={r} fill="none" strokeWidth="6" stroke="currentColor" className="text-hair" />
-        <circle
-          cx="32"
-          cy="32"
-          r={r}
-          fill="none"
-          strokeWidth="6"
-          strokeLinecap="round"
-          stroke="currentColor"
-          strokeDasharray={`${f * c} ${c}`}
-          transform="rotate(-90 32 32)"
-          className={ink}
-        />
-        <circle cx={32 + r * Math.cos(a)} cy={32 + r * Math.sin(a)} r="2.5" fill="currentColor" className="text-fg" />
-      </svg>
-      <span className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-        <span className="text-xs sm:text-[13px] font-bold tabular-nums text-fg">{pct(margin)}</span>
-        <span className="mt-0.5 text-[9px] font-semibold tracking-wider text-faint">NET</span>
-      </span>
-    </div>
   )
 }
 

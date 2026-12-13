@@ -203,6 +203,30 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
   })
 
+  it('folds the Malaysia settings into short groups that show their values when closed (Brien, 13 Dec)', async () => {
+    const el = await mount()
+    await act(async () => button(el, /Malaysia/).click())
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '130')
+    const card = el.querySelector('section[aria-label="What one painting costs"]')!
+    const folds = [...card.querySelectorAll('details')].map((d) => d.querySelector('summary')!.textContent ?? '')
+    expect(folds).toHaveLength(4)
+    expect(folds[0]).toContain('Shipping')
+    expect(folds[0]).toContain('Peninsular')
+    expect(folds[1]).toContain('Isis 10%')
+    expect(folds[1]).toContain('SST off')
+    expect(folds[2]).toContain('JD warehouse')
+    expect(folds[3]).toContain('CN¥580 per CBM')
+    expect([...card.querySelectorAll('details')].every((d) => !d.open)).toBe(true)
+    // The painting sizes wrap onto two rows instead of five cut-off columns.
+    const sizes = card.querySelector('[role="group"][aria-label="Painting size (cm)"]') as HTMLElement
+    expect(sizes.style.gridTemplateColumns).toContain('repeat(3')
+    // What one painting must cover shows under the price and at the foot of the card.
+    expect(card.textContent).toContain('Cost to cover')
+    expect(el.querySelector('section[aria-label="Selling price in ringgit"]')!.textContent).toContain('Cost to cover')
+    // The result carries the same margin ring as Singapore.
+    expect(el.querySelector('section[aria-label="Net after Isis"] [role="img"]')!.getAttribute('aria-label')).toContain('target 35.0%')
+  })
+
   it('Isis takes 10% by default, and JD off drops its fees', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())

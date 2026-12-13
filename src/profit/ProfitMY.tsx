@@ -13,7 +13,7 @@ import {
   type MyInput,
   type Zone,
 } from './calc-my'
-import { BreakdownDetails, ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { BreakdownDetails, ClearInput, Field, Fold, HowWorked, MarginRing, Row, Segmented, Switch } from './ui'
 import { myPriceBreakdown } from './breakdown'
 
 /**
@@ -289,6 +289,12 @@ export default function ProfitMY() {
         ) : (
           <p className="text-sm text-faint py-2">Type the supplier cost of the painting to see prices.</p>
         )}
+        {costs && (
+          <p className="text-xs text-faint">
+            Cost to cover <span className="font-semibold tabular-nums text-fg2">{rm(costs.fixed)}</span> a painting, before Isis and
+            TikTok's percentage fees.
+          </p>
+        )}
       </section>
 
       {costs && p != null && (
@@ -317,14 +323,9 @@ export default function ProfitMY() {
             label={f.agentFee ? '5% sourcing agent fee: added to the supplier cost' : '5% sourcing agent fee: off'}
             onToggle={() => set('agentFee', !f.agentFee)}
           />
-          <Field label="RM per S$1" suffix="RM">
-            <ClearInput value={f.rate} inputMode="decimal" onValue={(v) => set('rate', v)} label="Ringgit per Singapore dollar" suffix />
-          </Field>
-          <Field label="Packed weight" suffix="kg">
-            <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Packed weight in kg" suffix />
-          </Field>
           <Segmented
             label="Painting size (cm)"
+            cols={3}
             value={PAINTING_SIZES.find((x) => x.box.map(String).join() === [f.l, f.w, f.h].join())?.name ?? ''}
             options={PAINTING_SIZES.map((x) => [x.name, x.name])}
             onPick={(v) =>
@@ -337,19 +338,6 @@ export default function ProfitMY() {
               })
             }
           />
-          <span className="block text-xs text-muted">Carton L × W × H (cm): for the size weight and sea freight</span>
-          <div className="grid grid-cols-3 gap-2">
-            {(['l', 'w', 'h'] as const).map((k) => (
-              <ClearInput
-                key={k}
-                value={f[k]}
-                inputMode="decimal"
-                placeholder={k.toUpperCase()}
-                label={`Carton ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
-                onValue={(v) => set(k, v)}
-              />
-            ))}
-          </div>
           {costs?.volumetric != null && costs.volumetric > (num(f.kg) ?? 0) && (
             <p className="text-xs text-warn">
               Size weight {costs.volumetric.toFixed(1)} kg is more than the scale weight, so shipping is charged on {costs.kg.toFixed(1)} kg.
@@ -359,100 +347,130 @@ export default function ProfitMY() {
             <p className="text-xs text-bad">Over TikTok's Standard size limit (a side of 150 cm, or 300 cm all round): it may need bulky shipping.</p>
           )}
           {costs?.bulky && <p className="text-xs text-bad">Over {BULKY_KG} kg: TikTok's bulky rate card applies, which this does not price.</p>}
-          <Segmented label="Ship to" value={f.zone} options={ZONES.map(([z, t]) => [z, t])} onPick={(v) => set('zone', v as Zone)} />
-          <Switch
-            on={f.freeShipping}
-            label={f.freeShipping ? 'Free shipping: we pay the shipping fee' : f.sstOn ? 'Buyer pays shipping (we pay the 6% SST on it)' : 'Buyer pays shipping'}
-            onToggle={() => set('freeShipping', !f.freeShipping)}
-          />
-          <Switch
-            on={f.bxp}
-            label={f.bxp ? `Bonus Extra Programme: on (${rate(fees.commissionBxp)} + ${rate(fees.bxp)})` : `Bonus Extra Programme: off (${rate(fees.commissionNonBxp)})`}
-            onToggle={() => set('bxp', !f.bxp)}
-          />
-          <Switch
-            on={f.sstOn}
-            label={f.sstOn ? 'Malaysian SST: paid on TikTok fees (8%), shipping and JD (6%)' : 'Malaysian SST: not paid'}
-            onToggle={() => set('sstOn', !f.sstOn)}
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="Isis commission" suffix="%">
-              <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Isis commission in percent" suffix />
+          <Fold
+            title="Shipping"
+            hint={`${ZONES.find(([z]) => z === f.zone)?.[1] ?? ''} · ${f.freeShipping ? 'free shipping' : 'buyer pays'}${costs ? ` · ${costs.kg.toFixed(1)} kg` : ''}`}
+          >
+            <Segmented label="Ship to" value={f.zone} options={ZONES.map(([z, t]) => [z, t])} onPick={(v) => set('zone', v as Zone)} />
+            <Switch
+              on={f.freeShipping}
+              label={f.freeShipping ? 'Free shipping: we pay the shipping fee' : f.sstOn ? 'Buyer pays shipping (we pay the 6% SST on it)' : 'Buyer pays shipping'}
+              onToggle={() => set('freeShipping', !f.freeShipping)}
+            />
+            <Field label="Packed weight" suffix="kg">
+              <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Packed weight in kg" suffix />
             </Field>
-            <Field label={f.jdOn && f.sstOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
-              <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
-            </Field>
-            <Field label="Returns we pay for" suffix="%">
-              <ClearInput value={f.returns} inputMode="decimal" placeholder="0" onValue={(v) => set('returns', v)} label="Share of orders returned at our cost in percent" suffix />
-            </Field>
-          </div>
-          <Switch
-            on={f.jdOn}
-            label={f.jdOn ? 'JD warehouse: fees added per piece' : 'JD warehouse: off'}
-            onToggle={() => set('jdOn', !f.jdOn)}
-          />
-          {f.jdOn && (
-            <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    ['jdInbound', 'Inbound RM'],
-                    ['jdOutbound', 'Pick and pack RM'],
-                    ['jdPackaging', 'Packaging RM'],
-                    ['jdPeak', 'Peak season, Oct to Dec %'],
-                  ] as const
-                ).map(([k, name]) => (
-                  <Field key={k} label={name}>
-                    <ClearInput value={f[k]} inputMode="decimal" placeholder="0" onValue={(v) => set(k, v)} label={`JD ${name.toLowerCase()}`} />
-                  </Field>
-                ))}
-                <Field label="Storage RM / CBM / day">
-                  <ClearInput value={f.jdStorage} inputMode="decimal" onValue={(v) => set('jdStorage', v)} label="JD storage per CBM per day in RM" />
-                </Field>
-                <Field label="Days in storage" suffix="days">
-                  <ClearInput value={f.jdDays} inputMode="numeric" onValue={(v) => set('jdDays', v)} label="Days in storage" suffix />
-                </Field>
-              </div>
-              <span className="block text-xs text-muted">Painting as JD stores it, L × W × H (cm): storage is billed on this</span>
-              <div className="grid grid-cols-3 gap-2">
-                {(['sl', 'sw', 'sh'] as const).map((k) => (
-                  <ClearInput
-                    key={k}
-                    value={f[k]}
-                    inputMode="decimal"
-                    placeholder={k.slice(1).toUpperCase()}
-                    label={`Stored painting ${k === 'sl' ? 'length' : k === 'sw' ? 'width' : 'height'} in cm`}
-                    onValue={(v) => set(k, v)}
-                  />
-                ))}
-              </div>
-              <p className="text-xs text-faint">
-                From JD's November bill: inspection sits inside the inbound fee and there is no sorting charge. Set peak season to 0
-                from January to September. {f.sstOn ? 'JD adds 6% SST to every fee and to the cartons; it is included here.' : 'No SST is added.'}
-              </p>
-              {costs?.warehouse && costs.warehouse.cbm === 0 && (
-                <p className="text-xs text-warn">Pick a painting size or type the stored size to add storage.</p>
-              )}
+            <span className="block text-xs text-muted">Carton L × W × H (cm): for the size weight and sea freight</span>
+            <div className="grid grid-cols-3 gap-2">
+              {(['l', 'w', 'h'] as const).map((k) => (
+                <ClearInput
+                  key={k}
+                  value={f[k]}
+                  inputMode="decimal"
+                  placeholder={k.toUpperCase()}
+                  label={`Carton ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
+                  onValue={(v) => set(k, v)}
+                />
+              ))}
             </div>
-          )}
-          <div className="grid grid-cols-2 gap-2">
             <Field label="Shipping RM">
               <ClearInput value={f.shipping} inputMode="decimal" placeholder="J&T" onValue={(v) => set('shipping', v)} label="Shipping fee in RM before SST" />
             </Field>
-            <Field label="Freight RM">
-              <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Freight to Malaysia per painting in RM" />
+          </Fold>
+          <Fold title="Isis and TikTok fees" hint={`Isis ${f.agency || 0}% · BXP ${f.bxp ? 'on' : 'off'} · SST ${f.sstOn ? 'on' : 'off'}`}>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Isis commission" suffix="%">
+                <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Isis commission in percent" suffix />
+              </Field>
+              <Field label={f.jdOn && f.sstOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
+                <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
+              </Field>
+              <Field label="Returns we pay for" suffix="%">
+                <ClearInput value={f.returns} inputMode="decimal" placeholder="0" onValue={(v) => set('returns', v)} label="Share of orders returned at our cost in percent" suffix />
+              </Field>
+            </div>
+            <Switch
+              on={f.bxp}
+              label={f.bxp ? `Bonus Extra Programme: on (${rate(fees.commissionBxp)} + ${rate(fees.bxp)})` : `Bonus Extra Programme: off (${rate(fees.commissionNonBxp)})`}
+              onToggle={() => set('bxp', !f.bxp)}
+            />
+            <Switch
+              on={f.sstOn}
+              label={f.sstOn ? 'Malaysian SST: paid on TikTok fees (8%), shipping and JD (6%)' : 'Malaysian SST: not paid'}
+              onToggle={() => set('sstOn', !f.sstOn)}
+            />
+          </Fold>
+          <Fold title="JD warehouse" hint={f.jdOn ? 'on' : 'off'}>
+            <Switch
+              on={f.jdOn}
+              label={f.jdOn ? 'JD warehouse: fees added per piece' : 'JD warehouse: off'}
+              onToggle={() => set('jdOn', !f.jdOn)}
+            />
+            {f.jdOn && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      ['jdInbound', 'Inbound RM'],
+                      ['jdOutbound', 'Pick and pack RM'],
+                      ['jdPackaging', 'Packaging RM'],
+                      ['jdPeak', 'Peak season, Oct to Dec %'],
+                    ] as const
+                  ).map(([k, name]) => (
+                    <Field key={k} label={name}>
+                      <ClearInput value={f[k]} inputMode="decimal" placeholder="0" onValue={(v) => set(k, v)} label={`JD ${name.toLowerCase()}`} />
+                    </Field>
+                  ))}
+                  <Field label="Storage RM / CBM / day">
+                    <ClearInput value={f.jdStorage} inputMode="decimal" onValue={(v) => set('jdStorage', v)} label="JD storage per CBM per day in RM" />
+                  </Field>
+                  <Field label="Days in storage" suffix="days">
+                    <ClearInput value={f.jdDays} inputMode="numeric" onValue={(v) => set('jdDays', v)} label="Days in storage" suffix />
+                  </Field>
+                </div>
+                <span className="block text-xs text-muted">Painting as JD stores it, L × W × H (cm): storage is billed on this</span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['sl', 'sw', 'sh'] as const).map((k) => (
+                    <ClearInput
+                      key={k}
+                      value={f[k]}
+                      inputMode="decimal"
+                      placeholder={k.slice(1).toUpperCase()}
+                      label={`Stored painting ${k === 'sl' ? 'length' : k === 'sw' ? 'width' : 'height'} in cm`}
+                      onValue={(v) => set(k, v)}
+                    />
+                  ))}
+                </div>
+                <p className="text-xs text-faint">
+                  From JD's November bill: inspection sits inside the inbound fee and there is no sorting charge. Set peak season to 0
+                  from January to September. {f.sstOn ? 'JD adds 6% SST to every fee and to the cartons; it is included here.' : 'No SST is added.'}
+                </p>
+                {costs?.warehouse && costs.warehouse.cbm === 0 && (
+                  <p className="text-xs text-warn">Pick a painting size or type the stored size to add storage.</p>
+                )}
+              </div>
+            )}
+          </Fold>
+          <Fold title="Freight and import" hint={`CN¥${MY_RATES.freightCnyPerCbm} per CBM · RM${f.rate || '-'} per S$1`}>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Freight RM">
+                <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Freight to Malaysia per painting in RM" />
+              </Field>
+              <Field label="Sales tax at import" suffix="%">
+                <ClearInput value={f.importTax} inputMode="decimal" placeholder="0" onValue={(v) => set('importTax', v)} label="Malaysian sales tax at import in percent" suffix />
+              </Field>
+              <Field label="Import duty" suffix="%">
+                <ClearInput value={f.importDuty} inputMode="decimal" placeholder="0" onValue={(v) => set('importDuty', v)} label="Import duty in percent" suffix />
+              </Field>
+            </div>
+            <Field label="RM per S$1" suffix="RM">
+              <ClearInput value={f.rate} inputMode="decimal" onValue={(v) => set('rate', v)} label="Ringgit per Singapore dollar" suffix />
             </Field>
-            <Field label="Sales tax at import" suffix="%">
-              <ClearInput value={f.importTax} inputMode="decimal" placeholder="0" onValue={(v) => set('importTax', v)} label="Malaysian sales tax at import in percent" suffix />
-            </Field>
-            <Field label="Import duty" suffix="%">
-              <ClearInput value={f.importDuty} inputMode="decimal" placeholder="0" onValue={(v) => set('importDuty', v)} label="Import duty in percent" suffix />
-            </Field>
-          </div>
-          <p className="text-xs text-faint">
-            Freight is CN¥{MY_RATES.freightCnyPerCbm} per CBM of carton, China to Malaysia, all inclusive. Leave import tax and duty at 0
-            unless your freight stops covering them: customs charges 10% sales tax on wall art, and duty is 0% with a Form E.
-          </p>
+            <p className="text-xs text-faint">
+              Freight is CN¥{MY_RATES.freightCnyPerCbm} per CBM of carton, China to Malaysia, all inclusive. Leave import tax and duty at 0
+              unless your freight stops covering them: customs charges 10% sales tax on wall art, and duty is 0% with a Form E.
+            </p>
+          </Fold>
           <div className="border-t border-line pt-2 text-sm">
             <Row label={f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
             <Row label="Freight to Malaysia" value={costs ? rm(costs.freight) : '-'} />
@@ -470,11 +488,17 @@ export default function ProfitMY() {
               value={costs ? `we pay ${rm(costs.sellerShipping)}` : '-'}
             />
             <Row label="Platform support fee" value={rm(fees.platformFee)} />
+            {costs && (
+              <div className="mt-1 flex items-baseline justify-between gap-3 border-t border-line pt-2">
+                <span className="font-semibold text-fg">Cost to cover</span>
+                <span className="font-bold tabular-nums text-fg">{rm(costs.fixed)}</span>
+              </div>
+            )}
           </div>
         </section>
       </div>
 
-      <p className="order-5 md:col-start-2 text-[11px] text-faint px-1">
+      <HowWorked>
         TikTok Shop MY fees as quoted with 8% SST, read 12 Dec 2026: commission 14.04% (Home Decor, the nearest category to wall art;
         11.34% with the Bonus Extra Programme plus its 4.86% fee), transaction 3.78% (on price plus buyer-paid shipping), platform
         support fee RM0.54 an order (kept by TikTok even on returns), 6% SST on shipping. With SST off, the sums take the 8% out of
@@ -484,7 +508,7 @@ export default function ProfitMY() {
         estimate until it is checked against Seller Center. JD fees and carton prices come from JD's November 2026 bill and its
         10 Dec 2026 consumables pricing. Freight is your CN¥580 per CBM landed rate. Prices round up
         to the next ringgit. Typed figures stay on this device.
-      </p>
+      </HowWorked>
     </div>
   )
 }
@@ -499,12 +523,21 @@ function MyResult({ title, price, costs }: { title: string; price: number; costs
   const net = myBreakdown(price, costs, false).net
   const margin = net / price
   const [word, chip] = VERDICT[net < 0 ? 'loss' : margin + 1e-9 < MY_RATES.target ? 'thin' : 'ok']
+  const target = myListPrice(costs, MY_RATES.target, false)
   return (
-    <section className="min-w-0 rounded-xl border bg-raised p-3 border-host" aria-label={title}>
-      <p className="text-[11px] font-bold tracking-wider uppercase truncate text-host">{title}</p>
-      <p className={`mt-1 text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{rm(net)}</p>
-      <p className="text-xs text-faint truncate">net per painting · {pct(margin)}</p>
-      <span className={`mt-2 inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${chip}`}>{word}</span>
+    <section className="min-w-0 rounded-xl border bg-raised p-3 border-host flex items-center gap-3" aria-label={title}>
+      <MarginRing margin={margin} target={MY_RATES.target} tone={net < 0 ? 'bad' : 'host'} />
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] font-bold tracking-wider uppercase truncate text-host">{title}</p>
+        <p className={`mt-0.5 text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{rm(net)}</p>
+        <p className="text-xs text-faint truncate">net per painting · {pct(margin)}</p>
+        {target != null && target !== price && (
+          <p className="text-xs text-faint truncate">
+            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the 35% price of {rm(target, 0)}
+          </p>
+        )}
+      </div>
+      <span className={`self-start shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${chip}`}>{word}</span>
     </section>
   )
 }

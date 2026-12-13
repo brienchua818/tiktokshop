@@ -21,7 +21,7 @@ import {
 import { parseDelimited, readSheetFile, type Grid } from './sheet'
 import { loadMyFields, myInputOf } from './ProfitMY'
 import type { SgFields } from './Profit'
-import { BreakdownDetails, Segmented } from './ui'
+import { BreakdownDetails, Fold, Segmented } from './ui'
 
 /**
  * Profit, whole list: upload or paste a supplier's SKU list and see every
@@ -165,10 +165,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
   return (
     <div className="flex flex-col gap-3 pb-2">
       <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="SKU list">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs font-semibold tracking-wide text-muted uppercase flex-1 min-w-0 truncate">
-            {list ? list.name : 'Supplier SKU list'}
-          </p>
+        <p className="text-xs font-semibold tracking-wide text-muted uppercase truncate">{list ? list.name : 'Supplier SKU list'}</p>
           <input
             ref={fileRef}
             type="file"
@@ -181,10 +178,16 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
               e.target.value = ''
             }}
           />
+        <div className={`grid gap-2 ${list ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]' : 'grid-cols-2'}`}>
           <button type="button" onClick={() => fileRef.current?.click()} className="min-h-11 px-3 rounded-lg bg-accent text-white text-sm font-semibold">
             {list ? 'Upload another' : 'Upload Excel or CSV'}
           </button>
-          <button type="button" aria-pressed={pasting} onClick={() => setPasting(!pasting)} className="min-h-11 px-3 rounded-lg border border-line bg-sunken text-fg text-sm">
+          <button
+            type="button"
+            aria-pressed={pasting}
+            onClick={() => setPasting(!pasting)}
+            className="min-h-11 px-3 rounded-lg border border-line bg-sunken text-fg text-sm aria-pressed:bg-chip2"
+          >
             Paste cells
           </button>
           {list && (
@@ -225,10 +228,20 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
         )}
         {error && <p className="text-sm text-bad">{error}</p>}
         {!list && !error && (
-          <p className="text-sm text-faint">
-            Upload a supplier price list (Excel .xlsx or CSV) or paste the cells. Each row is worked out with the {market === 'sg' ? 'Singapore' : 'Malaysia'}{' '}
-            calculator's current settings. The list stays on this phone.
-          </p>
+          <ol className="space-y-1.5 text-sm text-fg2">
+            {[
+              'Upload the supplier price list (Excel or CSV), or copy the table in Google Sheets and paste the cells.',
+              'Check the columns read: name, cost and size are found from the headings, and you can change them.',
+              `Every row is priced with the ${market === 'sg' ? 'Singapore' : 'Malaysia'} One item settings. The list stays on this phone.`,
+            ].map((t, i) => (
+              <li key={i} className="flex gap-2">
+                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sunken border border-line2 text-[11px] font-semibold text-muted">
+                  {i + 1}
+                </span>
+                <span className="min-w-0">{t}</span>
+              </li>
+            ))}
+          </ol>
         )}
         {list && header && map && (
           <details className="text-sm">
@@ -281,12 +294,21 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
               </p>
             )}
             {skipped > 0 && <p className="text-xs text-faint">{skipped} rows under the table (notes, totals, terms) were left out.</p>}
-            <ul className="text-xs text-faint list-disc pl-4">
-              {settingsLines.map((l) => (
-                <li key={l}>{l}</li>
-              ))}
-              <li>Change these in One item; this list follows them.</li>
-            </ul>
+            {summary.ok + summary.thin + summary.loss > 0 && (
+              <div className="flex h-2 overflow-hidden rounded-full bg-sunken" aria-hidden="true">
+                <span className="bg-zone-good" style={{ flexGrow: summary.ok }} />
+                <span className="bg-zone-thin" style={{ flexGrow: summary.thin }} />
+                <span className="bg-zone-loss" style={{ flexGrow: summary.loss }} />
+              </div>
+            )}
+            <Fold title="Settings used" hint="from One item">
+              <ul className="text-xs text-faint list-disc pl-4">
+                {settingsLines.map((l) => (
+                  <li key={l}>{l}</li>
+                ))}
+                <li>Change these in One item; this list follows them.</li>
+              </ul>
+            </Fold>
             <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end">
               <Segmented
                 label="Sort"
@@ -312,7 +334,9 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
             {shown.map((r) => (
               <ItemCard key={r.item.sheetRow} r={r} fmt={fmt} />
             ))}
-            {shown.length === 0 && <p className="text-sm text-faint px-1">Nothing to show.</p>}
+            {shown.length === 0 && (
+              <p className="text-sm text-faint px-1">{onlyFlagged ? 'No products have warnings.' : 'No products were read from this list.'}</p>
+            )}
           </div>
         </>
       )}

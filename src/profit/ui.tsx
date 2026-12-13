@@ -89,18 +89,21 @@ export function Segmented({
   value,
   options,
   onPick,
+  cols,
 }: {
   label: string
   value: string
   options: [string, string][]
   onPick: (v: string) => void
+  /** Columns per row; more options than this wrap onto a second row rather than being cut short. */
+  cols?: number
 }) {
   return (
     <div>
       <span className="block text-xs text-muted mb-1">{label}</span>
       <div
         className="grid gap-1 p-1 rounded-xl bg-sunken border border-line2"
-        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+        style={{ gridTemplateColumns: `repeat(${cols ?? options.length}, minmax(0, 1fr))` }}
         role="group"
         aria-label={label}
       >
@@ -151,6 +154,79 @@ export function Toggle2({
           {short}
         </button>
       ))}
+    </div>
+  )
+}
+
+/**
+ * A fold: a group of settings behind one tap, with what it is set to shown on the closed line.
+ * Brien, 13 Dec 2026 ("make the calculator nicer and easier to use"): the Malaysia card was one
+ * long column of every setting; most are set once, so they fold away with their values in sight.
+ */
+export function Fold({ title, hint, open, children }: { title: string; hint?: string; open?: boolean; children: React.ReactNode }) {
+  return (
+    <details className="group rounded-lg border border-line2 bg-sunken/40" open={open}>
+      <summary className="min-h-11 px-3 flex items-center gap-2 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+        <span className="text-sm font-semibold text-fg2 shrink-0">{title}</span>
+        {hint && <span className="min-w-0 flex-1 truncate text-right text-xs text-faint">{hint}</span>}
+        <span aria-hidden="true" className={`text-faint text-xs transition-transform group-open:rotate-180 ${hint ? '' : 'ml-auto'}`}>
+          ▾
+        </span>
+      </summary>
+      <div className="space-y-3 px-3 pb-3 pt-1">{children}</div>
+    </details>
+  )
+}
+
+/** The fine print under a calculator: where the rates come from, a tap away instead of a block of text. */
+export function HowWorked({ children }: { children: React.ReactNode }) {
+  return (
+    <details className="order-5 md:col-start-2 group px-1">
+      <summary className="min-h-11 flex items-center gap-1.5 cursor-pointer list-none text-xs text-faint [&::-webkit-details-marker]:hidden">
+        How this is worked out
+        <span aria-hidden="true" className="transition-transform group-open:rotate-180">
+          ▾
+        </span>
+      </summary>
+      <p className="text-[11px] leading-relaxed text-faint pb-2">{children}</p>
+    </details>
+  )
+}
+
+const pctText = (v: number) => `${(v * 100).toFixed(1)}%`
+
+/**
+ * The net margin as a ring, as on the public Profit Slider (Brien, 2 Dec 2026): the arc is the
+ * margin, the notch is the target for this price, the figure sits in the middle.
+ */
+export function MarginRing({ margin, target, tone }: { margin: number; target: number; tone: 'host' | 'aff' | 'bad' }) {
+  const r = 26
+  const c = 2 * Math.PI * r
+  const f = Math.max(0, Math.min(1, margin))
+  const a = 2 * Math.PI * target - Math.PI / 2
+  const ink = tone === 'host' ? 'text-host' : tone === 'aff' ? 'text-aff' : 'text-bad'
+  return (
+    <div className="relative h-14 w-14 sm:h-16 sm:w-16 shrink-0" role="img" aria-label={`Net margin ${pctText(margin)}, target ${pctText(target)}`}>
+      <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
+        <circle cx="32" cy="32" r={r} fill="none" strokeWidth="6" stroke="currentColor" className="text-hair" />
+        <circle
+          cx="32"
+          cy="32"
+          r={r}
+          fill="none"
+          strokeWidth="6"
+          strokeLinecap="round"
+          stroke="currentColor"
+          strokeDasharray={`${f * c} ${c}`}
+          transform="rotate(-90 32 32)"
+          className={ink}
+        />
+        <circle cx={32 + r * Math.cos(a)} cy={32 + r * Math.sin(a)} r="2.5" fill="currentColor" className="text-fg" />
+      </svg>
+      <span className="absolute inset-0 flex flex-col items-center justify-center leading-none">
+        <span className="text-xs sm:text-[13px] font-bold tabular-nums text-fg">{pctText(margin)}</span>
+        <span className="mt-0.5 text-[9px] font-semibold tracking-wider text-faint">NET</span>
+      </span>
     </div>
   )
 }

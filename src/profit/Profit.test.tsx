@@ -14,7 +14,9 @@ async function mount() {
   await act(async () => root.render(<Profit />))
   return el
 }
-const button = (el: HTMLElement, text: RegExp) => [...el.querySelectorAll('button')].find((b) => text.test(b.textContent ?? ''))!
+// Matches a button's visible text, or its full name where it shows a short one (the SG/MY and One/List switches).
+const button = (el: HTMLElement, text: RegExp) =>
+  [...el.querySelectorAll('button')].find((b) => text.test(b.textContent ?? '') || text.test(b.getAttribute('aria-label') ?? ''))!
 
 describe('Profit tab', () => {
   beforeEach(() => {
@@ -164,6 +166,18 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
   beforeEach(() => {
     localStorage.clear()
     document.body.innerHTML = ''
+  })
+
+  it('picks the market and the view with two small switches on one line', async () => {
+    const el = await mount()
+    const market = el.querySelector('[role="group"][aria-label="Market"]')!
+    const view = el.querySelector('[role="group"][aria-label="Work out"]')!
+    expect(market.parentElement).toBe(view.parentElement) // one line, not two rows
+    expect([...market.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['SG', 'MY'])
+    expect([...view.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['One', 'List'])
+    expect(market.querySelector('button[aria-label="Malaysia · Sinaran Kayangan"]')).not.toBeNull()
+    await act(async () => (view.querySelector('button[aria-label="Whole list"]') as HTMLButtonElement).click())
+    expect(view.querySelector('button[aria-label="Whole list"]')!.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('opens on Singapore and switches to ringgit prices for a painting', async () => {

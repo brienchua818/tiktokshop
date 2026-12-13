@@ -120,6 +120,41 @@ export function Segmented({
   )
 }
 
+/**
+ * A two-way switch: one small pill with both choices in it, the picked one lit. Brien, 13 Dec 2026:
+ * the Market and Work out rows took two full rows on his phone, so they became two of these side by
+ * side on one line. Each half keeps a 44px tap height and its full name for screen readers.
+ */
+export function Toggle2({
+  label,
+  value,
+  options,
+  onPick,
+}: {
+  label: string
+  value: string
+  options: [value: string, short: string, full: string][]
+  onPick: (v: string) => void
+}) {
+  return (
+    <div role="group" aria-label={label} className="inline-flex shrink-0 p-0.5 rounded-full bg-sunken border border-line2">
+      {options.map(([v, short, full]) => (
+        <button
+          key={v}
+          type="button"
+          aria-pressed={value === v}
+          aria-label={full}
+          title={full}
+          onClick={() => onPick(v)}
+          className={`min-h-11 min-w-12 px-3 rounded-full text-sm whitespace-nowrap ${value === v ? 'bg-raised text-fg font-semibold border border-line' : 'text-faint border border-transparent'}`}
+        >
+          {short}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex justify-between gap-2 py-1 text-muted">

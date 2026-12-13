@@ -13,7 +13,7 @@ import {
   type Costs,
   type Verdict,
 } from './calc'
-import { BreakdownDetails, ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { BreakdownDetails, ClearInput, Field, Row, Segmented, Switch, Toggle2 } from './ui'
 import { sgBreakdown } from './breakdown'
 import ProfitMY from './ProfitMY'
 import ProfitList from './ProfitList'
@@ -76,14 +76,19 @@ export default function Profit() {
   }
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <Segmented
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Toggle2
           label="Market"
           value={market}
-          options={[['sg', 'Singapore'], ['my', 'Malaysia · Sinaran Kayangan']]}
+          options={[['sg', 'SG', 'Singapore'], ['my', 'MY', 'Malaysia · Sinaran Kayangan']]}
           onPick={(v) => setMarket(v as Market)}
         />
-        <Segmented label="Work out" value={view} options={[['one', 'One item'], ['list', 'Whole list']]} onPick={(v) => setView(v as 'one' | 'list')} />
+        <Toggle2
+          label="Work out"
+          value={view}
+          options={[['one', 'One', 'One item'], ['list', 'List', 'Whole list']]}
+          onPick={(v) => setView(v as 'one' | 'list')}
+        />
       </div>
       {view === 'list' ? <ProfitList market={market} loadSg={loadSgFields} /> : market === 'sg' ? <ProfitSG /> : <ProfitMY />}
     </div>

@@ -40,8 +40,15 @@ export const MY_RATES = {
   platformFee: 0.54,
   /** 6% service tax on the actual shipping fee, charged to sellers from 7 Sep 2026. */
   shippingSst: 0.06,
-  /** Volumetric weight: L × W × H (cm) / 5000, TikTok MY platform shipping guide. */
+  /**
+   * TikTok Shop MY Standard rate card rules (Academy page updated 20 Nov 2026,
+   * read 13 Dec 2026): chargeable weight is the higher of actual and L × W × H
+   * / 5000, rounded UP to the next whole kg, minimum 1 kg; fees exclude SST;
+   * limit 15 kg, any side under 150 cm and L + W + H under 300 cm.
+   */
   volumetricDivisor: 5000,
+  maxSideCm: 150,
+  maxSumCm: 300,
   /**
    * RM per S$. Wise mid-market, read from a copy dated 27 Oct 2026. Editable
    * on screen because it moves.
@@ -51,9 +58,61 @@ export const MY_RATES = {
   freightSgdPerCbm: 4000 / 68,
   /** Net margin the price buttons aim at: the same 35% as the Singapore tab. */
   target: 0.35,
-  /** Affiliate commission, the Singapore tab's 17% until Brien sets a Malaysia figure. */
+  /** Affiliate commission, the Singapore tab's 17% until Brien sets a Malaysia figure. Editable on screen. */
   affiliate: 0.17,
+  /** Brien, 13 Dec 2026: the agency running his promos, iStoreISend, takes 10% of each sale. Editable on screen. */
+  agency: 0.1,
 } as const
+
+/**
+ * JD Malaysia warehouse quote Brien pasted on 13 Dec 2026 (MYR, per piece):
+ * inbound RM0.54, outbound RM0.97, packaging RM0.85 (corner sponge and bubble
+ * wrap, no carton), storage RM1.20 per CBM per day. Sorting, inspection and the
+ * October to December peak season charge were not priced in the quote, so they
+ * start at 0 and the screen says so.
+ */
+export const JD_RATES = {
+  inbound: 0.54,
+  outbound: 0.97,
+  packaging: 0.85,
+  storagePerCbmDay: 1.2,
+  days: 30,
+} as const
+
+/** Brien's three painting box sizes from the JD quote (cm). */
+export const PAINTING_SIZES: readonly [string, [number, number, number]][] = [
+  ['65 × 65', [65, 65, 8]],
+  ['65 × 95', [65, 95, 8]],
+  ['85 × 125', [85, 125, 8]],
+]
+
+export type Warehouse = {
+  inbound: number | null
+  outbound: number | null
+  packaging: number | null
+  sorting: number | null
+  inspection: number | null
+  peak: number | null
+  storagePerCbmDay: number | null
+  days: number | null
+}
+
+export type WarehouseCost = {
+  handling: number
+  storage: number
+  cbm: number
+  total: number
+}
+
+/** One piece's warehouse cost: handling per piece plus storage for its CBM over the days it sits there. */
+export function warehouseCost(w: Warehouse, dims: [number | null, number | null, number | null]): WarehouseCost {
+  const [l, wd, h] = dims
+  const cbm = l && wd && h && l > 0 && wd > 0 && h > 0 ? (l * wd * h) / 1e6 : 0
+  const v = (x: number | null) => (x != null && x > 0 ? x : 0)
+  const handling = v(w.inbound) + v(w.outbound) + v(w.packaging) + v(w.sorting) + v(w.inspection) + v(w.peak)
+  const storage = v(w.storagePerCbmDay) * cbm * v(w.days)
+  return { handling, storage, cbm, total: handling + storage }
+}
 
 export type Zone = 'west' | 'westEast' | 'east'
 
@@ -87,12 +146,18 @@ export function jntMyFee(kg: number, zone: Zone): number {
 export const BULKY_KG = 15
 
 export function chargeableKg(kg: number | null, dims: [number | null, number | null, number | null]): {
+  /** The weight TikTok bills: higher of actual and size weight, up to the next whole kg, at least 1 kg. */
   kg: number
   volumetric: number | null
+  /** Over TikTok's Standard size limits (a side of 150 cm or more, or L + W + H of 300 cm or more). */
+  oversize: boolean
 } {
   const [l, w, h] = dims
-  const volumetric = l && w && h && l > 0 && w > 0 && h > 0 ? (l * w * h) / MY_RATES.volumetricDivisor : null
-  return { kg: Math.max(kg ?? 0, volumetric ?? 0), volumetric }
+  const full = !!(l && w && h && l > 0 && w > 0 && h > 0)
+  const volumetric = full ? (l! * w! * h!) / MY_RATES.volumetricDivisor : null
+  const raw = Math.max(kg ?? 0, volumetric ?? 0)
+  const oversize = full && (Math.max(l!, w!, h!) >= MY_RATES.maxSideCm || l! + w! + h! >= MY_RATES.maxSumCm)
+  return { kg: Math.max(1, Math.ceil(raw - 1e-9)), volumetric, oversize }
 }
 
 export type MyCurrency = 'CNY' | 'USD' | 'SGD' | 'MYR'
@@ -116,16 +181,34 @@ export type MyInput = {
   shippingOverride: number | null
   /** RM per piece; replaces the CBM estimate. */
   freightOverride: number | null
-  /** Packing or 3PL fee per order, RM. */
-  packing: number | null
+  /** Warehouse (JD) fees per piece, or null when the painting does not go through the warehouse. */
+  warehouse: Warehouse | null
+  /** Brien, 13 Dec 2026: the carton box for one painting, RM. */
+  carton: number | null
+  /**
+   * Share of orders returned at our cost (0–1). From 7 Dec 2026 the seller pays
+   * both ways for change-of-mind returns (TikTok Shop MY notice to Sinaran
+   * Kayangan). Each such return costs the shipping both ways with SST, the
+   * platform support fee (not refunded) and the carton.
+   */
+  returns: number | null
   bxp: boolean
+  /** Agency commission on each sale, 0–1, or null when no agency runs this promo. */
+  agency: number | null
+  /** Affiliate commission, 0–1. */
+  affiliateRate: number
 }
 
 export type MyCosts = {
   /** Supplier cost (+ agent when on), RM. */
   base: number
   freight: number
+  /** Warehouse handling and storage per piece. */
   packing: number
+  warehouse: WarehouseCost | null
+  carton: number
+  /** Expected cost of returns we pay for, per order. */
+  returns: number
   /** Chargeable weight and the shipping fee before SST, whoever pays it. */
   kg: number
   volumetric: number | null
@@ -137,29 +220,40 @@ export type MyCosts = {
   /** Everything except the percentage fees: what one order must cover. */
   fixed: number
   bulky: boolean
+  oversize: boolean
   estimatedShipping: boolean
+  bxp: boolean
+  agency: number
+  affiliateRate: number
 }
 
 export function myCosts(input: MyInput): MyCosts | null {
   if (input.cost == null || !(input.cost > 0) || !(input.myrPerSgd > 0)) return null
   const fx = toMyr(input.currency, input.myrPerSgd)
   const base = input.cost * (1 + (input.agentFee ? 0.05 : 0)) * fx
-  const { kg, volumetric } = chargeableKg(input.kg, input.dims)
+  const { kg, volumetric, oversize } = chargeableKg(input.kg, input.dims)
   const [l, w, h] = input.dims
   const cbm = l && w && h && l > 0 && w > 0 && h > 0 ? (l * w * h) / 1e6 : 0
   const freight = input.freightOverride != null ? input.freightOverride : cbm * MY_RATES.freightSgdPerCbm * input.myrPerSgd
-  const packing = input.packing ?? 0
+  const warehouse = input.warehouse ? warehouseCost(input.warehouse, input.dims) : null
+  const packing = warehouse?.total ?? 0
+  const carton = input.carton ?? 0
   const estimatedShipping = input.shippingOverride == null
   const shippingFee = estimatedShipping ? jntMyFee(kg, input.zone) : input.shippingOverride!
   const sst = shippingFee * MY_RATES.shippingSst
   // TikTok: seller shipping = actual fee incl. SST − platform discount − what the buyer paid.
   const sellerShipping = input.freeShipping ? shippingFee + sst : sst
   const buyerShipping = input.freeShipping ? 0 : shippingFee
-  const fixed = base + freight + packing + sellerShipping + MY_RATES.platformFee + buyerShipping * MY_RATES.transaction
+  const returns = Math.min(1, Math.max(0, input.returns ?? 0)) * (2 * (shippingFee + sst) + MY_RATES.platformFee + carton)
+  const fixed =
+    base + freight + packing + carton + returns + sellerShipping + MY_RATES.platformFee + buyerShipping * MY_RATES.transaction
   return {
     base,
     freight,
     packing,
+    warehouse,
+    carton,
+    returns,
     kg,
     volumetric,
     shippingFee,
@@ -167,16 +261,21 @@ export function myCosts(input: MyInput): MyCosts | null {
     buyerShipping,
     fixed,
     bulky: kg > BULKY_KG,
+    oversize,
     estimatedShipping,
+    bxp: input.bxp,
+    agency: input.agency ?? 0,
+    affiliateRate: input.affiliateRate,
   }
 }
 
-/** The share of the item price TikTok (and an affiliate) take. */
-export function myRate(bxp: boolean, affiliate: boolean): number {
+/** The share of the item price TikTok, the agency and (when one sells) an affiliate take. */
+export function myRate(c: Pick<MyCosts, 'bxp' | 'agency' | 'affiliateRate'>, affiliate: boolean): number {
   return (
-    (bxp ? MY_RATES.commissionBxp + MY_RATES.bxp : MY_RATES.commissionNonBxp) +
+    (c.bxp ? MY_RATES.commissionBxp + MY_RATES.bxp : MY_RATES.commissionNonBxp) +
     MY_RATES.transaction +
-    (affiliate ? MY_RATES.affiliate : 0)
+    c.agency +
+    (affiliate ? c.affiliateRate : 0)
   )
 }
 
@@ -185,31 +284,46 @@ export type MyBreakdown = {
   bxp: number
   transaction: number
   platform: number
+  agency: number
   affiliate: number
   net: number
 }
 
-export function myBreakdown(price: number, c: MyCosts, bxp: boolean, affiliate: boolean): MyBreakdown {
-  const commission = price * (bxp ? MY_RATES.commissionBxp : MY_RATES.commissionNonBxp)
-  const bxpFee = bxp ? price * MY_RATES.bxp : 0
+export function myBreakdown(price: number, c: MyCosts, affiliate: boolean): MyBreakdown {
+  const commission = price * (c.bxp ? MY_RATES.commissionBxp : MY_RATES.commissionNonBxp)
+  const bxpFee = c.bxp ? price * MY_RATES.bxp : 0
   const transaction = (price + c.buyerShipping) * MY_RATES.transaction
-  const aff = affiliate ? price * MY_RATES.affiliate : 0
-  const net = price - commission - bxpFee - transaction - MY_RATES.platformFee - aff - c.base - c.freight - c.packing - c.sellerShipping
-  return { commission, bxp: bxpFee, transaction, platform: MY_RATES.platformFee, affiliate: aff, net }
+  const agency = price * c.agency
+  const aff = affiliate ? price * c.affiliateRate : 0
+  const net =
+    price -
+    commission -
+    bxpFee -
+    transaction -
+    MY_RATES.platformFee -
+    agency -
+    aff -
+    c.base -
+    c.freight -
+    c.packing -
+    c.carton -
+    c.returns -
+    c.sellerShipping
+  return { commission, bxp: bxpFee, transaction, platform: MY_RATES.platformFee, agency, affiliate: aff, net }
 }
 
-export function myNet(price: number, c: MyCosts, bxp: boolean, affiliate: boolean): number {
-  return myBreakdown(price, c, bxp, affiliate).net
+export function myNet(price: number, c: MyCosts, affiliate: boolean): number {
+  return myBreakdown(price, c, affiliate).net
 }
 
 /** The exact price for net margin `margin`; null when fees leave no room for it. */
-export function myExactPrice(c: MyCosts, margin: number, bxp: boolean, affiliate: boolean): number | null {
-  const d = 1 - myRate(bxp, affiliate) - margin
+export function myExactPrice(c: MyCosts, margin: number, affiliate: boolean): number | null {
+  const d = 1 - myRate(c, affiliate) - margin
   return d > 0 ? c.fixed / d : null
 }
 
 /** Rounded UP to the next whole ringgit, so the margin is never under the mark. */
-export function myListPrice(c: MyCosts, margin: number, bxp: boolean, affiliate: boolean): number | null {
-  const p = myExactPrice(c, margin, bxp, affiliate)
+export function myListPrice(c: MyCosts, margin: number, affiliate: boolean): number | null {
+  const p = myExactPrice(c, margin, affiliate)
   return p == null ? null : Math.ceil(p - 1e-9)
 }

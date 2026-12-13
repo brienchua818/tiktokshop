@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import {
   BULKY_KG,
+  JD_RATES,
   MY_RATES,
+  PAINTING_SIZES,
   ZONES,
   myBreakdown,
   myCosts,
@@ -36,8 +38,21 @@ type Fields = {
   freeShipping: boolean
   shipping: string
   freight: string
-  packing: string
+  jdOn: boolean
+  jdInbound: string
+  jdOutbound: string
+  jdPackaging: string
+  jdSorting: string
+  jdInspection: string
+  jdPeak: string
+  jdStorage: string
+  jdDays: string
+  carton: string
+  returns: string
   bxp: boolean
+  agencyOn: boolean
+  agency: string
+  affiliate: string
 }
 
 const START: Fields = {
@@ -53,8 +68,21 @@ const START: Fields = {
   freeShipping: false,
   shipping: '',
   freight: '',
-  packing: '',
+  jdOn: true,
+  jdInbound: String(JD_RATES.inbound),
+  jdOutbound: String(JD_RATES.outbound),
+  jdPackaging: String(JD_RATES.packaging),
+  jdSorting: '',
+  jdInspection: '',
+  jdPeak: '',
+  jdStorage: String(JD_RATES.storagePerCbmDay),
+  jdDays: String(JD_RATES.days),
+  carton: '',
+  returns: '',
   bxp: false,
+  agencyOn: false,
+  agency: String(MY_RATES.agency * 100),
+  affiliate: String(MY_RATES.affiliate * 100),
 }
 
 type Saved = { fields: Fields; price: number | null }
@@ -121,15 +149,30 @@ export default function ProfitMY() {
     freeShipping: f.freeShipping,
     shippingOverride: num(f.shipping),
     freightOverride: num(f.freight),
-    packing: num(f.packing),
+    warehouse: f.jdOn
+      ? {
+          inbound: num(f.jdInbound),
+          outbound: num(f.jdOutbound),
+          packaging: num(f.jdPackaging),
+          sorting: num(f.jdSorting),
+          inspection: num(f.jdInspection),
+          peak: num(f.jdPeak),
+          storagePerCbmDay: num(f.jdStorage),
+          days: num(f.jdDays),
+        }
+      : null,
+    carton: num(f.carton),
+    returns: (num(f.returns) ?? 0) / 100,
     bxp: f.bxp,
+    agency: f.agencyOn ? (num(f.agency) ?? 0) / 100 : null,
+    affiliateRate: (num(f.affiliate) ?? 0) / 100,
   }
   const costs = myCosts(input)
   const marks = costs && {
-    hostEven: myListPrice(costs, 0, f.bxp, false),
-    host: myListPrice(costs, MY_RATES.target, f.bxp, false),
-    affEven: myListPrice(costs, 0, f.bxp, true),
-    aff: myListPrice(costs, MY_RATES.target, f.bxp, true),
+    hostEven: myListPrice(costs, 0, false),
+    host: myListPrice(costs, MY_RATES.target, false),
+    affEven: myListPrice(costs, 0, true),
+    aff: myListPrice(costs, MY_RATES.target, true),
   }
   const p = price ?? marks?.host ?? null
 
@@ -211,10 +254,10 @@ export default function ProfitMY() {
       {costs && p != null && (
         <>
           <div className="order-2 min-w-0 md:col-start-2 md:row-start-2 grid grid-cols-2 gap-2">
-            <MyResult title="If we host" tone="host" price={p} affiliate={false} costs={costs} bxp={f.bxp} />
-            <MyResult title="Affiliate sells" tone="aff" price={p} affiliate costs={costs} bxp={f.bxp} />
+            <MyResult title="If we host" tone="host" price={p} affiliate={false} costs={costs} />
+            <MyResult title="Affiliate sells" tone="aff" price={p} affiliate costs={costs} />
           </div>
-          <MyBreakdownCard price={p} costs={costs} bxp={f.bxp} />
+          <MyBreakdownCard price={p} costs={costs} />
         </>
       )}
 
@@ -241,7 +284,22 @@ export default function ProfitMY() {
           <Field label="Packed weight" suffix="kg">
             <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Packed weight in kg" suffix />
           </Field>
-          <span className="block text-xs text-muted">Parcel L × W × H (cm): for the size check and sea freight</span>
+          <Segmented
+            label="Painting box size (cm)"
+            value={PAINTING_SIZES.find(([, d]) => d.join() === [f.l, f.w, f.h].join())?.[0] ?? ''}
+            options={PAINTING_SIZES.map(([name]) => [name, name])}
+            onPick={(v) => {
+              const d = PAINTING_SIZES.find(([name]) => name === v)?.[1]
+              if (d) setF((old) => {
+                const next = { ...old, l: String(d[0]), w: String(d[1]), h: String(d[2]) }
+                setPriceState(null)
+                setPriceText('')
+                save(next, null)
+                return next
+              })
+            }}
+          />
+          <span className="block text-xs text-muted">Parcel L × W × H (cm): for the size weight, storage and sea freight</span>
           <div className="grid grid-cols-3 gap-2">
             {(['l', 'w', 'h'] as const).map((k) => (
               <ClearInput
@@ -259,6 +317,9 @@ export default function ProfitMY() {
               Size weight {costs.volumetric.toFixed(1)} kg is more than the scale weight, so shipping is charged on {costs.kg.toFixed(1)} kg.
             </p>
           )}
+          {costs?.oversize && (
+            <p className="text-xs text-bad">Over TikTok's Standard size limit (a side of 150 cm, or 300 cm all round): it may need bulky shipping.</p>
+          )}
           {costs?.bulky && <p className="text-xs text-bad">Over {BULKY_KG} kg: TikTok's bulky rate card applies, which this does not price.</p>}
           <Segmented label="Ship to" value={f.zone} options={ZONES.map(([z, t]) => [z, t])} onPick={(v) => set('zone', v as Zone)} />
           <Switch
@@ -271,21 +332,85 @@ export default function ProfitMY() {
             label={f.bxp ? 'Bonus Extra Programme: on (11.34% + 4.86%)' : 'Bonus Extra Programme: off (14.04%)'}
             onToggle={() => set('bxp', !f.bxp)}
           />
-          <div className="grid grid-cols-3 gap-2">
+          <Switch
+            on={f.agencyOn}
+            label={f.agencyOn ? 'Agency commission: on, taken from every sale' : 'Agency commission: off'}
+            onToggle={() => set('agencyOn', !f.agencyOn)}
+          />
+          {f.agencyOn && (
+            <Field label="Agency commission (iStoreISend)" suffix="%">
+              <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Agency commission in percent" suffix />
+            </Field>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Carton box" suffix="RM">
+              <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
+            </Field>
+            <Field label="Affiliate commission" suffix="%">
+              <ClearInput value={f.affiliate} inputMode="decimal" onValue={(v) => set('affiliate', v)} label="Affiliate commission in percent" suffix />
+            </Field>
+            <Field label="Returns we pay for" suffix="%">
+              <ClearInput value={f.returns} inputMode="decimal" placeholder="0" onValue={(v) => set('returns', v)} label="Share of orders returned at our cost in percent" suffix />
+            </Field>
+          </div>
+          <Switch
+            on={f.jdOn}
+            label={f.jdOn ? 'JD warehouse: fees added per piece' : 'JD warehouse: off'}
+            onToggle={() => set('jdOn', !f.jdOn)}
+          />
+          {f.jdOn && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['jdInbound', 'Inbound'],
+                    ['jdOutbound', 'Outbound'],
+                    ['jdPackaging', 'Packaging'],
+                    ['jdSorting', 'Sorting'],
+                    ['jdInspection', 'Inspection'],
+                    ['jdPeak', 'Peak season'],
+                  ] as const
+                ).map(([k, name]) => (
+                  <Field key={k} label={`${name} RM`}>
+                    <ClearInput value={f[k]} inputMode="decimal" placeholder="not quoted" onValue={(v) => set(k, v)} label={`JD ${name.toLowerCase()} per piece in RM`} />
+                  </Field>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Storage RM / CBM / day">
+                  <ClearInput value={f.jdStorage} inputMode="decimal" onValue={(v) => set('jdStorage', v)} label="JD storage per CBM per day in RM" />
+                </Field>
+                <Field label="Days in storage" suffix="days">
+                  <ClearInput value={f.jdDays} inputMode="numeric" onValue={(v) => set('jdDays', v)} label="Days in storage" suffix />
+                </Field>
+              </div>
+              {!(num(f.jdSorting) || num(f.jdInspection) || num(f.jdPeak)) && (
+                <p className="text-xs text-warn">JD has not priced sorting, inspection or the October to December peak charge yet, so they count as RM0.</p>
+              )}
+              {costs?.warehouse && costs.warehouse.cbm === 0 && (
+                <p className="text-xs text-warn">Pick a box size or type L × W × H to add storage.</p>
+              )}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
             <Field label="Shipping RM">
               <ClearInput value={f.shipping} inputMode="decimal" placeholder="J&T" onValue={(v) => set('shipping', v)} label="Shipping fee in RM before SST" />
             </Field>
             <Field label="Freight RM">
               <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Sea freight per painting in RM" />
             </Field>
-            <Field label="Packing RM">
-              <ClearInput value={f.packing} inputMode="decimal" placeholder="0" onValue={(v) => set('packing', v)} label="Packing or 3PL fee per order in RM" />
-            </Field>
           </div>
           <div className="border-t border-line pt-2 text-sm">
             <Row label={f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
             <Row label="Sea freight" value={costs ? rm(costs.freight) : '-'} />
-            <Row label="Packing / 3PL" value={costs ? rm(costs.packing) : '-'} />
+            <Row label="Carton box" value={costs ? rm(costs.carton) : '-'} />
+            {costs?.warehouse && (
+              <Row
+                label={`JD handling + ${num(f.jdDays) ?? 0} days storage`}
+                value={`${rm(costs.warehouse.handling)} + ${rm(costs.warehouse.storage)}`}
+              />
+            )}
+            {costs && costs.returns > 0 && <Row label="Returns we pay for (per order)" value={rm(costs.returns)} />}
             <Row
               label={`Shipping ${costs?.estimatedShipping ? '(J&T estimate) ' : ''}${costs ? rm(costs.shippingFee) : ''} on ${costs ? costs.kg.toFixed(1) : '-'} kg`}
               value={costs ? `we pay ${rm(costs.sellerShipping)}` : '-'}
@@ -298,9 +423,11 @@ export default function ProfitMY() {
       <p className="order-5 md:col-start-2 text-[11px] text-faint px-1">
         TikTok Shop MY fees, SST included, read 12 Dec 2026: commission 14.04% (Home Decor, the nearest category to wall art;
         11.34% with the Bonus Extra Programme plus its 4.86% fee), transaction 3.78% (on price plus buyer-paid shipping), platform
-        support fee RM0.54 an order, 6% SST on shipping. Shipping is J&T's public counter price, not TikTok's own rate card, so
-        treat it as an estimate until it is checked against Seller Center. Affiliate 17% and sea freight are carried over from
-        the Singapore tab. Prices round up to the next ringgit. Typed figures stay on this device.
+        support fee RM0.54 an order (kept by TikTok even on returns), 6% SST on shipping. Not in the sums: TikTok PayLater orders
+        (transaction 4.86%) and campaign days for the Bonus Extra Programme (7.02%, capped at RM54 an item). Shipping is billed on
+        whole kilos, at least 1 kg; the fee itself is J&T's public counter price, not TikTok's own rate card, so treat it as an
+        estimate until it is checked against Seller Center. Sea freight is carried over from the Singapore tab. Prices round up
+        to the next ringgit. Typed figures stay on this device.
       </p>
     </div>
   )
@@ -318,16 +445,14 @@ function MyResult({
   price,
   affiliate,
   costs,
-  bxp,
 }: {
   title: string
   tone: 'host' | 'aff'
   price: number
   affiliate: boolean
   costs: NonNullable<ReturnType<typeof myCosts>>
-  bxp: boolean
 }) {
-  const net = myBreakdown(price, costs, bxp, affiliate).net
+  const net = myBreakdown(price, costs, affiliate).net
   const margin = net / price
   const [word, chip] = VERDICT[net < 0 ? 'loss' : margin + 1e-9 < MY_RATES.target ? 'thin' : 'ok']
   return (
@@ -340,9 +465,10 @@ function MyResult({
   )
 }
 
-function MyBreakdownCard({ price, costs, bxp }: { price: number; costs: NonNullable<ReturnType<typeof myCosts>>; bxp: boolean }) {
-  const b = myBreakdown(price, costs, bxp, false)
-  const aff = myBreakdown(price, costs, bxp, true)
+function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<ReturnType<typeof myCosts>> }) {
+  const bxp = costs.bxp
+  const b = myBreakdown(price, costs, false)
+  const aff = myBreakdown(price, costs, true)
   return (
     <section className="order-4 min-w-0 md:col-start-2 md:row-start-3 bg-raised border border-line2 rounded-xl p-3 text-sm" aria-label="Where the ringgit goes">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase mb-1">Where the ringgit goes · we host</p>
@@ -351,10 +477,14 @@ function MyBreakdownCard({ price, costs, bxp }: { price: number; costs: NonNulla
       {bxp && <Row label="Bonus Extra Programme 4.86%" value={rm(-b.bxp)} />}
       <Row label="Transaction 3.78%" value={rm(-b.transaction)} />
       <Row label="Platform support fee" value={rm(-b.platform)} />
+      {costs.agency > 0 && <Row label={`Agency ${pct(costs.agency)}`} value={rm(-b.agency)} />}
       <Row label="Shipping we pay" value={rm(-costs.sellerShipping)} />
-      <Row label="Painting, freight, packing" value={rm(-(costs.base + costs.freight + costs.packing))} />
+      <Row label="Painting and freight" value={rm(-(costs.base + costs.freight))} />
+      <Row label="Carton box" value={rm(-costs.carton)} />
+      {costs.warehouse && <Row label="JD warehouse" value={rm(-costs.packing)} />}
+      {costs.returns > 0 && <Row label="Returns we pay for" value={rm(-costs.returns)} />}
       <Row label="Net profit" value={rm(b.net)} />
-      <Row label="Affiliate 17% (if an affiliate sells)" value={rm(-aff.affiliate)} />
+      <Row label={`Affiliate ${pct(costs.affiliateRate)} (if an affiliate sells)`} value={rm(-aff.affiliate)} />
     </section>
   )
 }

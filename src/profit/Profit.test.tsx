@@ -153,10 +153,26 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     const weight = el.querySelector('input[aria-label="Packed weight in kg"]') as HTMLInputElement
     expect(weight.value).toBe('5') // Brien: 5 kg as the default shipping weight
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
-    // CN¥100 + 5% agent, 5 kg Peninsular, buyer pays shipping: see calc-my.test.ts for the working.
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM141')
-    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('141')
+    // CN¥100 + 5% agent, 5 kg Peninsular, buyer pays shipping, JD handling RM2.36:
+    // (RM66.20 + RM2.36) / (1 − 17.82% − 35%) = RM145.31. See calc-my.test.ts for the working.
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM146')
+    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('146')
     // The choice of market is remembered on this device.
     expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
+  })
+
+  it('the agency switch takes iStoreISend’s 10% and the carton adds to the cost', async () => {
+    const el = await mount()
+    await act(async () => button(el, /Malaysia/).click())
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    expect(el.querySelector('input[aria-label="Agency commission in percent"]')).toBeNull()
+    await act(async () => button(el, /Agency commission/).click())
+    expect((el.querySelector('input[aria-label="Agency commission in percent"]') as HTMLInputElement).value).toBe('10')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM185') // RM68.56 / 37.18%
+    await typeInto(el.querySelector('input[aria-label="Carton box per painting in RM"]') as HTMLInputElement, '5')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM198') // RM73.56 / 37.18% = RM197.84
+    // Turning JD off takes its RM2.36 back out: RM71.20 / 37.18% = RM191.50.
+    await act(async () => button(el, /JD warehouse/).click())
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM192')
   })
 })

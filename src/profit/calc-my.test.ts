@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { JD_RATES, warehouseCost, chargeableKg, jntMyFee, myBreakdown, myCosts, myExactPrice, myListPrice, myNet, myRate, toMyr, type MyInput } from './calc-my'
+import { JD_RATES, PAINTING_SIZES, warehouseCost, chargeableKg, jntMyFee, myBreakdown, myCosts, myExactPrice, myListPrice, myNet, myRate, toMyr, type MyInput } from './calc-my'
 
 const painting: MyInput = {
   cost: 100,
@@ -101,20 +101,57 @@ describe('a CN¥100 painting, 5 kg, Peninsular, buyer pays shipping', () => {
   it('the affiliate rate can be changed', () => {
     expect(myBreakdown(100, myCosts({ ...painting, affiliateRate: 0.2 })!, true).affiliate).toBeCloseTo(20, 6)
   })
-  it('adds the JD quote: handling per piece and storage by CBM and days', () => {
-    const jd = { ...JD_RATES, sorting: null, inspection: null, peak: null }
-    const w = warehouseCost(jd, [65, 95, 8])
-    expect(w.handling).toBeCloseTo(0.54 + 0.97 + 0.85, 6)
-    expect(w.cbm).toBeCloseTo(0.0494, 6)
-    expect(w.storage).toBeCloseTo(1.2 * 0.0494 * 30, 6) // RM1.78 for 30 days
-    const withJd = myCosts({ ...painting, dims: [65, 95, 8], warehouse: jd })!
-    const without = myCosts({ ...painting, dims: [65, 95, 8] })!
-    expect(withJd.fixed - without.fixed).toBeCloseTo(w.total, 6)
-    expect(warehouseCost({ ...jd, peak: 1 }, [65, 95, 8]).handling).toBeCloseTo(w.handling + 1, 6)
+  it('adds JD as billed: handling per piece, storage on the painting with the peak surcharge, then 6% SST', () => {
+    const jd = { ...JD_RATES, peak: 0 }
+    const w = warehouseCost(jd, [91, 61, 4])
+    expect(w.handling).toBeCloseTo(0.54 + 0.97 + 0.85, 6) // RM0.54 in, RM1.82 out on the November bill
+    expect(w.cbm).toBeCloseTo(0.022204, 6) // the exact CBM JD billed for a 60 × 90 painting
+    expect(w.storage).toBeCloseTo(1.2 * 0.022204 * 30, 6)
+    expect(w.sst).toBeCloseTo((w.handling + w.storage) * 0.06, 6)
+    expect(w.total).toBeCloseTo((w.handling + w.storage) * 1.06, 6)
+    // October to December: 10% on storage only (JD, 24 Nov 2026).
+    const peak = warehouseCost({ ...jd, peak: 0.1 }, [91, 61, 4])
+    expect(peak.storage).toBeCloseTo(w.storage * 1.1, 6)
+    expect(peak.handling).toBeCloseTo(w.handling, 6)
   })
-  it('a 65 × 95 × 8 cm box is billed as 10 kg, not 5', () => {
-    expect(myCosts({ ...painting, dims: [65, 95, 8] })!.kg).toBe(10)
-    expect(myCosts({ ...painting, dims: [85, 125, 8] })!.bulky).toBe(true) // 17 kg
+  it('stores on the painting size, ships and freights on the carton size', () => {
+    const jd = { ...JD_RATES, peak: 0 }
+    const box: MyInput['dims'] = [92.5, 62.5, 6]
+    const withJd = myCosts({ ...painting, dims: box, stock: [91, 61, 4], warehouse: jd })!
+    const without = myCosts({ ...painting, dims: box })!
+    expect(withJd.warehouse!.cbm).toBeCloseTo(0.022204, 6)
+    expect(withJd.fixed - without.fixed).toBeCloseTo(warehouseCost(jd, [91, 61, 4]).total, 6)
+    expect(without.freight).toBeCloseTo(0.0346875 * (4000 / 68) * 3.19, 6)
+    // No stored size given: storage falls back to the carton.
+    expect(myCosts({ ...painting, dims: box, warehouse: jd })!.warehouse!.cbm).toBeCloseTo(0.0346875, 6)
+  })
+  it('with JD on, the carton and the return fee carry JD’s 6% SST', () => {
+    const jd = { ...JD_RATES }
+    const on = myCosts({ ...painting, warehouse: jd, carton: 4.84 })!
+    expect(on.carton).toBeCloseTo(4.84 * 1.06, 6)
+    expect(myCosts({ ...painting, carton: 4.84 })!.carton).toBeCloseTo(4.84, 6)
+    const ret = myCosts({ ...painting, warehouse: jd, carton: 4.84, returns: 0.1 })!
+    expect(ret.returns).toBeCloseTo(0.1 * (2 * 12.72 * 1.06 + 0.54 + 4.84 * 1.06 + 2 * 1.06), 6)
+  })
+  it('the five painting sizes carry JD’s carton and padding prices', () => {
+    const by = (name: string) => PAINTING_SIZES.find((x) => x.name === name)!
+    expect(by('60×60').carton).toBeCloseTo(4.84, 6) // RM3.44 carton + 2 × RM0.40 sheet + 4 × RM0.15 corner
+    expect(by('60×90').carton).toBeCloseTo(6.12, 6)
+    expect(by('80×120').carton).toBeCloseTo(10.14, 6)
+    expect(by('100×100').carton).toBeCloseTo(11.21, 6)
+    expect(by('160×60').carton).toBeCloseTo(10.36, 6)
+  })
+  it('the cartons bill by size weight: 5, 7 and 13 kg, and the 160 cm one is over the size limit', () => {
+    const kg = (name: string) => {
+      const s = PAINTING_SIZES.find((x) => x.name === name)!
+      return myCosts({ ...painting, dims: s.box })!
+    }
+    expect(kg('60×60').kg).toBe(5) // 62.5 × 62.5 × 6 / 5000 = 4.69
+    expect(kg('60×90').kg).toBe(7) // 6.94
+    expect(kg('80×120').kg).toBe(13) // 12.13
+    expect(kg('100×100').kg).toBe(13) // 12.61
+    expect(kg('160×60').oversize).toBe(true) // a 162.5 cm side
+    expect(kg('100×100').oversize).toBe(false)
   })
   it('needs a supplier cost', () => {
     expect(myCosts({ ...painting, cost: null })).toBeNull()

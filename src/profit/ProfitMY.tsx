@@ -42,9 +42,10 @@ type Fields = {
   jdInbound: string
   jdOutbound: string
   jdPackaging: string
-  jdSorting: string
-  jdInspection: string
   jdPeak: string
+  sl: string
+  sw: string
+  sh: string
   jdStorage: string
   jdDays: string
   carton: string
@@ -53,6 +54,17 @@ type Fields = {
   agencyOn: boolean
   agency: string
   affiliate: string
+}
+
+const money = (v: number) => String(+v.toFixed(2))
+
+/** The fields a painting size fills in: carton, parcel size and storage size. */
+function sizeFields(name: string): Partial<Fields> {
+  const s = PAINTING_SIZES.find((x) => x.name === name)
+  if (!s) return {}
+  const [l, w, h] = s.box.map(String)
+  const [sl, sw, sh] = s.stock.map(String)
+  return { l, w, h, sl, sw, sh, carton: money(s.carton) }
 }
 
 const START: Fields = {
@@ -64,6 +76,9 @@ const START: Fields = {
   l: '',
   w: '',
   h: '',
+  sl: '',
+  sw: '',
+  sh: '',
   zone: 'west',
   freeShipping: false,
   shipping: '',
@@ -72,9 +87,7 @@ const START: Fields = {
   jdInbound: String(JD_RATES.inbound),
   jdOutbound: String(JD_RATES.outbound),
   jdPackaging: String(JD_RATES.packaging),
-  jdSorting: '',
-  jdInspection: '',
-  jdPeak: '',
+  jdPeak: String(JD_RATES.peak * 100),
   jdStorage: String(JD_RATES.storagePerCbmDay),
   jdDays: String(JD_RATES.days),
   carton: '',
@@ -83,6 +96,8 @@ const START: Fields = {
   agencyOn: false,
   agency: String(MY_RATES.agency * 100),
   affiliate: String(MY_RATES.affiliate * 100),
+  // Opens on the smallest painting, whose 62.5 × 62.5 × 6 cm carton bills as 5 kg.
+  ...sizeFields('60×60'),
 }
 
 type Saved = { fields: Fields; price: number | null }
@@ -145,6 +160,7 @@ export default function ProfitMY() {
     myrPerSgd: num(f.rate) ?? 0,
     kg: num(f.kg),
     dims: [num(f.l), num(f.w), num(f.h)],
+    stock: f.sl || f.sw || f.sh ? [num(f.sl), num(f.sw), num(f.sh)] : undefined,
     zone: f.zone,
     freeShipping: f.freeShipping,
     shippingOverride: num(f.shipping),
@@ -154,9 +170,7 @@ export default function ProfitMY() {
           inbound: num(f.jdInbound),
           outbound: num(f.jdOutbound),
           packaging: num(f.jdPackaging),
-          sorting: num(f.jdSorting),
-          inspection: num(f.jdInspection),
-          peak: num(f.jdPeak),
+          peak: (num(f.jdPeak) ?? 0) / 100,
           storagePerCbmDay: num(f.jdStorage),
           days: num(f.jdDays),
         }
@@ -285,21 +299,20 @@ export default function ProfitMY() {
             <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Packed weight in kg" suffix />
           </Field>
           <Segmented
-            label="Painting box size (cm)"
-            value={PAINTING_SIZES.find(([, d]) => d.join() === [f.l, f.w, f.h].join())?.[0] ?? ''}
-            options={PAINTING_SIZES.map(([name]) => [name, name])}
-            onPick={(v) => {
-              const d = PAINTING_SIZES.find(([name]) => name === v)?.[1]
-              if (d) setF((old) => {
-                const next = { ...old, l: String(d[0]), w: String(d[1]), h: String(d[2]) }
+            label="Painting size (cm)"
+            value={PAINTING_SIZES.find((x) => x.box.map(String).join() === [f.l, f.w, f.h].join())?.name ?? ''}
+            options={PAINTING_SIZES.map((x) => [x.name, x.name])}
+            onPick={(v) =>
+              setF((old) => {
+                const next = { ...old, ...sizeFields(v) }
                 setPriceState(null)
                 setPriceText('')
                 save(next, null)
                 return next
               })
-            }}
+            }
           />
-          <span className="block text-xs text-muted">Parcel L × W × H (cm): for the size weight, storage and sea freight</span>
+          <span className="block text-xs text-muted">Carton L × W × H (cm): for the size weight and sea freight</span>
           <div className="grid grid-cols-3 gap-2">
             {(['l', 'w', 'h'] as const).map((k) => (
               <ClearInput
@@ -307,7 +320,7 @@ export default function ProfitMY() {
                 value={f[k]}
                 inputMode="decimal"
                 placeholder={k.toUpperCase()}
-                label={`Parcel ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
+                label={`Carton ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
                 onValue={(v) => set(k, v)}
               />
             ))}
@@ -343,7 +356,7 @@ export default function ProfitMY() {
             </Field>
           )}
           <div className="grid grid-cols-2 gap-2">
-            <Field label="Carton box" suffix="RM">
+            <Field label={f.jdOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
               <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
             </Field>
             <Field label="Affiliate commission" suffix="%">
@@ -360,23 +373,19 @@ export default function ProfitMY() {
           />
           {f.jdOn && (
             <div className="space-y-2">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {(
                   [
-                    ['jdInbound', 'Inbound'],
-                    ['jdOutbound', 'Outbound'],
-                    ['jdPackaging', 'Packaging'],
-                    ['jdSorting', 'Sorting'],
-                    ['jdInspection', 'Inspection'],
-                    ['jdPeak', 'Peak season'],
+                    ['jdInbound', 'Inbound RM'],
+                    ['jdOutbound', 'Pick and pack RM'],
+                    ['jdPackaging', 'Packaging RM'],
+                    ['jdPeak', 'Peak season, Oct to Dec %'],
                   ] as const
                 ).map(([k, name]) => (
-                  <Field key={k} label={`${name} RM`}>
-                    <ClearInput value={f[k]} inputMode="decimal" placeholder="not quoted" onValue={(v) => set(k, v)} label={`JD ${name.toLowerCase()} per piece in RM`} />
+                  <Field key={k} label={name}>
+                    <ClearInput value={f[k]} inputMode="decimal" placeholder="0" onValue={(v) => set(k, v)} label={`JD ${name.toLowerCase()}`} />
                   </Field>
                 ))}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
                 <Field label="Storage RM / CBM / day">
                   <ClearInput value={f.jdStorage} inputMode="decimal" onValue={(v) => set('jdStorage', v)} label="JD storage per CBM per day in RM" />
                 </Field>
@@ -384,11 +393,25 @@ export default function ProfitMY() {
                   <ClearInput value={f.jdDays} inputMode="numeric" onValue={(v) => set('jdDays', v)} label="Days in storage" suffix />
                 </Field>
               </div>
-              {!(num(f.jdSorting) || num(f.jdInspection) || num(f.jdPeak)) && (
-                <p className="text-xs text-warn">JD has not priced sorting, inspection or the October to December peak charge yet, so they count as RM0.</p>
-              )}
+              <span className="block text-xs text-muted">Painting as JD stores it, L × W × H (cm): storage is billed on this</span>
+              <div className="grid grid-cols-3 gap-2">
+                {(['sl', 'sw', 'sh'] as const).map((k) => (
+                  <ClearInput
+                    key={k}
+                    value={f[k]}
+                    inputMode="decimal"
+                    placeholder={k.slice(1).toUpperCase()}
+                    label={`Stored painting ${k === 'sl' ? 'length' : k === 'sw' ? 'width' : 'height'} in cm`}
+                    onValue={(v) => set(k, v)}
+                  />
+                ))}
+              </div>
+              <p className="text-xs text-faint">
+                From JD's November bill: inspection sits inside the inbound fee and there is no sorting charge. Set peak season to 0
+                from January to September. JD adds 6% SST to every fee and to the cartons; it is included here.
+              </p>
               {costs?.warehouse && costs.warehouse.cbm === 0 && (
-                <p className="text-xs text-warn">Pick a box size or type L × W × H to add storage.</p>
+                <p className="text-xs text-warn">Pick a painting size or type the stored size to add storage.</p>
               )}
             </div>
           )}
@@ -403,11 +426,11 @@ export default function ProfitMY() {
           <div className="border-t border-line pt-2 text-sm">
             <Row label={f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
             <Row label="Sea freight" value={costs ? rm(costs.freight) : '-'} />
-            <Row label="Carton box" value={costs ? rm(costs.carton) : '-'} />
+            <Row label={f.jdOn ? 'Carton + padding, with SST' : 'Carton + padding'} value={costs ? rm(costs.carton) : '-'} />
             {costs?.warehouse && (
               <Row
-                label={`JD handling + ${num(f.jdDays) ?? 0} days storage`}
-                value={`${rm(costs.warehouse.handling)} + ${rm(costs.warehouse.storage)}`}
+                label={`JD handling + ${num(f.jdDays) ?? 0} days storage + SST`}
+                value={`${rm(costs.warehouse.handling)} + ${rm(costs.warehouse.storage)} + ${rm(costs.warehouse.sst)}`}
               />
             )}
             {costs && costs.returns > 0 && <Row label="Returns we pay for (per order)" value={rm(costs.returns)} />}
@@ -426,7 +449,8 @@ export default function ProfitMY() {
         support fee RM0.54 an order (kept by TikTok even on returns), 6% SST on shipping. Not in the sums: TikTok PayLater orders
         (transaction 4.86%) and campaign days for the Bonus Extra Programme (7.02%, capped at RM54 an item). Shipping is billed on
         whole kilos, at least 1 kg; the fee itself is J&T's public counter price, not TikTok's own rate card, so treat it as an
-        estimate until it is checked against Seller Center. Sea freight is carried over from the Singapore tab. Prices round up
+        estimate until it is checked against Seller Center. JD fees and carton prices come from JD's November 2026 bill and its
+        10 Dec 2026 consumables pricing. Sea freight is carried over from the Singapore tab. Prices round up
         to the next ringgit. Typed figures stay on this device.
       </p>
     </div>
@@ -480,8 +504,8 @@ function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<R
       {costs.agency > 0 && <Row label={`Agency ${pct(costs.agency)}`} value={rm(-b.agency)} />}
       <Row label="Shipping we pay" value={rm(-costs.sellerShipping)} />
       <Row label="Painting and freight" value={rm(-(costs.base + costs.freight))} />
-      <Row label="Carton box" value={rm(-costs.carton)} />
-      {costs.warehouse && <Row label="JD warehouse" value={rm(-costs.packing)} />}
+      <Row label="Carton + padding" value={rm(-costs.carton)} />
+      {costs.warehouse && <Row label="JD warehouse, with SST" value={rm(-costs.packing)} />}
       {costs.returns > 0 && <Row label="Returns we pay for" value={rm(-costs.returns)} />}
       <Row label="Net profit" value={rm(b.net)} />
       <Row label={`Affiliate ${pct(costs.affiliateRate)} (if an affiliate sells)`} value={rm(-aff.affiliate)} />

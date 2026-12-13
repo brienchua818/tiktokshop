@@ -65,11 +65,17 @@ export const MY_RATES = {
 } as const
 
 /**
- * JD Malaysia warehouse quote Brien pasted on 13 Dec 2026 (MYR, per piece):
- * inbound RM0.54, outbound RM0.97, packaging RM0.85 (corner sponge and bubble
- * wrap, no carton), storage RM1.20 per CBM per day. Sorting, inspection and the
- * October to December peak season charge were not priced in the quote, so they
- * start at 0 and the screen says so.
+ * JD Malaysia warehouse, MYR before SST. Sources, newest first:
+ * - JD's November 2026 statement to GO LIVE INTERNATIONAL SDN. BHD. (emailed
+ *   9 Dec 2026): inbound "IB-Inspect&Putaway" RM0.54 a piece (inspection is
+ *   inside it, no separate sorting line), outbound "OB-Pick&Pack" RM1.82 a
+ *   piece (RM0.97 pick and pack plus RM0.85 packaging), storage RM1.20 per CBM
+ *   per day on the painting's own size, peak season surcharge 10% of storage,
+ *   return inspect and putaway RM1.50 (good) to RM2.00 (damaged), and 6% SST
+ *   on every line.
+ * - JD (Teoh Kien Tung), 24 Nov 2026: storage RM1.20 / CBM / day, no minimum
+ *   volume, October to December peak surcharge "10% of total storage fee".
+ * - The revised quote Brien pasted on 13 Dec 2026: the same per piece rates.
  */
 export const JD_RATES = {
   inbound: 0.54,
@@ -77,21 +83,44 @@ export const JD_RATES = {
   packaging: 0.85,
   storagePerCbmDay: 1.2,
   days: 30,
+  /** Peak season (October to December) surcharge, a share of storage. */
+  peak: 0.1,
+  /** Return inspect and putaway, per returned piece: the damaged rate, so it errs high. */
+  returnInspect: 2,
+  /** Malaysian service tax JD adds to every charge, cartons included. */
+  sst: 0.06,
 } as const
 
-/** Brien's three painting box sizes from the JD quote (cm). */
-export const PAINTING_SIZES: readonly [string, [number, number, number]][] = [
-  ['65 × 65', [65, 65, 8]],
-  ['65 × 95', [65, 95, 8]],
-  ['85 × 125', [85, 125, 8]],
+/**
+ * Brien's painting sizes, as stored at JD (November statement), with the
+ * 5-ply carton JD made for each and the padding that goes in it. Carton and
+ * padding prices are JD's consumables pricing (Teoh Kien Tung, 10 Dec 2026),
+ * before SST: the carton, two 10 mm bubble sheets (400 bought per 200
+ * cartons) and four corner protectors at RM0.15 (4,000 per 1,000 cartons).
+ */
+export type PaintingSize = {
+  name: string
+  /** The carton, cm: what TikTok weighs and measures for shipping. */
+  box: [number, number, number]
+  /** The painting as JD measures it for storage, cm. */
+  stock: [number, number, number]
+  /** Carton plus padding, RM before SST. */
+  carton: number
+}
+
+export const PAINTING_SIZES: readonly PaintingSize[] = [
+  { name: '60×60', box: [62.5, 62.5, 6], stock: [61, 61, 4], carton: 3.44 + 2 * 0.4 + 4 * 0.15 },
+  { name: '60×90', box: [92.5, 62.5, 6], stock: [91, 61, 4], carton: 4.72 + 2 * 0.4 + 4 * 0.15 },
+  { name: '80×120', box: [122.5, 82.5, 6], stock: [121, 81, 4], carton: 7.94 + 2 * 0.8 + 4 * 0.15 },
+  { name: '100×100', box: [102.5, 102.5, 6], stock: [101, 101, 4], carton: 8.41 + 2 * 1.1 + 4 * 0.15 },
+  { name: '160×60', box: [162.5, 62.5, 6], stock: [161, 61, 4], carton: 8.16 + 2 * 0.8 + 4 * 0.15 },
 ]
 
 export type Warehouse = {
   inbound: number | null
   outbound: number | null
   packaging: number | null
-  sorting: number | null
-  inspection: number | null
+  /** Peak season surcharge as a share of storage (0–1). */
   peak: number | null
   storagePerCbmDay: number | null
   days: number | null
@@ -99,19 +128,28 @@ export type Warehouse = {
 
 export type WarehouseCost = {
   handling: number
+  /** Storage including any peak surcharge. */
   storage: number
+  sst: number
   cbm: number
   total: number
 }
 
-/** One piece's warehouse cost: handling per piece plus storage for its CBM over the days it sits there. */
-export function warehouseCost(w: Warehouse, dims: [number | null, number | null, number | null]): WarehouseCost {
-  const [l, wd, h] = dims
-  const cbm = l && wd && h && l > 0 && wd > 0 && h > 0 ? (l * wd * h) / 1e6 : 0
+type Dims = [number | null, number | null, number | null]
+
+const cbmOf = ([l, w, h]: Dims) => (l && w && h && l > 0 && w > 0 && h > 0 ? (l * w * h) / 1e6 : 0)
+
+/**
+ * One piece's warehouse cost: handling per piece, storage on the painting's
+ * own CBM over the days it sits there (plus the peak surcharge), then JD's 6% SST.
+ */
+export function warehouseCost(w: Warehouse, stock: Dims): WarehouseCost {
+  const cbm = cbmOf(stock)
   const v = (x: number | null) => (x != null && x > 0 ? x : 0)
-  const handling = v(w.inbound) + v(w.outbound) + v(w.packaging) + v(w.sorting) + v(w.inspection) + v(w.peak)
-  const storage = v(w.storagePerCbmDay) * cbm * v(w.days)
-  return { handling, storage, cbm, total: handling + storage }
+  const handling = v(w.inbound) + v(w.outbound) + v(w.packaging)
+  const storage = v(w.storagePerCbmDay) * cbm * v(w.days) * (1 + v(w.peak))
+  const sst = (handling + storage) * JD_RATES.sst
+  return { handling, storage, sst, cbm, total: handling + storage + sst }
 }
 
 export type Zone = 'west' | 'westEast' | 'east'
@@ -145,7 +183,7 @@ export function jntMyFee(kg: number, zone: Zone): number {
 /** TikTok Shop MY moves parcels over 15 kg to its Bulky rate card, which is not modelled here. */
 export const BULKY_KG = 15
 
-export function chargeableKg(kg: number | null, dims: [number | null, number | null, number | null]): {
+export function chargeableKg(kg: number | null, dims: Dims): {
   /** The weight TikTok bills: higher of actual and size weight, up to the next whole kg, at least 1 kg. */
   kg: number
   volumetric: number | null
@@ -173,7 +211,10 @@ export type MyInput = {
   agentFee: boolean
   myrPerSgd: number
   kg: number | null
-  dims: [number | null, number | null, number | null]
+  /** The parcel (carton), cm. */
+  dims: Dims
+  /** The painting as the warehouse stores it, cm; the parcel size when not given. */
+  stock?: Dims
   zone: Zone
   /** We pay the shipping (free shipping to the buyer). */
   freeShipping: boolean
@@ -183,13 +224,17 @@ export type MyInput = {
   freightOverride: number | null
   /** Warehouse (JD) fees per piece, or null when the painting does not go through the warehouse. */
   warehouse: Warehouse | null
-  /** Brien, 13 Dec 2026: the carton box for one painting, RM. */
+  /**
+   * Brien, 13 Dec 2026: the carton box (and padding) for one painting, RM.
+   * Before SST when the warehouse is on, since JD supplies the cartons and adds 6%.
+   */
   carton: number | null
   /**
    * Share of orders returned at our cost (0–1). From 7 Dec 2026 the seller pays
    * both ways for change-of-mind returns (TikTok Shop MY notice to Sinaran
    * Kayangan). Each such return costs the shipping both ways with SST, the
-   * platform support fee (not refunded) and the carton.
+   * platform support fee (not refunded), the carton and, with the warehouse
+   * on, JD's return inspect and putaway fee.
    */
   returns: number | null
   bxp: boolean
@@ -232,19 +277,21 @@ export function myCosts(input: MyInput): MyCosts | null {
   const fx = toMyr(input.currency, input.myrPerSgd)
   const base = input.cost * (1 + (input.agentFee ? 0.05 : 0)) * fx
   const { kg, volumetric, oversize } = chargeableKg(input.kg, input.dims)
-  const [l, w, h] = input.dims
-  const cbm = l && w && h && l > 0 && w > 0 && h > 0 ? (l * w * h) / 1e6 : 0
+  const cbm = cbmOf(input.dims)
   const freight = input.freightOverride != null ? input.freightOverride : cbm * MY_RATES.freightSgdPerCbm * input.myrPerSgd
-  const warehouse = input.warehouse ? warehouseCost(input.warehouse, input.dims) : null
+  const warehouse = input.warehouse ? warehouseCost(input.warehouse, input.stock ?? input.dims) : null
   const packing = warehouse?.total ?? 0
-  const carton = input.carton ?? 0
+  const jdSst = warehouse ? 1 + JD_RATES.sst : 1
+  const carton = (input.carton ?? 0) * jdSst
   const estimatedShipping = input.shippingOverride == null
   const shippingFee = estimatedShipping ? jntMyFee(kg, input.zone) : input.shippingOverride!
   const sst = shippingFee * MY_RATES.shippingSst
   // TikTok: seller shipping = actual fee incl. SST − platform discount − what the buyer paid.
   const sellerShipping = input.freeShipping ? shippingFee + sst : sst
   const buyerShipping = input.freeShipping ? 0 : shippingFee
-  const returns = Math.min(1, Math.max(0, input.returns ?? 0)) * (2 * (shippingFee + sst) + MY_RATES.platformFee + carton)
+  const returnInspect = warehouse ? JD_RATES.returnInspect * jdSst : 0
+  const returns =
+    Math.min(1, Math.max(0, input.returns ?? 0)) * (2 * (shippingFee + sst) + MY_RATES.platformFee + carton + returnInspect)
   const fixed =
     base + freight + packing + carton + returns + sellerShipping + MY_RATES.platformFee + buyerShipping * MY_RATES.transaction
   return {

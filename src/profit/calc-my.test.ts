@@ -121,7 +121,7 @@ describe('a CN¥100 painting, 5 kg, Peninsular, buyer pays shipping', () => {
     const without = myCosts({ ...painting, dims: box })!
     expect(withJd.warehouse!.cbm).toBeCloseTo(0.022204, 6)
     expect(withJd.fixed - without.fixed).toBeCloseTo(warehouseCost(jd, [91, 61, 4]).total, 6)
-    expect(without.freight).toBeCloseTo(0.0346875 * (4000 / 68) * 3.19, 6)
+    expect(without.freight).toBeCloseTo(0.0346875 * 580 * (3.19 / 5.2), 6) // CN¥580 per CBM of carton
     // No stored size given: storage falls back to the carton.
     expect(myCosts({ ...painting, dims: box, warehouse: jd })!.warehouse!.cbm).toBeCloseTo(0.0346875, 6)
   })
@@ -155,5 +155,22 @@ describe('a CN¥100 painting, 5 kg, Peninsular, buyer pays shipping', () => {
   })
   it('needs a supplier cost', () => {
     expect(myCosts({ ...painting, cost: null })).toBeNull()
+  })
+})
+
+describe('without Malaysian SST (Brien, 13 Dec 2026: "We don\'t pay sst.")', () => {
+  it('takes the 8% out of TikTok fees and adds no 6% on shipping, cartons or JD', () => {
+    const size = PAINTING_SIZES.find((p) => p.name === '60×60')!
+    const base = { ...painting, dims: size.box, stock: size.stock, carton: size.carton, warehouse: { ...JD_RATES }, freeShipping: true, returns: 0.1 }
+    const off = myCosts({ ...base, sst: false })!
+    const on = myCosts({ ...base, sst: true })!
+    expect(off.sellerShipping).toBeCloseTo(12.72, 6)
+    expect(off.carton).toBeCloseTo(4.84, 6)
+    expect(off.warehouse!.sst).toBe(0)
+    expect(on.carton).toBeCloseTo(4.84 * 1.06, 6)
+    expect(myRate(off, false)).toBeCloseTo(0.1782 / 1.08, 6) // 13% commission + 3.5% transaction
+    expect(myBreakdown(100, off, false).platform).toBeCloseTo(0.5, 6)
+    expect(myNet(myExactPrice(off, 0.35, false)!, off, false) / myExactPrice(off, 0.35, false)!).toBeCloseTo(0.35, 6)
+    expect(myListPrice(off, 0.35, false)!).toBeLessThan(myListPrice(on, 0.35, false)!)
   })
 })

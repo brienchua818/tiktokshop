@@ -7,6 +7,7 @@ import {
   ZONES,
   myBreakdown,
   myCosts,
+  myFees,
   myListPrice,
   type MyCurrency,
   type MyInput,
@@ -57,6 +58,8 @@ export type MyFields = {
   /** Brien, 13 Dec 2026: Malaysian sales tax at import, %, and import duty, %. */
   importTax: string
   importDuty: string
+  /** Brien, 13 Dec 2026: "We don't pay sst." Off by default. */
+  sstOn: boolean
 }
 type Fields = MyFields
 
@@ -100,8 +103,10 @@ const START: Fields = {
   agencyOn: false,
   agency: String(MY_RATES.agency * 100),
   affiliate: String(MY_RATES.affiliate * 100),
-  importTax: '10',
+  // Brien's CNY 580 per CBM freight is all inclusive, and he pays no SST.
+  importTax: '0',
   importDuty: '0',
+  sstOn: false,
   // Opens on the smallest painting, whose 62.5 × 62.5 × 6 cm carton bills as 5 kg.
   ...sizeFields('60×60'),
 }
@@ -161,12 +166,15 @@ export function myInputOf(f: MyFields): MyInput {
     affiliateRate: (num(f.affiliate) ?? 0) / 100,
     importTax: (num(f.importTax) ?? 0) / 100,
     importDuty: (num(f.importDuty) ?? 0) / 100,
+    sst: f.sstOn,
   }
 }
 
 const rm = (v: number, dp = 2) =>
   (v < 0 ? '-RM' : 'RM') + Math.abs(v).toLocaleString('en-MY', { minimumFractionDigits: dp, maximumFractionDigits: dp })
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
+/** A TikTok rate, to two places with no trailing zeros: 14.04%, 13%. */
+const rate = (v: number) => `${+(v * 100).toFixed(2)}%`
 
 export default function ProfitMY() {
   const saved = useMemo(load, [])
@@ -199,6 +207,7 @@ export default function ProfitMY() {
 
   const input = myInputOf(f)
   const costs = myCosts(input)
+  const fees = myFees({ sst: f.sstOn })
   const marks = costs && {
     hostEven: myListPrice(costs, 0, false),
     host: myListPrice(costs, MY_RATES.target, false),
@@ -354,13 +363,18 @@ export default function ProfitMY() {
           <Segmented label="Ship to" value={f.zone} options={ZONES.map(([z, t]) => [z, t])} onPick={(v) => set('zone', v as Zone)} />
           <Switch
             on={f.freeShipping}
-            label={f.freeShipping ? 'Free shipping: we pay the shipping fee' : 'Buyer pays shipping (we pay the 6% SST on it)'}
+            label={f.freeShipping ? 'Free shipping: we pay the shipping fee' : f.sstOn ? 'Buyer pays shipping (we pay the 6% SST on it)' : 'Buyer pays shipping'}
             onToggle={() => set('freeShipping', !f.freeShipping)}
           />
           <Switch
             on={f.bxp}
-            label={f.bxp ? 'Bonus Extra Programme: on (11.34% + 4.86%)' : 'Bonus Extra Programme: off (14.04%)'}
+            label={f.bxp ? `Bonus Extra Programme: on (${rate(fees.commissionBxp)} + ${rate(fees.bxp)})` : `Bonus Extra Programme: off (${rate(fees.commissionNonBxp)})`}
             onToggle={() => set('bxp', !f.bxp)}
+          />
+          <Switch
+            on={f.sstOn}
+            label={f.sstOn ? 'Malaysian SST: paid on TikTok fees (8%), shipping and JD (6%)' : 'Malaysian SST: not paid'}
+            onToggle={() => set('sstOn', !f.sstOn)}
           />
           <Switch
             on={f.agencyOn}
@@ -373,7 +387,7 @@ export default function ProfitMY() {
             </Field>
           )}
           <div className="grid grid-cols-2 gap-2">
-            <Field label={f.jdOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
+            <Field label={f.jdOn && f.sstOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
               <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
             </Field>
             <Field label="Affiliate commission" suffix="%">
@@ -425,7 +439,7 @@ export default function ProfitMY() {
               </div>
               <p className="text-xs text-faint">
                 From JD's November bill: inspection sits inside the inbound fee and there is no sorting charge. Set peak season to 0
-                from January to September. JD adds 6% SST to every fee and to the cartons; it is included here.
+                from January to September. {f.sstOn ? 'JD adds 6% SST to every fee and to the cartons; it is included here.' : 'No SST is added.'}
               </p>
               {costs?.warehouse && costs.warehouse.cbm === 0 && (
                 <p className="text-xs text-warn">Pick a painting size or type the stored size to add storage.</p>
@@ -437,7 +451,7 @@ export default function ProfitMY() {
               <ClearInput value={f.shipping} inputMode="decimal" placeholder="J&T" onValue={(v) => set('shipping', v)} label="Shipping fee in RM before SST" />
             </Field>
             <Field label="Freight RM">
-              <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Sea freight per painting in RM" />
+              <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Freight to Malaysia per painting in RM" />
             </Field>
             <Field label="Sales tax at import" suffix="%">
               <ClearInput value={f.importTax} inputMode="decimal" placeholder="0" onValue={(v) => set('importTax', v)} label="Malaysian sales tax at import in percent" suffix />
@@ -447,18 +461,18 @@ export default function ProfitMY() {
             </Field>
           </div>
           <p className="text-xs text-faint">
-            Customs charges sales tax (10% on wall art since 1 Jul 2025) on the supplier price plus freight plus any duty. Duty is 0%
-            from China with a Form E certificate; printed canvas and frames are listed at 20% without one.
+            Freight is CN¥{MY_RATES.freightCnyPerCbm} per CBM of carton, China to Malaysia, all inclusive. Leave import tax and duty at 0
+            unless your freight stops covering them: customs charges 10% sales tax on wall art, and duty is 0% with a Form E.
           </p>
           <div className="border-t border-line pt-2 text-sm">
             <Row label={f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
-            <Row label="Sea freight" value={costs ? rm(costs.freight) : '-'} />
+            <Row label="Freight to Malaysia" value={costs ? rm(costs.freight) : '-'} />
             {costs && costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(costs.importTax)} />}
-            <Row label={f.jdOn ? 'Carton + padding, with SST' : 'Carton + padding'} value={costs ? rm(costs.carton) : '-'} />
+            <Row label={f.jdOn && f.sstOn ? 'Carton + padding, with SST' : 'Carton + padding'} value={costs ? rm(costs.carton) : '-'} />
             {costs?.warehouse && (
               <Row
-                label={`JD handling + ${num(f.jdDays) ?? 0} days storage + SST`}
-                value={`${rm(costs.warehouse.handling)} + ${rm(costs.warehouse.storage)} + ${rm(costs.warehouse.sst)}`}
+                label={`JD handling + ${num(f.jdDays) ?? 0} days storage${f.sstOn ? ' + SST' : ''}`}
+                value={`${rm(costs.warehouse.handling)} + ${rm(costs.warehouse.storage)}${f.sstOn ? ` + ${rm(costs.warehouse.sst)}` : ''}`}
               />
             )}
             {costs && costs.returns > 0 && <Row label="Returns we pay for (per order)" value={rm(costs.returns)} />}
@@ -466,19 +480,20 @@ export default function ProfitMY() {
               label={`Shipping ${costs?.estimatedShipping ? '(J&T estimate) ' : ''}${costs ? rm(costs.shippingFee) : ''} on ${costs ? costs.kg.toFixed(1) : '-'} kg`}
               value={costs ? `we pay ${rm(costs.sellerShipping)}` : '-'}
             />
-            <Row label="Platform support fee" value={rm(MY_RATES.platformFee)} />
+            <Row label="Platform support fee" value={rm(fees.platformFee)} />
           </div>
         </section>
       </div>
 
       <p className="order-5 md:col-start-2 text-[11px] text-faint px-1">
-        TikTok Shop MY fees, SST included, read 12 Dec 2026: commission 14.04% (Home Decor, the nearest category to wall art;
+        TikTok Shop MY fees as quoted with 8% SST, read 12 Dec 2026: commission 14.04% (Home Decor, the nearest category to wall art;
         11.34% with the Bonus Extra Programme plus its 4.86% fee), transaction 3.78% (on price plus buyer-paid shipping), platform
-        support fee RM0.54 an order (kept by TikTok even on returns), 6% SST on shipping. Not in the sums: TikTok PayLater orders
+        support fee RM0.54 an order (kept by TikTok even on returns), 6% SST on shipping. With SST off, the sums take the 8% out of
+        TikTok's fees and add no 6% on shipping or JD. Not in the sums: TikTok PayLater orders
         (transaction 4.86%) and campaign days for the Bonus Extra Programme (7.02%, capped at RM54 an item). Shipping is billed on
         whole kilos, at least 1 kg; the fee itself is J&T's public counter price, not TikTok's own rate card, so treat it as an
         estimate until it is checked against Seller Center. JD fees and carton prices come from JD's November 2026 bill and its
-        10 Dec 2026 consumables pricing. Sea freight is carried over from the Singapore tab. Prices round up
+        10 Dec 2026 consumables pricing. Freight is your CN¥580 per CBM landed rate. Prices round up
         to the next ringgit. Typed figures stay on this device.
       </p>
     </div>
@@ -521,20 +536,21 @@ function MyBreakdownCard({ price, costs }: { price: number; costs: NonNullable<R
   const bxp = costs.bxp
   const b = myBreakdown(price, costs, false)
   const aff = myBreakdown(price, costs, true)
+  const fees = myFees(costs)
   return (
     <section className="order-4 min-w-0 md:col-start-2 md:row-start-3 bg-raised border border-line2 rounded-xl p-3 text-sm" aria-label="Where the ringgit goes">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase mb-1">Where the ringgit goes · we host</p>
       <Row label="Selling price" value={rm(price)} />
-      <Row label={`Commission ${bxp ? '11.34%' : '14.04%'}`} value={rm(-b.commission)} />
-      {bxp && <Row label="Bonus Extra Programme 4.86%" value={rm(-b.bxp)} />}
-      <Row label="Transaction 3.78%" value={rm(-b.transaction)} />
+      <Row label={`Commission ${rate(bxp ? fees.commissionBxp : fees.commissionNonBxp)}`} value={rm(-b.commission)} />
+      {bxp && <Row label={`Bonus Extra Programme ${rate(fees.bxp)}`} value={rm(-b.bxp)} />}
+      <Row label={`Transaction ${rate(fees.transaction)}`} value={rm(-b.transaction)} />
       <Row label="Platform support fee" value={rm(-b.platform)} />
       {costs.agency > 0 && <Row label={`Agency ${pct(costs.agency)}`} value={rm(-b.agency)} />}
       <Row label="Shipping we pay" value={rm(-costs.sellerShipping)} />
       <Row label="Painting and freight" value={rm(-(costs.base + costs.freight))} />
       {costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(-costs.importTax)} />}
       <Row label="Carton + padding" value={rm(-costs.carton)} />
-      {costs.warehouse && <Row label="JD warehouse, with SST" value={rm(-costs.packing)} />}
+      {costs.warehouse && <Row label={costs.sst ? 'JD warehouse, with SST' : 'JD warehouse'} value={rm(-costs.packing)} />}
       {costs.returns > 0 && <Row label="Returns we pay for" value={rm(-costs.returns)} />}
       <Row label="Net profit" value={rm(b.net)} />
       <Row label={`Affiliate ${pct(costs.affiliateRate)} (if an affiliate sells)`} value={rm(-aff.affiliate)} />

@@ -457,6 +457,7 @@ export function mySettingsText(s: MySettings): string[] {
     `Shipping ${zone}, ${s.freeShipping ? 'free to buyer (we pay)' : 'buyer pays'}; default weight ${s.kg ?? 0} kg for rows with none`,
     `JD warehouse ${s.warehouse ? `on, ${s.warehouse.days ?? 0} days storage` : 'off'}; BXP ${s.bxp ? 'on' : 'off'}; agency ${s.agency ? `${+(s.agency * 100).toFixed(1)}%` : 'off'}; affiliate ${+(s.affiliateRate * 100).toFixed(1)}%; returns ${+((s.returns ?? 0) * 100).toFixed(1)}%`,
     `Carton price from the painting size when the carton matches one of the five sizes, else RM${s.carton ?? 0}`,
+    `Freight CN¥${MY_RATES.freightCnyPerCbm} per CBM of carton${s.freightOverride != null ? ` (or RM${s.freightOverride} a piece as typed)` : ''}; SST ${s.sst ?? true ? 'paid' : 'not paid'}; import tax ${+((s.importTax ?? 0) * 100).toFixed(1)}%, duty ${+((s.importDuty ?? 0) * 100).toFixed(1)}%`,
     `Target net margin ${MY_RATES.target * 100}%`,
   ]
 }

@@ -54,8 +54,13 @@ export const MY_RATES = {
    * on screen because it moves.
    */
   myrPerSgd: 3.19,
-  /** Sea freight, the Singapore container rate (S$4,000 per 68 CBM). An assumption for Malaysia. */
-  freightSgdPerCbm: 4000 / 68,
+  /**
+   * Brien, 13 Dec 2026: "Our rate for landed cost for shipping from china to
+   * Malaysia is cny 580/cbm of goods. All Inclusive." Charged on the carton.
+   */
+  freightCnyPerCbm: 580,
+  /** TikTok's own fees carry 8% SST; the rates above include it. */
+  feeSst: 0.08,
   /** Net margin the price buttons aim at: the same 35% as the Singapore tab. */
   target: 0.35,
   /** Affiliate commission, the Singapore tab's 17% until Brien sets a Malaysia figure. Editable on screen. */
@@ -143,13 +148,13 @@ const cbmOf = ([l, w, h]: Dims) => (l && w && h && l > 0 && w > 0 && h > 0 ? (l 
  * One piece's warehouse cost: handling per piece, storage on the painting's
  * own CBM over the days it sits there (plus the peak surcharge), then JD's 6% SST.
  */
-export function warehouseCost(w: Warehouse, stock: Dims): WarehouseCost {
+export function warehouseCost(w: Warehouse, stock: Dims, sst = true): WarehouseCost {
   const cbm = cbmOf(stock)
   const v = (x: number | null) => (x != null && x > 0 ? x : 0)
   const handling = v(w.inbound) + v(w.outbound) + v(w.packaging)
   const storage = v(w.storagePerCbmDay) * cbm * v(w.days) * (1 + v(w.peak))
-  const sst = (handling + storage) * JD_RATES.sst
-  return { handling, storage, sst, cbm, total: handling + storage + sst }
+  const tax = sst ? (handling + storage) * JD_RATES.sst : 0
+  return { handling, storage, sst: tax, cbm, total: handling + storage + tax }
 }
 
 export type Zone = 'west' | 'westEast' | 'east'
@@ -243,11 +248,18 @@ export type MyInput = {
   /** Affiliate commission, 0–1. */
   affiliateRate: number
   /**
+   * Whether Malaysian SST is paid on TikTok's fees (8%), the shipping fee (6%)
+   * and JD's charges (6%). Brien, 13 Dec 2026: "We don't pay sst." The screen
+   * opens with it off; absent here means paid, as the rates are quoted.
+   */
+  sst?: boolean
+  /**
    * Brien, 13 Dec 2026: "For msia do we need to factor in sst?" Malaysian
    * sales tax charged at import, 0–1: 10% on wall art (headings 97.01, 49.11,
    * 44.14 are in neither the 5% list nor the exempt list of the Sales Tax
    * (Rate of Sales Tax) Order 2025, P.U.(A) 170/2025, and P.U.(A) 171/2025, in
-   * force 1 Jul 2025). Absent means none, as before.
+   * force 1 Jul 2025). Absent means none. Brien's CNY 580 per CBM freight is
+   * all inclusive, so the screen opens at 0.
    */
   importTax?: number | null
   /**
@@ -286,6 +298,8 @@ export type MyCosts = {
   bxp: boolean
   agency: number
   affiliateRate: number
+  /** Malaysian SST paid on TikTok's fees, shipping and JD. */
+  sst: boolean
 }
 
 const clamp01 = (x: number | null | undefined) => Math.min(1, Math.max(0, x ?? 0))
@@ -296,28 +310,39 @@ export function myCosts(input: MyInput): MyCosts | null {
   const base = input.cost * (1 + (input.agentFee ? 0.05 : 0)) * fx
   const { kg, volumetric, oversize } = chargeableKg(input.kg, input.dims)
   const cbm = cbmOf(input.dims)
-  const freight = input.freightOverride != null ? input.freightOverride : cbm * MY_RATES.freightSgdPerCbm * input.myrPerSgd
+  const freight =
+    input.freightOverride != null ? input.freightOverride : cbm * MY_RATES.freightCnyPerCbm * toMyr('CNY', input.myrPerSgd)
+  const paysSst = input.sst ?? true
   // Customs value is cost, insurance and freight: the supplier's price and the
   // sea freight. The agent's buying fee is not part of it. Sales tax is charged
   // on that value plus the duty.
   const cif = input.cost * fx + freight
   const duty = cif * clamp01(input.importDuty)
   const importTax = duty + (cif + duty) * clamp01(input.importTax)
-  const warehouse = input.warehouse ? warehouseCost(input.warehouse, input.stock ?? input.dims) : null
+  const warehouse = input.warehouse ? warehouseCost(input.warehouse, input.stock ?? input.dims, paysSst) : null
   const packing = warehouse?.total ?? 0
-  const jdSst = warehouse ? 1 + JD_RATES.sst : 1
+  const jdSst = warehouse && paysSst ? 1 + JD_RATES.sst : 1
+  const platformFee = feeOf(MY_RATES.platformFee, paysSst)
   const carton = (input.carton ?? 0) * jdSst
   const estimatedShipping = input.shippingOverride == null
   const shippingFee = estimatedShipping ? jntMyFee(kg, input.zone) : input.shippingOverride!
-  const sst = shippingFee * MY_RATES.shippingSst
+  const sst = paysSst ? shippingFee * MY_RATES.shippingSst : 0
   // TikTok: seller shipping = actual fee incl. SST − platform discount − what the buyer paid.
   const sellerShipping = input.freeShipping ? shippingFee + sst : sst
   const buyerShipping = input.freeShipping ? 0 : shippingFee
   const returnInspect = warehouse ? JD_RATES.returnInspect * jdSst : 0
   const returns =
-    Math.min(1, Math.max(0, input.returns ?? 0)) * (2 * (shippingFee + sst) + MY_RATES.platformFee + carton + returnInspect)
+    Math.min(1, Math.max(0, input.returns ?? 0)) * (2 * (shippingFee + sst) + platformFee + carton + returnInspect)
   const fixed =
-    base + freight + importTax + packing + carton + returns + sellerShipping + MY_RATES.platformFee + buyerShipping * MY_RATES.transaction
+    base +
+    freight +
+    importTax +
+    packing +
+    carton +
+    returns +
+    sellerShipping +
+    platformFee +
+    buyerShipping * feeOf(MY_RATES.transaction, paysSst)
   return {
     base,
     freight,
@@ -338,14 +363,32 @@ export function myCosts(input: MyInput): MyCosts | null {
     bxp: input.bxp,
     agency: input.agency ?? 0,
     affiliateRate: input.affiliateRate,
+    sst: paysSst,
+  }
+}
+
+/** A TikTok fee as quoted (8% SST included), or without the SST. */
+function feeOf(rate: number, sst: boolean): number {
+  return sst ? rate : rate / (1 + MY_RATES.feeSst)
+}
+
+/** TikTok's percentage rates and the support fee for these costs, with or without SST. */
+export function myFees(c: Pick<MyCosts, 'sst'>) {
+  return {
+    commissionNonBxp: feeOf(MY_RATES.commissionNonBxp, c.sst),
+    commissionBxp: feeOf(MY_RATES.commissionBxp, c.sst),
+    bxp: feeOf(MY_RATES.bxp, c.sst),
+    transaction: feeOf(MY_RATES.transaction, c.sst),
+    platformFee: feeOf(MY_RATES.platformFee, c.sst),
   }
 }
 
 /** The share of the item price TikTok, the agency and (when one sells) an affiliate take. */
-export function myRate(c: Pick<MyCosts, 'bxp' | 'agency' | 'affiliateRate'>, affiliate: boolean): number {
+export function myRate(c: Pick<MyCosts, 'bxp' | 'agency' | 'affiliateRate' | 'sst'>, affiliate: boolean): number {
+  const f = myFees(c)
   return (
-    (c.bxp ? MY_RATES.commissionBxp + MY_RATES.bxp : MY_RATES.commissionNonBxp) +
-    MY_RATES.transaction +
+    (c.bxp ? f.commissionBxp + f.bxp : f.commissionNonBxp) +
+    f.transaction +
     c.agency +
     (affiliate ? c.affiliateRate : 0)
   )
@@ -362,9 +405,10 @@ export type MyBreakdown = {
 }
 
 export function myBreakdown(price: number, c: MyCosts, affiliate: boolean): MyBreakdown {
-  const commission = price * (c.bxp ? MY_RATES.commissionBxp : MY_RATES.commissionNonBxp)
-  const bxpFee = c.bxp ? price * MY_RATES.bxp : 0
-  const transaction = (price + c.buyerShipping) * MY_RATES.transaction
+  const f = myFees(c)
+  const commission = price * (c.bxp ? f.commissionBxp : f.commissionNonBxp)
+  const bxpFee = c.bxp ? price * f.bxp : 0
+  const transaction = (price + c.buyerShipping) * f.transaction
   const agency = price * c.agency
   const aff = affiliate ? price * c.affiliateRate : 0
   const net =
@@ -372,7 +416,7 @@ export function myBreakdown(price: number, c: MyCosts, affiliate: boolean): MyBr
     commission -
     bxpFee -
     transaction -
-    MY_RATES.platformFee -
+    f.platformFee -
     agency -
     aff -
     c.base -
@@ -382,7 +426,7 @@ export function myBreakdown(price: number, c: MyCosts, affiliate: boolean): MyBr
     c.carton -
     c.returns -
     c.sellerShipping
-  return { commission, bxp: bxpFee, transaction, platform: MY_RATES.platformFee, agency, affiliate: aff, net }
+  return { commission, bxp: bxpFee, transaction, platform: f.platformFee, agency, affiliate: aff, net }
 }
 
 export function myNet(price: number, c: MyCosts, affiliate: boolean): number {

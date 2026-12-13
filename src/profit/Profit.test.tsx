@@ -155,27 +155,27 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(weight.value).toBe('5') // Brien: 5 kg as the default shipping weight
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
     // CN¥100 + 5% agent, 60 × 60 painting (5 kg carton), Peninsular, buyer pays shipping, JD as billed in
-    // November with the 10% peak surcharge, carton and padding RM4.84 + SST: RM78.85, plus 10% sales tax at
-    // import on the RM61.35 painting and RM4.39 freight (RM6.57): RM85.43 / (1 − 17.82% − 35%) = RM181.07.
+    // November with the 10% peak surcharge, carton and padding RM4.84, freight CN¥580 per CBM of carton (RM8.33),
+    // no SST (Brien: "We don't pay sst"): RM81.49 / (1 − 13% − 3.5% − 35%) = RM168.02.
     // See calc-my.test.ts for the working.
     expect(button(el, /^60×60$/).getAttribute('aria-pressed')).toBe('true')
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM182')
-    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('182')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM169')
+    expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('169')
     // The choice of market is remembered on this device.
     expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
   })
 
-  it('the agency switch takes iStoreISend’s 10%, and JD off drops its fees and its SST on the carton', async () => {
+  it('the agency switch takes iStoreISend’s 10%, and JD off drops its fees', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
     expect(el.querySelector('input[aria-label="Agency commission in percent"]')).toBeNull()
     await act(async () => button(el, /Agency commission/).click())
     expect((el.querySelector('input[aria-label="Agency commission in percent"]') as HTMLInputElement).value).toBe('10')
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM230') // RM85.43 / 37.18% = RM229.77
-    // Turning JD off takes out its RM3.13 and the 6% SST on the carton: RM82.01 / 37.18% = RM220.58.
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM212') // RM81.49 / 38.5% = RM211.66
+    // Turning JD off takes out its RM2.95: RM78.54 / 38.5% = RM203.99.
     await act(async () => button(el, /JD warehouse/).click())
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM221')
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM204')
   })
 
   it('a painting size fills in its carton, its price and the size JD stores it at', async () => {
@@ -187,19 +187,25 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(val('Carton box per painting in RM')).toBe('6.12')
     expect(val('Carton length in cm')).toBe('92.5')
     expect(val('Stored painting length in cm')).toBe('91')
-    // The 92.5 × 62.5 × 6 cm carton bills as 7 kg; with 10% import sales tax: RM89.62 / 47.18% = RM189.95.
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM190')
+    // The 92.5 × 62.5 × 6 cm carton bills as 7 kg: RM87.13 / 48.5% = RM179.66.
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM180')
   })
 
-  it('import sales tax is 10% by default and can be set to 0', async () => {
+  it('opens with no SST and no import tax, and both can be turned on', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
     const tax = el.querySelector('input[aria-label="Malaysian sales tax at import in percent"]') as HTMLInputElement
-    expect(tax.value).toBe('10')
+    expect(tax.value).toBe('0')
+    expect(el.textContent).not.toContain('Import duty + sales tax')
+    expect(button(el, /Malaysian SST/).textContent).toContain('not paid')
+    // SST on: TikTok's fees with 8%, 6% on shipping, JD and the carton: RM82.79 / 47.18% = RM175.48.
+    await act(async () => button(el, /Malaysian SST/).click())
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM176')
+    // Plus 10% sales tax at import on the RM61.35 painting and RM8.33 freight: RM89.76 / 47.18% = RM190.25.
+    await typeInto(tax, '10')
     expect(el.textContent).toContain('Import duty + sales tax')
-    await typeInto(tax, '0')
-    expect(button(el, /Host · 35% net/).textContent).toContain('RM168') // as before the tax: RM78.85 / 47.18%
+    expect(button(el, /Host · 35% net/).textContent).toContain('RM191')
   })
 })
 

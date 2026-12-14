@@ -90,6 +90,7 @@ export function Segmented({
   options,
   onPick,
   cols,
+  fit,
 }: {
   label: string
   value: string
@@ -97,13 +98,15 @@ export function Segmented({
   onPick: (v: string) => void
   /** Columns per row; more options than this wrap onto a second row rather than being cut short. */
   cols?: number
+  /** Size each choice to its text (at least a thumb wide) so the group can sit beside a field. */
+  fit?: boolean
 }) {
   return (
     <div>
       <span className="block text-xs text-muted mb-1">{label}</span>
       <div
         className="grid gap-1 p-1 rounded-xl bg-sunken border border-line2"
-        style={{ gridTemplateColumns: `repeat(${cols ?? options.length}, minmax(0, 1fr))` }}
+        style={{ gridTemplateColumns: fit ? `repeat(${options.length}, minmax(2.75rem, auto))` : `repeat(${cols ?? options.length}, minmax(0, 1fr))` }}
         role="group"
         aria-label={label}
       >
@@ -113,7 +116,7 @@ export function Segmented({
             type="button"
             aria-pressed={value === v}
             onClick={() => onPick(v)}
-            className={`min-h-9 rounded-lg text-sm truncate ${value === v ? 'bg-raised text-fg font-semibold border border-line' : 'text-faint'}`}
+            className={`min-h-9 rounded-lg text-sm truncate ${fit ? 'px-1.5' : ''} ${value === v ? 'bg-raised text-fg font-semibold border border-line' : 'text-faint'}`}
           >
             {text}
           </button>

@@ -168,6 +168,18 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     document.body.innerHTML = ''
   })
 
+  it('puts the currency on the same row as the supplier cost, in both markets (Brien, 14 Dec)', async () => {
+    const el = await mount()
+    const row = (label: string) => {
+      const input = el.querySelector(`input[aria-label="${label}"]`)!
+      const group = el.querySelector('[role="group"][aria-label="Currency"]')!
+      return input.closest('.grid') === group.parentElement!.parentElement
+    }
+    expect(row('Supplier cost per unit')).toBe(true)
+    await act(async () => button(el, /Malaysia/).click())
+    expect(row('Supplier cost per painting')).toBe(true)
+  })
+
   it('picks the market and the view with two small switches on one line', async () => {
     const el = await mount()
     const market = el.querySelector('[role="group"][aria-label="Market"]')!

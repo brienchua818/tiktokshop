@@ -309,15 +309,13 @@ export default function ProfitMY() {
       <div className="order-3 min-w-0 md:col-start-1 md:row-start-1 md:row-span-4">
         <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What one painting costs">
           <p className="text-xs font-semibold tracking-wide text-muted uppercase">What one painting costs</p>
-          <Field label="Supplier cost" suffix={f.currency}>
-            <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per painting" suffix />
-          </Field>
-          <Segmented
-            label="Currency"
-            value={f.currency}
-            options={[['CNY', 'CNY'], ['USD', 'USD'], ['SGD', 'SGD'], ['MYR', 'MYR']]}
-            onPick={(v) => set('currency', v as MyCurrency)}
-          />
+          {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+            <Field label="Supplier cost">
+              <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per painting" />
+            </Field>
+            <Segmented label="Currency" fit value={f.currency} options={[['CNY', 'CNY'], ['USD', 'USD'], ['SGD', 'SGD'], ['MYR', 'MYR']]} onPick={(v) => set('currency', v as MyCurrency)} />
+          </div>
           <Switch
             on={f.agentFee}
             label={f.agentFee ? '5% sourcing agent fee: added to the supplier cost' : '5% sourcing agent fee: off'}

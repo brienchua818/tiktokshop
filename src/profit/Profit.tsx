@@ -452,15 +452,13 @@ function CostCard({
   return (
     <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What it costs">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase">What it costs · per unit</p>
-      <Field label="Supplier cost" suffix={f.currency}>
-        <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" suffix />
-      </Field>
-      <Segmented
-        label="Currency"
-        value={f.currency}
-        options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]}
-        onPick={(v) => set('currency', v as Fields['currency'])}
-      />
+      {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+        <Field label="Supplier cost">
+          <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" />
+        </Field>
+        <Segmented label="Currency" fit value={f.currency} options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]} onPick={(v) => set('currency', v as Fields['currency'])} />
+      </div>
       <Switch
         on={f.agentFee}
         label={f.agentFee ? '5% agent fee: added to the supplier cost' : '5% agent fee: off, no agent on this buy'}

@@ -169,7 +169,7 @@ export const FREIGHT_NOTE =
 
 const pct = (x: number) => `${+(x * 100).toFixed(3)}%`
 
-/** What each column means, for the header tooltips and the legend. One list, so they cannot differ; rates read from RATES. */
+/** What each column means, for the header tooltips and the legend. One list, so they cannot differ; rates read from RATES each time a help text is read, so the sheet's rates show once they arrive. */
 export const COLUMN_HELP: {
   key: string
   label: string
@@ -180,7 +180,9 @@ export const COLUMN_HELP: {
     key: 'cost',
     label: 'Cost (S$)',
     short: 'Cost',
-    help: `Unit cost typed on the variation, converted to S$ at the Profit tab’s rates (US$1 = S$${RATES.fx.toFixed(2)}, S$1 = CN¥${RATES.cnyPerSgd.toFixed(2)}). “no cost” when none was typed. On the Total line it is the total cost: unit cost × net units, added up over the SKUs that have a cost.`,
+    get help() {
+      return `Unit cost typed on the variation, converted to S$ at the Profit tab’s rates (US$1 = S$${RATES.fx.toFixed(2)}, S$1 = CN¥${RATES.cnyPerSgd.toFixed(2)}). “no cost” when none was typed. On the Total line it is the total cost: unit cost × net units, added up over the SKUs that have a cost.`
+    },
   },
   {
     key: 'gross',
@@ -216,6 +218,8 @@ export const COLUMN_HELP: {
     key: 'profit',
     label: 'Profit* (S$)',
     short: 'Profit',
-    help: `As the Profit tab works it out when we host: price less ${pct(RATES.gst)} GST, commission ${pct(RATES.commission)}, LIVE Xtra ${pct(RATES.liveXtra)}, transaction ${pct(RATES.transaction)}, cashback ${pct(RATES.cashback)} (cap S$${RATES.cashbackCap}), and the cost plus ${pct(RATES.agent)} agent; each unit at the price it sold for. ${FREIGHT_NOTE}`,
+    get help() {
+      return `As the Profit tab works it out when we host: price less ${pct(RATES.gst)} GST, commission ${pct(RATES.commission)}, LIVE Xtra ${pct(RATES.liveXtra)}, transaction ${pct(RATES.transaction)}, cashback ${pct(RATES.cashback)} (cap S$${RATES.cashbackCap}), and the cost plus ${pct(RATES.agent)} agent; each unit at the price it sold for. ${FREIGHT_NOTE}`
+    },
   },
 ]

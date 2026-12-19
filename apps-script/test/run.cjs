@@ -25,7 +25,7 @@ const path = require('path')
 const os = require('os')
 
 const DIR = path.join(__dirname, '..')
-const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Factories.gs', 'FactoryTrips.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Sister.gs', 'Api.gs']
+const FILES = ['Config.gs', 'Errors.gs', 'Lock.gs', 'Sheet.gs', 'Export.gs', 'Factories.gs', 'FactoryTrips.gs', 'Product.gs', 'Auth.gs', 'TikTok.gs', 'Orders.gs', 'AutoDeploy.gs', 'WordPad.gs', 'OneOff.gs', 'Sister.gs', 'Rates.gs', 'Api.gs']
 
 const src = FILES.map((f) => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n')
 
@@ -15750,6 +15750,196 @@ console.log('\nword pad')
   gs.__resetFactoryMemo()
   CACHE.store = {}
   authState.props = {}
+}
+
+
+console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
+{
+  const L = (name) => gs.__lookup(name)
+  // Settings!A:B as the sheet held it on 19 Dec 2026, raw values.
+  const SETTINGS = [
+    ['SETTINGS  ·  every rate the calculator uses', ''], ['Gold cells are inputs.', ''], ['SETTING', 'VALUE'],
+    ['USD to SGD rate', 1.3], ['CNY per SGD (1 SGD buys this many CNY)', 5.2],
+    ['TikTok platform commission (Furniture, BXP)', 0.07085], ['LIVE Xtra package', 0.0327], ['Transaction fee', 0.0327],
+    ['BXP Coins Cashback fee', 0.0545], ['BXP Coins Cashback cap per item', 30], ['Affiliate commission', 0.17],
+    ['Affiliate commission - Streamer', 0.15], ['Affiliate commission - TAP', 0.17], ['Affiliate commission - TSP', 0.2],
+    ['Output GST on sale', 0.09], ['Minimum net margin, price S$100 and up', 0.35], ['RSP rounding', 'S$100+: ends in 8'],
+    ['Bulky furniture: small if CBM below', 0.4], ['Bulky furniture: medium if CBM below', 0.8],
+    ['Bulky delivery - small', 30], ['Bulky delivery - medium', 60], ['Bulky delivery - large', 90],
+    ['Sea freight per CBM', 4000 / 68], ['Agent fee on cost price', 0.05], ['Transport per piece (USD)', 10],
+    ['Minimum net margin, price under S$100', 0.35], ['Percentage deductions before the capped cashback', 0.30625],
+    ['Cashback fee = MIN(price x cashback %, cap).', ''], ['', ''],
+    ['J&T LAST-MILE (TikTok Shop SG Standard Delivery)', 'SELLER FEE'],
+    ['J&T: up to 1.00 kg', 2.03], ['J&T: up to 5.00 kg', 2.87], ['J&T: up to 10.00 kg', 3.38],
+    ['J&T: up to 20.00 kg', 5.42], ['J&T: up to 30.00 kg', 10],
+  ]
+  const rows = () => SETTINGS.map((r) => r.slice())
+  const setRows = (fn) => gs.__setFn('readRatesSheetRows_', fn)
+  const origRows = gs.__lookup('readRatesSheetRows_')
+  const origLog = gs.__lookup('logEvent_'), origWarn = gs.__lookup('warn_')
+  let logs = [], warns = [], reads = 0
+  gs.__setFn('logEvent_', function (actor, action, shop, detail, result) { logs.push([action, detail, result]) })
+  gs.__setFn('warn_', function (code, detail) { warns.push([code, detail]) })
+  const fresh = () => { CACHE.store = {}; logs = []; warns = []; reads = 0 }
+
+  check('every rate is read from the sheet, raw: 7.085% stays 0.07085, not the 7.09% it shows', () => {
+    const p = L('parseRatesRows_')(rows())
+    eq(p.problems, [])
+    eq(p.values, L('RATES_DEFAULTS'), 'the sheet today equals the code defaults')
+    eq(p.values.commission, 0.07085)
+  })
+
+  check('rows are found by label, so a row inserted above shifts nothing', () => {
+    const r = rows(); r.splice(4, 0, ['MYR per SGD', 3.4], ['', ''])
+    r.find((x) => x[0] === 'USD to SGD rate')[1] = 1.32
+    const p = L('parseRatesRows_')(r)
+    eq([p.problems, p.values.fx, p.values.cnyPerSgd, p.values.commission], [[], 1.32, 5.2, 0.07085])
+  })
+
+  check('a rate out of range or missing is a problem, and keeps the last good value, else the default', () => {
+    const r = rows().filter((x) => x[0] !== 'Transaction fee')
+    r.find((x) => x[0] === 'USD to SGD rate')[1] = 130 // a typo: 130 for 1.30
+    const p = L('parseRatesRows_')(r)
+    eq(p.problems.length, 2)
+    eq(/fx: 130 is outside 0.5 to 3/.test(p.problems.join()), true, p.problems.join())
+    eq(/transaction: no row/.test(p.problems.join()), true)
+    const withGood = L('mergeRates_')(p, Object.assign({}, L('RATES_DEFAULTS'), { fx: 1.31, transaction: 0.03 }))
+    eq([withGood.rates.fx, withGood.rates.transaction, withGood.source], [1.31, 0.03, 'cache'])
+    const noGood = L('mergeRates_')(p, null)
+    eq([noGood.rates.fx, noGood.rates.transaction, noGood.source], [1.3, 0.0327, 'default'])
+    eq(L('mergeRates_')(L('parseRatesRows_')(rows()), null).source, 'sheet')
+  })
+
+  check('readRates_: one sheet read per ten minutes, and a changed rate is one Log row', () => {
+    fresh()
+    setRows(() => { reads++; return rows() })
+    const a = L('readRates_')()
+    eq([a.source, a.warnings, a.rates.fx, reads, logs.length, warns.length], ['sheet', [], 1.3, 1, 0, 0])
+    eq(CACHE.ttl['rates:v1:merged'], 600)
+    eq(CACHE.ttl['rates:v2:good'], 21600)
+    L('readRates_')()
+    eq(reads, 1, 'served from the cache')
+    // The owner changes fx; the cached answer expires.
+    delete CACHE.store['rates:v1:merged']
+    setRows(() => { reads++; const r = rows(); r[3][1] = 1.32; return r })
+    const b = L('readRates_')()
+    eq([b.rates.fx, b.source], [1.32, 'sheet'])
+    eq(logs, [['rates', 'rates: fx 1.3 -> 1.32', 'ok']])
+    delete CACHE.store['rates:v1:merged']
+    L('readRates_')()
+    eq(logs.length, 1, 'unchanged: no second row')
+  })
+
+  check('affiliate is the row labelled exactly so, wherever the Streamer/TAP/TSP rows sit', () => {
+    const r = rows()
+    const base = r.findIndex((x) => x[0] === 'Affiliate commission')
+    const [baseRow] = r.splice(base, 1)
+    r.push(baseRow) // sorted below its three variants
+    eq(L('parseRatesRows_')(r).values.affiliate, 0.17)
+    const noBase = rows().filter((x) => x[0] !== 'Affiliate commission')
+    const p = L('parseRatesRows_')(noBase)
+    eq([p.values.affiliate, /affiliate: no row/.test(p.problems.join())], [undefined, true], 'never 0.15 or 0.20 by row order')
+  })
+
+  check('a prefix label that two rows start with is a problem, not a guess by row order', () => {
+    const r = rows()
+    r.find((x) => x[0] === 'Transaction fee')[0] = 'Transaction fee (TikTok)'
+    r.push(['Transaction fee (old)', 0.03])
+    const p = L('parseRatesRows_')(r)
+    eq([p.values.transaction, /transaction: 2 rows start with/.test(p.problems.join())], [undefined, true])
+    const one = rows(); one.find((x) => x[0] === 'Transaction fee')[0] = 'Transaction fee (TikTok)'
+    eq(L('parseRatesRows_')(one).values.transaction, 0.0327, 'a single row that starts with the label still matches')
+  })
+
+  check('J&T card and bulky thresholds and fees come from the sheet too', () => {
+    const r = rows()
+    r.find((x) => x[0] === 'J&T: up to 5.00 kg')[1] = 3.1
+    r.find((x) => x[0] === 'Bulky furniture: small if CBM below')[1] = 0.5
+    r.find((x) => x[0] === 'Bulky delivery - large')[1] = 120
+    const p = L('parseRatesRows_')(r)
+    eq([p.problems, p.values.jnt5, p.values.bulkySmallBelow, p.values.bulkyLarge, p.values.jntHeavy], [[], 3.1, 0.5, 120, 10])
+  })
+
+  check('readRates_: defaults served on a cold cache are never stored as last good, so later answers still say default', () => {
+    fresh()
+    setRows(() => { throw new Error('timeout') })
+    eq(L('readRates_')().source, 'default')
+    eq(CACHE.store['rates:v2:good'], undefined, 'nothing read from the sheet, nothing kept')
+    delete CACHE.store['rates:v1:merged']
+    eq(L('readRates_')().source, 'default', 'not "cache" ten minutes later')
+  })
+
+  check('readRates_: a held-over value expires six hours after it was read, however often it is rewritten', () => {
+    fresh()
+    const realNow = Date.now
+    let t = Date.UTC(2026, 11, 19, 0, 0, 0)
+    Date.now = () => t
+    try {
+      setRows(() => { const r = rows(); r[3][1] = 1.32; return r })
+      L('readRates_')()
+      setRows(() => { const r = rows(); r[3][1] = 'oops'; return r })
+      for (let i = 1; i <= 35; i++) { // every ten minutes for 5 h 50 min
+        t += 600000; delete CACHE.store['rates:v1:merged']
+        const a = L('readRates_')()
+        eq([a.rates.fx, a.source], [1.32, 'cache'])
+      }
+      t += 20 * 60000; delete CACHE.store['rates:v1:merged']
+      const late = L('readRates_')()
+      eq([late.rates.fx, late.source], [1.3, 'default'], 'six hours on, the built-in figure, said so')
+    } finally { Date.now = realNow }
+  })
+
+  check('readRates_: a cache eviction does not log a change the sheet never made', () => {
+    fresh()
+    setRows(() => { const r = rows(); r[3][1] = 1.32; return r })
+    L('readRates_')()
+    eq(logs.length, 0, 'first read: nothing to compare with')
+    CACHE.store = {} // evicted
+    L('readRates_')()
+    eq(logs.length, 0, 'fx is still 1.32 on the sheet: no "1.3 -> 1.32" row')
+  })
+
+  check('readRates_: a bad value warns once (TS-RAT-01) and keeps the last good value', () => {
+    fresh()
+    setRows(() => rows())
+    L('readRates_')()
+    delete CACHE.store['rates:v1:merged']
+    setRows(() => { const r = rows(); r[4][1] = 'five'; return r })
+    const a = L('readRates_')()
+    eq([a.source, a.rates.cnyPerSgd, warns.length, warns[0][0]], ['cache', 5.2, 1, 'TS-RAT-01'])
+    eq(a.warnings, ['cnyPerSgd: not a number (five)'])
+    delete CACHE.store['rates:v1:merged']
+    L('readRates_')()
+    eq(warns.length, 1, 'the same problem is not logged again')
+  })
+
+  check('readRates_: an unreadable sheet serves the defaults (TS-RAT-02) and never throws', () => {
+    fresh()
+    setRows(() => { throw new Error('You do not have permission') })
+    const a = L('readRates_')()
+    eq([a.source, a.rates, warns.map((w) => w[0])], ['default', L('RATES_DEFAULTS'), ['TS-RAT-02']])
+    eq(/could not be read: You do not have permission/.test(a.warnings[0]), true)
+  })
+
+  check('API: rates is answered with no sign-in; nothing else became anonymous', () => {
+    fresh()
+    setRows(() => rows())
+    const out = JSON.parse(gs.handle_({ parameter: { action: 'rates' } }, 'GET').text)
+    eq([out._status, out.source, out.rates.cashbackCap, typeof out.asOf], [undefined, 'sheet', 30, 'string'])
+    eq(JSON.stringify(out).indexOf(L('RATES_SHEET_ID')), -1, 'the sheet id never leaves the backend')
+    eq(Object.keys(L('ANONYMOUS_ACTIONS')).sort(), ['ping', 'rates'])
+    eq(gs.OPEN_ACTIONS.rates, undefined)
+    eq(gs.WRITE_ACTIONS.rates, undefined)
+    for (const action of ['skus', 'listings', 'users', 'factories', 'orderSummary']) {
+      const r = JSON.parse(gs.handle_({ parameter: { action } }, 'GET').text)
+      eq(r._status, 401, action + ' still needs sign-in')
+    }
+  })
+
+  setRows(origRows)
+  gs.__setFn('logEvent_', origLog)
+  gs.__setFn('warn_', origWarn)
+  CACHE.store = {}
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed\n')

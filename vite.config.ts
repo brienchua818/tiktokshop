@@ -52,8 +52,8 @@ export default defineConfig({
       registerType: 'prompt',
       injectRegister: null,
       manifest: {
-        name: 'TikShop',
-        short_name: 'TikShop',
+        name: 'Livestream Buddy',
+        short_name: 'Live Buddy',
         description: 'Live listing and orders for TikTok Shop',
         theme_color: '#0f0f0f',
         // The splash background (29 Nov), so Android's own splash matches it.

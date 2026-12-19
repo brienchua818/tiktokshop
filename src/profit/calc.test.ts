@@ -196,3 +196,40 @@ describe('verdict', () => {
     expect(verdict(10, -1)).toBe('loss')
   })
 })
+
+describe('injected rates (the sheet is the master, 19 Dec 2026)', () => {
+  it('every function reads the rates in force, and setRates(null) restores the defaults', async () => {
+    const { setRates, DEFAULT_RATES } = await import('./calc')
+    const input: CostInput = { cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt', dims: [20, 10, 5] }
+    try {
+      // The sheet's QUICK PRICE, set to CNY 52 (carton 20x10x5, 5 kg, J&T) with the agent fee, read 19 Dec: base S$10.50, total S$13.43, list S$35.88.
+      const c = unitCosts({ ...input, agentFee: true })!
+      expect(c.base).toBeCloseTo(10.5, 10)
+      expect(+c.total.toFixed(2)).toBe(13.43)
+      expect(targetPrice(c.total, false)).toBe(35.88)
+      setRates({ ...DEFAULT_RATES, cnyPerSgd: 5, gst: 0 })
+      expect(toSgd('CNY')).toBe(0.2)
+      expect(unitCosts({ ...input, agentFee: true })!.base).toBeCloseTo(10.92, 10)
+      expect(netProfit(100, 0, false)).toBeCloseTo(100 - 100 * (0.07085 + 0.0327 + 0.0327) - 5.45, 10)
+      setRates({ fx: Number.NaN })
+      expect(RATES.fx).toBe(1.3)
+      expect(RATES.gst).toBe(0.09)
+    } finally {
+      setRates(null)
+    }
+    expect({ ...RATES }).toEqual({ ...DEFAULT_RATES })
+  })
+
+  it('the J&T card and the bulky thresholds and fees follow the rates too', async () => {
+    const { setRates, DEFAULT_RATES, jntFee, bulkyFee } = await import('./calc')
+    expect([jntFee(1), jntFee(5), jntFee(10), jntFee(20), jntFee(25)]).toEqual([2.03, 2.87, 3.38, 5.42, 10])
+    expect([bulkyFee(0.39), bulkyFee(0.4), bulkyFee(0.79), bulkyFee(0.8)]).toEqual([30, 60, 60, 90])
+    try {
+      setRates({ ...DEFAULT_RATES, jnt5: 3.1, jntHeavy: 12, bulkySmallBelow: 0.5, bulkyLarge: 120 })
+      expect([jntFee(4), jntFee(25)]).toEqual([3.1, 12])
+      expect([bulkyFee(0.45), bulkyFee(0.9)]).toEqual([30, 120])
+    } finally {
+      setRates(null)
+    }
+  })
+})

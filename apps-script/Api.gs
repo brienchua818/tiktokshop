@@ -4,8 +4,8 @@
  * Same shape as Sheldon Delivery API — `?action=` routing, LockService around
  * writes — so the two projects read alike.
  *
- * Every action except `ping` requires a verified Google identity AND an
- * approved role. Authentication proves who someone is; the allowlist decides
+ * Every action except those in ANONYMOUS_ACTIONS (`ping`, `rates`) requires a
+ * verified Google identity AND an approved role. Authentication proves who someone is; the allowlist decides
  * whether they may act. Conflating the two is how an app that pushes to live
  * shops ends up open to anyone with a Google account.
  */
@@ -126,6 +126,15 @@ var WRITE_ACTIONS = {
 /** Actions callable without an approved role. */
 var OPEN_ACTIONS = { ping: 1, whoami: 1 };
 
+/**
+ * Actions answered with no sign-in at all, before any credential is read.
+ * Exactly these two, and each discloses nothing: `ping` names the build of a
+ * public repository, `rates` the profit rates (Rates.gs), which the public
+ * Profit Slider page needs and which are not sensitive. Nothing that reads
+ * the data sheet, a supplier cost or TikTok belongs here.
+ */
+var ANONYMOUS_ACTIONS = { ping: 1, rates: 1 };
+
 function handle_(e, method) {
   var action = (e && e.parameter && e.parameter.action) || 'ping';
   var body = {};
@@ -168,6 +177,11 @@ function handle_(e, method) {
       build: typeof BACKEND_BUILD === 'string' ? BACKEND_BUILD : 'unstamped',
       time: new Date().toISOString()
     });
+
+    // The profit rates from the master sheet (Rates.gs), for this app's Profit
+    // tab and the public Profit Slider. Unauthenticated on purpose, like ping:
+    // the slider page has no sign-in, and the rates disclose nothing.
+    if (action === 'rates' && ANONYMOUS_ACTIONS.rates) return json_(readRates_());
 
     // Identity: a session this backend issued, or failing that a Google ID
     // token verified against Google — never a claim the caller simply asserts.

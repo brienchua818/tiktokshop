@@ -2806,6 +2806,11 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'cost')) {
         localStorage.setItem('tikshop.shop', 'HZ')
         localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
         localStorage.setItem('tikshop.skin', s)
+        // This phone has already answered "Is this cost in SGD, USD or CNY?"
+        // (asked once per phone since 10 Dec; the guard check covers the
+        // question itself). Without this the save waits behind the question
+        // and this check reported a dead save button.
+        localStorage.setItem('tikshop:cost-currency-chosen', '1')
       }, [session, look])
       const page = await context.newPage()
       try {

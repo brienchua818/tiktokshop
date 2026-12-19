@@ -175,7 +175,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (user: Me) => void 
     <div className="min-h-screen flex items-center justify-center bg-ink px-4">
       <div className="w-full max-w-sm bg-surface border border-line rounded-2xl p-8 space-y-6">
         <div className="text-center space-y-1">
-          <p className="text-accent font-bold text-2xl tracking-tight">TikShop</p>
+          <p className="text-accent font-bold text-2xl tracking-tight">Livestream Buddy</p>
           <p className="text-xs text-faint">
             Live listing for HOUZE, Table Matters and Painting Matters
           </p>

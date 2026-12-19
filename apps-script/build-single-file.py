@@ -55,6 +55,7 @@ ORDER = [
     'WordPad.gs',
     'OneOff.gs',
     'Sister.gs',
+    'Rates.gs',
     'Api.gs',
 ]
 

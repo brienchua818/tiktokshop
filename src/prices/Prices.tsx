@@ -1,4 +1,5 @@
 import { RATES, listPrice, unitCosts } from '../profit/calc'
+import { useRates } from '../profit/rates'
 
 /**
  * Prices: a price-break table for the India livestream.
@@ -27,7 +28,15 @@ export const COSTS: readonly number[] = [
     ...EXTRA_COSTS,
   ]),
 ].sort((a, b) => a - b)
-export const MARGINS = [0.3, 0.35, 0.4] as const
+/**
+ * The three margin columns: the sheet's target net margin in the middle, five
+ * points either side (30%, 35%, 40% at today's 35%). Follows Settings, so the
+ * target column is always there and always marked.
+ */
+export function margins(target = RATES.target): [number, number, number] {
+  const r = (m: number) => Math.round(m * 1e4) / 1e4
+  return [r(target - 0.05), r(target), r(target + 0.05)]
+}
 
 export type PriceRow = { cost: number; landed: number; prices: (number | null)[] }
 
@@ -36,23 +45,25 @@ export function priceRows(): PriceRow[] {
   for (const cost of COSTS) {
     const c = unitCosts({ cost, currency: 'USD', cbm: ASSUME.cbm, kg: ASSUME.kg, delivery: 'jnt' })
     if (!c) continue
-    rows.push({ cost, landed: c.total, prices: MARGINS.map((m) => listPrice(c.total, m, false)) })
+    rows.push({ cost, landed: c.total, prices: margins().map((m) => listPrice(c.total, m, false)) })
   }
   return rows
 }
 
 const money = (n: number) => n.toFixed(2)
-const pct = (m: number) => `${Math.round(m * 100)}%`
+const pct = (m: number) => `${+(m * 100).toFixed(2)}%`
 
 export default function Prices() {
+  useRates() // re-render when the sheet's rates arrive or change
   const rows = priceRows()
-  const target = MARGINS.findIndex((m) => Math.abs(m - RATES.target) < 1e-9)
+  const cols = margins()
+  const target = 1
   return (
     <div className="flex flex-col gap-3 pb-2">
       <section className="bg-raised border border-line2 rounded-xl p-3">
         <h1 className="text-base font-semibold text-fg">Price breaks</h1>
         <p className="mt-1 text-xs text-muted leading-relaxed">
-          TikTok selling price (S$) for each supplier cost, at 30%, 35% and 40% net margin.
+          TikTok selling price (S$) for each supplier cost, at {pct(cols[0])}, {pct(cols[1])} and {pct(cols[2])} net margin.
           Assumes J&amp;T at {ASSUME.kg} kg, {ASSUME.cbm} CBM sea freight, no affiliate. Prices round up
           to the next .88, so each one makes at least its margin.
         </p>
@@ -64,7 +75,7 @@ export default function Prices() {
             <tr>
               <th scope="col" className="text-left font-semibold px-3 py-2">Cost US$</th>
               <th scope="col" className="text-right font-semibold px-2 py-2">Landed S$</th>
-              {MARGINS.map((m, i) => (
+              {cols.map((m, i) => (
                 <th
                   key={m}
                   scope="col"
@@ -96,7 +107,7 @@ export default function Prices() {
         </table>
       </div>
       <p className="text-[11px] text-faint px-1">
-        Landed = supplier cost + 5% agent at S$1.30 per US$, plus sea freight and J&amp;T. Same maths as the Profit tab.
+        Landed = supplier cost + {pct(RATES.agent)} agent at S${RATES.fx} per US$, plus sea freight and J&amp;T. Same maths as the Profit tab.
       </p>
     </div>
   )

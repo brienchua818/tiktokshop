@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import Prices, { priceRows } from './Prices'
-import { exactPrice } from '../profit/calc'
+import { DEFAULT_RATES, exactPrice, setRates } from '../profit/calc'
 
 describe('price breaks', () => {
   const rows = priceRows()
@@ -52,5 +52,22 @@ describe('price breaks', () => {
     expect(el.querySelectorAll('tbody tr')).toHaveLength(72)
     const seven = [...el.querySelectorAll('tbody tr')].find((r) => r.querySelector('th')?.textContent === '7.00')!
     expect([...seven.querySelectorAll('td')].map((t) => t.textContent).slice(1)).toEqual(['30.88', '34.88', '39.88'])
+  })
+
+  it('follows the sheet: target column, its mark and the footnote move with the rates', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setRates({ ...DEFAULT_RATES, target: 0.4, agent: 0.06, fx: 1.32 })
+    try {
+      const el = document.createElement('div')
+      document.body.appendChild(el)
+      await act(async () => createRoot(el).render(<Prices />))
+      const heads = [...el.querySelectorAll('thead th')]
+      expect(heads.map((t) => t.textContent)).toEqual(['Cost US$', 'Landed S$', '35%', '40%', '45%'])
+      expect(heads[3]!.className).toContain('text-accent')
+      expect(el.textContent).toContain('at 35%, 40% and 45% net margin')
+      expect(el.textContent).toContain('supplier cost + 6% agent at S$1.32 per US$')
+    } finally {
+      setRates(DEFAULT_RATES)
+    }
   })
 })

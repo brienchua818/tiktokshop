@@ -196,3 +196,27 @@ describe('verdict', () => {
     expect(verdict(10, -1)).toBe('loss')
   })
 })
+
+describe('injected rates (the sheet is the master, 19 Dec 2026)', () => {
+  it('every function reads the rates in force, and setRates(null) restores the defaults', async () => {
+    const { setRates, DEFAULT_RATES } = await import('./calc')
+    const input: CostInput = { cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt', dims: [20, 10, 5] }
+    try {
+      // The sheet's QUICK PRICE, set to CNY 52 (carton 20x10x5, 5 kg, J&T) with the agent fee, read 19 Dec: base S$10.50, total S$13.43, list S$35.88.
+      const c = unitCosts({ ...input, agentFee: true })!
+      expect(c.base).toBeCloseTo(10.5, 10)
+      expect(+c.total.toFixed(2)).toBe(13.43)
+      expect(targetPrice(c.total, false)).toBe(35.88)
+      setRates({ ...DEFAULT_RATES, cnyPerSgd: 5, gst: 0 })
+      expect(toSgd('CNY')).toBe(0.2)
+      expect(unitCosts({ ...input, agentFee: true })!.base).toBeCloseTo(10.92, 10)
+      expect(netProfit(100, 0, false)).toBeCloseTo(100 - 100 * (0.07085 + 0.0327 + 0.0327) - 5.45, 10)
+      setRates({ fx: Number.NaN })
+      expect(RATES.fx).toBe(1.3)
+      expect(RATES.gst).toBe(0.09)
+    } finally {
+      setRates(null)
+    }
+    expect({ ...RATES }).toEqual({ ...DEFAULT_RATES })
+  })
+})

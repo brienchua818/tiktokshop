@@ -31,6 +31,7 @@
  *   AUDIT_PORT=4179 node tools/ui-audit.mjs   serve on another port (default 4178)
  *   AUDIT_ONLY=repeat node tools/ui-audit.mjs  only the "Same" name check
  *   AUDIT_ONLY=cny node tools/ui-audit.mjs     only the CNY cost currency check (CNY_SHOTS=<dir> for screenshots)
+ *   AUDIT_ONLY=rates node tools/ui-audit.mjs   only the Profit tab's rates line (RATES_SHOTS=<dir> for screenshots)
  *   AUDIT_ONLY=factory node tools/ui-audit.mjs only the Export by factory chips and progress
  *   AUDIT_ONLY=trips node tools/ui-audit.mjs   only Factories & trips, the letter editor, Set active and the listing factory chips (TRIPS_SHOTS=<dir> for screenshots)
  *   AUDIT_ONLY=guard node tools/ui-audit.mjs   only the cost currency question and mixed-currency warning (GUARD_SHOTS=<dir>)
@@ -404,6 +405,11 @@ REPLIES.exportBatchStatus = { batch: AUDIT_BATCH_FINISHED }
 REPLIES.queueFactoryExports = auditBatch([auditJob(0, 'Natural Fibres + Marble Supplier', 'queued'), auditJob(1, 'Unassigned', 'queued')])
 REPLIES.runNextExportJob = { state: 'empty', batch: AUDIT_BATCH_FINISHED }
 REPLIES.retryExportJobs = AUDIT_BATCH_FINISHED
+// The profit rates from the Profit Calculator sheet (Rates.gs), answered without sign-in.
+REPLIES.rates = {
+  rates: { fx: 1.3, cnyPerSgd: 5.2, agent: 0.05, freightPerCbm: 4000 / 68, commission: 0.07085, liveXtra: 0.0327, transaction: 0.0327, cashback: 0.0545, cashbackCap: 30, affiliate: 0.17, gst: 0.09, target: 0.35, targetLow: 0.35 },
+  asOf: '2026-12-19T09:30:00.000Z', source: 'sheet', warnings: [],
+}
 
 /**
  * A mock's answer. Most are fixed; a few (hideListings) answer from what the
@@ -4764,6 +4770,111 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
           console.log(`ok   ${label}: long press ticks one, select 3, one hide call, Undo in one call, drag (mouse and touch) kept on this phone only and after a reload, sort by title`)
         }
         await context.close()
+      }
+    }
+  }
+}
+
+/**
+ * The Profit tab's rates line (owner decision, 19 Dec 2026: the Profit
+ * Calculator sheet is the master for rates). With the sheet's answer it reads
+ * "Rates from the Profit Calculator sheet · updated <time>" and a US$ cost is
+ * converted at the sheet's fx (1.32 here, not the built-in 1.3); with an answer
+ * that fell back to built-in figures it shows the warning chip. On the
+ * narrowest phone and a common one, both looks, both themes: the line and chip
+ * stay on screen with nothing spilling. RATES_SHOTS=<dir> saves iPhone 15
+ * Studio dark at deviceScaleFactor 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'rates')) {
+  const RATES_SHOTS = process.env.RATES_SHOTS || ''
+  if (RATES_SHOTS) fs.mkdirSync(RATES_SHOTS, { recursive: true })
+  const devices = [
+    { name: 'iPhone SE 320', width: 320, height: 640 },
+    { name: 'iPhone 15', width: 393, height: 852 },
+  ]
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'light']) {
+      for (const device of devices) {
+        for (const mode of ['sheet', 'default']) {
+          const label = `rates ${look}/${theme}/${device.name}/${mode}`
+          const issues = []
+          const asked = []
+          const shot = RATES_SHOTS && look === 'studio' && theme === 'dark' && device.name === 'iPhone 15'
+          const context = await browser.newContext({
+            viewport: { width: device.width, height: device.height },
+            deviceScaleFactor: shot ? 2 : 1,
+            hasTouch: true,
+            isMobile: true,
+            colorScheme: theme,
+          })
+          await context.route('**script.google.com/**', (route) => {
+            const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+            asked.push(`${route.request().method()} ${action}`)
+            let body = REPLIES[action]
+            if (action === 'rates') {
+              body = mode === 'sheet'
+                ? { ...REPLIES.rates, rates: { ...REPLIES.rates.rates, fx: 1.32 } }
+                : { ...REPLIES.rates, source: 'default', warnings: ['the Profit Calculator sheet could not be read: audit'] }
+            }
+            route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+          })
+          await context.addInitScript(([tok, s, m]) => {
+            localStorage.setItem('tikshop.session', tok)
+            localStorage.setItem('tikshop.shop', 'HZ')
+            localStorage.setItem('tikshop.skin', s)
+            localStorage.setItem('tikshop.theme', m)
+          }, [session, look, theme])
+          const page = await context.newPage()
+          try {
+            await page.goto(`http://localhost:${PORT}/profit`, { waitUntil: 'networkidle' })
+            await page.waitForTimeout(400)
+            if (!asked.includes('GET rates')) issues.push(`the app never asked for rates by GET (asked: ${asked.join(', ')})`)
+            const line = page.locator('[aria-label="Rates source"]').first()
+            if (!(await line.count())) issues.push('no rates line on the Profit tab')
+            else {
+              const src = await line.getAttribute('data-rates-source')
+              if (src !== mode) issues.push(`the line says source ${src}, not ${mode}`)
+              const text = (await line.textContent()) || ''
+              if (!text.startsWith('Rates from the Profit Calculator sheet · updated 19 Dec, 17:30')) issues.push(`the line reads ${JSON.stringify(text)}`)
+              const chip = /Some rates built-in/.test(text)
+              if (mode === 'default' && !chip) issues.push('no warning chip when rates fell back to built-in figures')
+              if (mode === 'sheet' && chip) issues.push('a warning chip on the sheet’s own rates')
+              if (mode === 'sheet' && !(await page.getByText('US$1 = S$1.32').count())) issues.push('the cost is not converted at the sheet’s fx 1.32')
+              await line.scrollIntoViewIfNeeded()
+              const geo = await line.evaluate((el, vw) => {
+                const r = el.getBoundingClientRect()
+                const kids = [...el.querySelectorAll('span')].map((k) => {
+                  const kr = k.getBoundingClientRect()
+                  return { text: k.textContent.trim().slice(0, 40), left: kr.left, right: kr.right, spill: k.scrollWidth - k.clientWidth, clipped: getComputedStyle(k).textOverflow === 'ellipsis' }
+                })
+                return { left: r.left, right: r.right, vw, pageScroll: document.documentElement.scrollWidth - vw, kids }
+              }, device.width)
+              if (geo.left < 0 || geo.right > geo.vw + 0.5) issues.push(`the rates line runs off the screen: ${Math.round(geo.left)}..${Math.round(geo.right)} of ${geo.vw}px`)
+              if (geo.pageScroll > 0) issues.push(`the page scrolls sideways by ${geo.pageScroll}px`)
+              for (const k of geo.kids) {
+                if (k.right > geo.vw + 0.5) issues.push(`"${k.text}" runs off the screen to ${Math.round(k.right)}px`)
+                if (k.spill > 0 && !k.clipped) issues.push(`"${k.text}" spills its box by ${k.spill}px`)
+              }
+              if (shot) {
+                await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+                await page.waitForTimeout(250)
+                const file = `${RATES_SHOTS}/profit-rates-${mode}-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`
+                await page.screenshot({ path: file })
+                console.log(`     screenshot ${file}`)
+              }
+            }
+          } catch (e) {
+            issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+          }
+          if (issues.length) {
+            failures += issues.length
+            console.log(`FAIL ${label}`)
+            issues.forEach((i) => console.log(`       ${i}`))
+          } else {
+            console.log(`ok   ${label}: the rates line says where the rates came from, fits, and the tab uses them`)
+          }
+          await context.close()
+        }
       }
     }
   }

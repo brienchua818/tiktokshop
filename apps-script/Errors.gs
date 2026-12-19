@@ -18,7 +18,7 @@
  * Areas: API (routing, roles, client reports), AUTH (sign-in), CFG (configuration), DEP
  * (self-deploy from GitHub), EXP
  * (exports), LCK (locking), ORD (orders), PRC (price changes), PRD (products
- * and variations), SEQ (identifier reservation), SHT (spreadsheet), STK (stock
+ * and variations), RAT (profit rates from the Profit Calculator sheet), SEQ (identifier reservation), SHT (spreadsheet), STK (stock
  * changes), TRP (factory trips: per-trip letter maps and listing locks), SIS (sister deploy of the Scheduler and the AWB Generator), TT (TikTok
  * API transport and tokens), WPD (the word pad). UNC is reserved for the
  * one case that has no code: an error the runtime raised that this code did not

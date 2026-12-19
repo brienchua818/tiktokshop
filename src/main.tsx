@@ -7,6 +7,7 @@ import './index.css'
 import { applySkin, readSkin } from './lib/skin'
 import { installRotationReset } from './lib/rotation'
 import VersionLabel from './ui/VersionLabel'
+import { startRates } from './profit/rates'
 
 // Before the first paint, so a Studio phone never flashes the Classic look.
 applySkin(readSkin())
@@ -23,6 +24,11 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
 // never lifted), once at the turn and once after it settles, and scrolls any
 // sideways offset back to the left edge. See lib/rotation.ts.
 installRotationReset()
+
+// The profit rates from the Profit Calculator sheet (owner decision, 19 Dec):
+// this phone's last good copy at once, the backend's on start and every ten
+// minutes. Never in the way: until an answer arrives the built-in rates stand.
+startRates()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('No #root element to mount into.')

@@ -13,15 +13,18 @@ import {
   type Costs,
   type Verdict,
 } from './calc'
+import { useRates, type RatesState } from './rates'
 
 /**
  * Profit: drag the selling price and read both sellers' profit.
  *
  * Brien, 1 Dec 2026: the India livestream's QUICK PRICE sheet as a slider,
  * inside the app. Everything is worked out on the phone from what is typed
- * here — no backend call, no TikTok call, no Sheet read — so this tab cannot
- * slow or break listing, orders or the push queue. The maths is in calc.ts,
- * checked against the sheet.
+ * here, at the rates the Profit Calculator sheet's Settings tab holds
+ * (src/profit/rates.ts fetches them in the background; until then, and
+ * whenever that fails, the last good copy or the built-in figures stand), so
+ * this tab cannot slow or break listing, orders or the push queue. The maths
+ * is in calc.ts, checked against the sheet.
  *
  * Supplier costs are typed, never stored centrally: the inputs are kept on
  * this device only, like the theme choice.
@@ -118,6 +121,8 @@ export default function Profit() {
   const [price, setPriceState] = useState<number | null>(saved.price)
   const [priceText, setPriceText] = useState(saved.price != null ? saved.price.toFixed(2) : '')
   const typing = useRef(false)
+  // Re-renders this tab when the sheet's rates arrive or change; calc.ts reads them.
+  const rs = useRates()
 
   const input: CostInput = {
     cost: num(f.cost),
@@ -142,7 +147,7 @@ export default function Profit() {
       affEven: listPrice(costs.total, 0, true),
       aff: targetPrice(costs.total, true),
     }
-  }, [costs?.total]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [costs?.total, rs]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The slider's range: from a little under break-even to well past the affiliate's target price.
   const range = useMemo(() => {
@@ -371,11 +376,58 @@ export default function Profit() {
           </>
         )}
 
-        <p className="order-5 md:col-start-2 md:row-start-4 text-[11px] text-faint px-1">
-          Same maths as the QUICK PRICE tab of the India Livestream Profit Calculator sheet. Commission 7.085%, LIVE Xtra
-          3.27%, transaction 3.27%, BXP cashback 5.45% (cap S$30), affiliate 17%, output GST 9%. Typed figures stay on
-          this device.
-        </p>
+        <div className="order-5 md:col-start-2 md:row-start-4 px-1 space-y-1">
+          <RatesLine rs={rs} />
+          <p className="text-[11px] text-faint">
+            Same maths as the QUICK PRICE tab of the India Livestream Profit Calculator sheet. Commission {pctText(RATES.commission)},
+            LIVE Xtra {pctText(RATES.liveXtra)}, transaction {pctText(RATES.transaction)}, BXP cashback {pctText(RATES.cashback)} (cap
+            S${RATES.cashbackCap}), affiliate {pctText(RATES.affiliate)}, output GST {pctText(RATES.gst)}. Typed figures stay on this
+            device.
+          </p>
+        </div>
+    </div>
+  )
+}
+
+const pctText = (x: number) => `${+(x * 100).toFixed(3)}%`
+
+function sgtTime(iso: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString('en-SG', { timeZone: 'Asia/Singapore', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+/**
+ * Where this tab's rates came from (owner decision, 19 Dec 2026: the sheet is
+ * the master). A chip when they are not the sheet's own current figures, so a
+ * price worked out on built-in or held-over rates says so.
+ */
+export function RatesLine({ rs }: { rs: RatesState }) {
+  const when = sgtTime(rs.asOf)
+  const chip =
+    rs.source === 'builtin'
+      ? 'Built-in rates: sheet not reached'
+      : rs.source === 'default'
+        ? 'Some rates built-in'
+        : rs.source === 'cache'
+          ? 'Some rates held over'
+          : rs.source === 'stored'
+            ? 'Saved copy, refreshing'
+            : ''
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-muted" aria-label="Rates source" data-rates-source={rs.source}>
+      <span className="min-w-0 truncate">
+        Rates from the Profit Calculator sheet{when ? ` · updated ${when}` : ''}
+      </span>
+      {chip && (
+        <span
+          className="shrink-0 rounded-full border border-warn-line bg-warn-tint text-warn px-2 py-0.5 font-semibold"
+          title={rs.warnings.join('\n') || undefined}
+        >
+          {chip}
+        </span>
+      )}
     </div>
   )
 }
@@ -751,9 +803,9 @@ function Breakdown({
 }) {
   const aff = seller === 'aff'
   const parts: [string, number, string][] = [
-    ['Output GST 9%', price - price / (1 + RATES.gst), 'var(--c-pf-gst)'],
+    [`Output GST ${pctText(RATES.gst)}`, price - price / (1 + RATES.gst), 'var(--c-pf-gst)'],
     ['TikTok fees', price * (RATES.commission + RATES.liveXtra + RATES.transaction) + Math.min(price * RATES.cashback, RATES.cashbackCap), 'var(--c-pf-fees)'],
-    ...(aff ? ([['Affiliate 17%', price * RATES.affiliate, 'var(--c-pf-aff)']] as [string, number, string][]) : []),
+    ...(aff ? ([[`Affiliate ${pctText(RATES.affiliate)}`, price * RATES.affiliate, 'var(--c-pf-aff)']] as [string, number, string][]) : []),
     [agentFee ? 'Cost, agent and freight' : 'Cost and freight', costs.base + costs.freight, 'var(--c-pf-cost)'],
     ['Delivery', costs.delivery, 'var(--c-pf-del)'],
   ]

@@ -2,15 +2,18 @@
  * The India livestream profit maths, as the QUICK PRICE tab of the
  * "India Livestream Profit Calculator" Google Sheet does it.
  *
- * The sheet is the source of truth (its Settings tab holds the rates). This
- * file copies those rates; when Settings changes, RATES here must change in
- * the same step, or the tab and the sheet disagree. Checked against the sheet
- * on 1 Dec 2026 with six products (see calc.test.ts), to the cent.
+ * The sheet is the MASTER for every rate (owner decision, 19 Dec 2026): its
+ * Settings tab holds them, the backend reads them by label (Rates.gs, action
+ * `rates`), and src/profit/rates.ts puts the current answer into `RATES`
+ * below. DEFAULT_RATES is today's figures, used until that answer arrives
+ * and whenever it cannot. Checked against the sheet on 1 Dec 2026 with six
+ * products (see calc.test.ts), to the cent.
  *
- * No network, no storage: everything here is a pure function of its inputs.
+ * No network, no storage here: everything is a pure function of its inputs
+ * and of the current rates.
  */
 
-export const RATES = {
+export const DEFAULT_RATES = {
   /** S$ per US$. */
   fx: 1.3,
   /**
@@ -41,6 +44,24 @@ export const RATES = {
   /** Minimum net margin for a price under S$100. Brien, 2 Dec 2026. */
   targetLow: 0.35,
 } as const
+
+export type Rates = { -readonly [K in keyof typeof DEFAULT_RATES]: number }
+export type RateKey = keyof Rates
+
+/**
+ * The rates in force: DEFAULT_RATES until the sheet's answer arrives, then
+ * that. Every function in this file reads it at call time, so one setRates()
+ * changes the Profit tab, the Prices tab and the Orders screen together.
+ */
+export const RATES: Rates = { ...DEFAULT_RATES }
+
+/** Puts `next` in force, key by key; a key missing or not a finite number keeps its default. */
+export function setRates(next: Partial<Record<RateKey, unknown>> | null | undefined): void {
+  for (const k of Object.keys(DEFAULT_RATES) as RateKey[]) {
+    const v = next?.[k]
+    RATES[k] = typeof v === 'number' && Number.isFinite(v) ? v : DEFAULT_RATES[k]
+  }
+}
 
 /** TikTok Shop SG Standard Delivery (J&T), from 1 Apr 2026, GST included: [up to kg, S$]. */
 export const JNT_CARD: readonly (readonly [number, number])[] = [

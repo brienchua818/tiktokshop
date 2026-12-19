@@ -28,6 +28,7 @@ AREAS = {
     'LCK': 'The script lock that serialises writes (Lock.gs)',
     'ORD': 'Order sync and summaries (Orders.gs)',
     'PRC': 'Price changes on a live variation (Product.gs)',
+    'RAT': 'Profit rates read from the Profit Calculator sheet\'s Settings tab (Rates.gs)',
     'PRD': 'Products, variations, pushes (Product.gs)',
     'SEQ': 'Identifier reservation, so two phones never share one (Product.gs)',
     'SHT': 'The data spreadsheet (Sheet.gs)',

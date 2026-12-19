@@ -152,3 +152,34 @@ describe('Profit tab', () => {
     expect(rings[1]!.textContent).toContain('18.0%')
   })
 })
+
+describe('Profit tab: where the rates came from (19 Dec 2026)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    document.body.innerHTML = ''
+  })
+
+  it('says the rates are the sheet’s, with the time, and flags built-in ones; a new fx reprices the tab', async () => {
+    const { resetRatesForTest, refreshRates } = await import('./rates')
+    const { vi } = await import('vitest')
+    resetRatesForTest()
+    const el = await mount()
+    const line = () => el.querySelector('[aria-label="Rates source"]')!
+    expect(line().getAttribute('data-rates-source')).toBe('builtin')
+    expect(line().textContent).toContain('Built-in rates')
+    const before = el.textContent
+    vi.stubEnv('VITE_APPS_SCRIPT_URL', 'https://script.google.com/macros/s/AAA/exec')
+    const { DEFAULT_RATES } = await import('./calc')
+    const reply = { rates: { ...DEFAULT_RATES, fx: 1.4 }, asOf: '2026-12-19T09:30:00.000Z', source: 'sheet', warnings: [] }
+    const impl = (async () => new Response(JSON.stringify(reply))) as unknown as typeof fetch
+    await act(async () => {
+      await refreshRates(impl)
+    })
+    expect(line().getAttribute('data-rates-source')).toBe('sheet')
+    expect(line().textContent).toBe('Rates from the Profit Calculator sheet · updated 19 Dec, 17:30')
+    expect(el.textContent).toContain('US$1 = S$1.4')
+    expect(el.textContent).not.toBe(before)
+    resetRatesForTest()
+    vi.unstubAllEnvs()
+  })
+})

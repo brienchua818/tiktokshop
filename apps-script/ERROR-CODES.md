@@ -25,6 +25,7 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 - **LCK** — The script lock that serialises writes (Lock.gs)
 - **ORD** — Order sync and summaries (Orders.gs)
 - **PRC** — Price changes on a live variation (Product.gs)
+- **RAT** — Profit rates read from the Profit Calculator sheet's Settings tab (Rates.gs)
 - **PRD** — Products, variations, pushes (Product.gs)
 - **SEQ** — Identifier reservation, so two phones never share one (Product.gs)
 - **SHT** — The data spreadsheet (Sheet.gs)
@@ -58,14 +59,14 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | Code | Where | Message (as raised) |
 | --- | --- | --- |
 | `TS-UNC-00` | Api.gs | An error without a code reached the API handler. The message is prefixed with the runtime error type (TypeError, Exception). This is a gap in the code: find the line from the execution log stack and give it a code. |
-| `TS-API-01` | Api.gs:906 | Unknown role: . Expected one of , . |
-| `TS-API-02` | Api.gs:913 | The owner account cannot be demoted. |
-| `TS-API-03` | Api.gs:930 | No such user: |
+| `TS-API-01` | Api.gs:920 | Unknown role: . Expected one of , . |
+| `TS-API-02` | Api.gs:927 | The owner account cannot be demoted. |
+| `TS-API-03` | Api.gs:944 | No such user: |
 | `TS-API-04` | Api.gs:26 | took s |
-| `TS-API-05` | Api.gs:909 | No email given, so there is nobody to change. |
-| `TS-API-06` | Api.gs:196 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
-| `TS-API-07` | Api.gs:817 | Client upload trouble: |
-| `TS-API-08` | Api.gs:797 | clientLog needs a list of entries. |
+| `TS-API-05` | Api.gs:923 | No email given, so there is nobody to change. |
+| `TS-API-06` | Api.gs:210 | No credential reached the backend on " " ( ). Body: . Query keys: , . |
+| `TS-API-07` | Api.gs:831 | Client upload trouble: |
+| `TS-API-08` | Api.gs:811 | clientLog needs a list of entries. |
 | `TS-AUTH-01` | Auth.gs:57 | can only be run by the script owner, from the Apps Script editor. |
 | `TS-CST-01` | Product.gs:3939 | A cost change needs a listing, a variation and a cost (blank to clear it). Nothing was changed. |
 | `TS-CST-02` | Product.gs:3945 | Cost not saved: Nothing was changed. |
@@ -239,6 +240,8 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-44` | Product.gs:2574 | TikTok refused SKU on : / raw |
 | `TS-PRD-45` | Product.gs:2602 | TikTok refused SKU on (not recognised as a SKU limit ; a code about the SKU itself, so final ; this listing treated as full at ): / raw |
 | `TS-PRD-46` | Product.gs:2554 | TikTok refused a -character variant name on : / raw |
+| `TS-RAT-01` | Rates.gs:187 | Rates: . Kept the last good value or the built-in default for each. |
+| `TS-RAT-02` | Rates.gs:188 | Rates: . Serving the last good rates or the built-in defaults. |
 | `TS-SEQ-01` | Product.gs:4066 | An identifier has to be reserved against a listing. |
 | `TS-SHT-01` | Sheet.gs:488 | Unknown shop: |
 | `TS-SHT-04` | Sheet.gs:1020 | SKU cache unavailable for : |

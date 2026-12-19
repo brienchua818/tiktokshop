@@ -13,8 +13,10 @@ import {
   type Costs,
   type Verdict,
 } from './calc'
-import { ClearInput, Field, Row, Segmented, Switch } from './ui'
+import { BreakdownDetails, ClearInput, Field, HowWorked, MarginRing, Row, Segmented, Switch, Toggle2 } from './ui'
+import { sgBreakdown } from './breakdown'
 import ProfitMY from './ProfitMY'
+import ProfitList from './ProfitList'
 
 /**
  * Profit: drag the selling price and read both sellers' profit.
@@ -31,6 +33,7 @@ import ProfitMY from './ProfitMY'
 
 const KEY = 'tikshop.profit'
 const MARKET_KEY = 'tikshop.profit.market'
+const VIEW_KEY = 'tikshop.profit.view'
 
 type Market = 'sg' | 'my'
 
@@ -55,19 +58,44 @@ export default function Profit() {
       /* the choice just is not remembered */
     }
   }
+  // Brien, 13 Dec 2026: a whole SKU list at once, beside the one-item calculator.
+  const [view, setViewState] = useState<'one' | 'list'>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'one'
+    } catch {
+      return 'one'
+    }
+  })
+  const setView = (v: 'one' | 'list') => {
+    setViewState(v)
+    try {
+      localStorage.setItem(VIEW_KEY, v)
+    } catch {
+      /* not remembered */
+    }
+  }
   return (
     <div className="flex flex-col gap-3">
-      <Segmented
-        label="Market"
-        value={market}
-        options={[['sg', 'Singapore'], ['my', 'Malaysia · Sinaran Kayangan']]}
-        onPick={(v) => setMarket(v as Market)}
-      />
-      {market === 'sg' ? <ProfitSG /> : <ProfitMY />}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Toggle2
+          label="Market"
+          value={market}
+          options={[['sg', 'SG', 'Singapore'], ['my', 'MY', 'Malaysia · Sinaran Kayangan']]}
+          onPick={(v) => setMarket(v as Market)}
+        />
+        <Toggle2
+          label="Work out"
+          value={view}
+          options={[['one', 'One', 'One item'], ['list', 'List', 'Whole list']]}
+          onPick={(v) => setView(v as 'one' | 'list')}
+        />
+      </div>
+      {view === 'list' ? <ProfitList market={market} loadSg={loadSgFields} /> : market === 'sg' ? <ProfitSG /> : <ProfitMY />}
     </div>
   )
 }
 
+export type SgFields = Fields
 type Fields = {
   cost: string
   currency: 'USD' | 'SGD' | 'CNY'
@@ -81,13 +109,18 @@ type Fields = {
   freight: string
   deliveryFee: string
   freeDelivery: boolean
-  /** Brien, 12 Dec 2026: the 5% agent fee, on unless the agent is not paid on this buy. */
-  agentFee: boolean
+  /**
+   * Brien, 13 Dec 2026: the 5% agent fee applies only when a sourcing agent
+   * finds the product for us, so it is off unless switched on. (It shipped on
+   * 12 Dec as `agentFee`, on by default; that stored key is ignored, so every
+   * phone starts off.)
+   */
+  sourcingAgent: boolean
 }
 
 const START: Fields = {
   freeDelivery: false,
-  agentFee: true,
+  sourcingAgent: false,
   cost: '5',
   currency: 'USD',
   cbm: '0.02',
@@ -103,6 +136,11 @@ const START: Fields = {
 
 type Saved = { fields: Fields; price: number | null; endings: boolean; seller: 'host' | 'aff' }
 
+/** The Singapore calculator's figures as last typed on this phone (the whole-list view prices with them). */
+export function loadSgFields(): SgFields {
+  return load().fields
+}
+
 function load(): Saved {
   const fallback: Saved = { fields: START, price: null, endings: true, seller: 'aff' }
   try {
@@ -112,11 +150,12 @@ function load(): Saved {
     return {
       fields: {
         ...START,
-        ...(s.fields ?? {}),
+        ...withoutOldAgentKey(s.fields),
         // A currency this version does not offer reads as the default, not as S$.
         currency: ['USD', 'SGD', 'CNY'].includes(String(s.fields?.currency)) ? s.fields!.currency! : START.currency,
-        // Only a stored false turns the fee off; a phone saved before the switch existed keeps it on.
-        agentFee: s.fields?.agentFee !== false,
+        // Only a stored true turns the fee on. The 12 Dec key `agentFee` was saved true on every
+        // phone that opened the tab while on was the default, so it says nothing about a choice.
+        sourcingAgent: s.fields?.sourcingAgent === true,
       },
       price: typeof s.price === 'number' && s.price > 0 ? s.price : null,
       endings: s.endings !== false,
@@ -127,6 +166,13 @@ function load(): Saved {
   }
 }
 
+/** Stored fields less the 12 Dec `agentFee` key, so it is not saved back. */
+function withoutOldAgentKey(fields: Partial<Fields> | undefined): Partial<Fields> {
+  const { agentFee: _old, ...rest } = (fields ?? {}) as Partial<Fields> & { agentFee?: unknown }
+  void _old
+  return rest
+}
+
 const num = (s: string): number | null => {
   const v = parseFloat(s)
   return Number.isFinite(v) ? v : null
@@ -134,8 +180,6 @@ const num = (s: string): number | null => {
 const money = (v: number, dp = 2) =>
   (v < 0 ? '-S$' : 'S$') + Math.abs(v).toLocaleString('en-SG', { minimumFractionDigits: dp, maximumFractionDigits: dp })
 const short = (v: number) => money(v, Math.abs(v) >= 100 ? 0 : 2)
-const pct = (v: number) => `${(v * 100).toFixed(1)}%`
-
 function ProfitSG() {
   const saved = useMemo(load, [])
   const [f, setF] = useState<Fields>(saved.fields)
@@ -155,7 +199,7 @@ function ProfitSG() {
     freightOverride: num(f.freight),
     deliveryOverride: num(f.deliveryFee),
     freeDelivery: f.freeDelivery,
-    agentFee: f.agentFee,
+    agentFee: f.sourcingAgent,
   }
   const costs = unitCosts(input)
   const qty = Math.max(1, Math.round(num(f.qty) ?? 1))
@@ -225,7 +269,7 @@ function ProfitSG() {
       // Brien, 2 Dec 2026: the page slid left and right under a finger press. Only vertical
       // pan and pinch zoom start from this tab; the price lanes take the sideways drag.
       style={{ touchAction: 'pan-y pinch-zoom', overscrollBehaviorX: 'none' }}
-      className="flex flex-col gap-3 pb-2 overflow-x-hidden md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start"
+      className="flex flex-col gap-3 pb-2 overflow-x-clip md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start"
     >
       <div className="order-3 min-w-0 md:col-start-1 md:row-start-1 md:row-span-4">
         <CostCard f={f} set={set} costs={costs} qty={qty} />
@@ -392,16 +436,16 @@ function ProfitSG() {
               <Result title="Affiliate sells" tone="aff" price={p} cost={costs!.total} affiliate target={marks.aff} qty={qty} />
             </div>
             <div className="order-4 min-w-0 md:col-start-2 md:row-start-3">
-              <Breakdown price={p} costs={costs!} agentFee={f.agentFee} seller={seller} onSeller={setSeller} />
+              <Breakdown price={p} input={input} costs={costs!} agentFee={f.sourcingAgent} seller={seller} onSeller={setSeller} />
             </div>
           </>
         )}
 
-        <p className="order-5 md:col-start-2 md:row-start-4 text-[11px] text-faint px-1">
+        <HowWorked>
           Same maths as the QUICK PRICE tab of the India Livestream Profit Calculator sheet. Commission 7.085%, LIVE Xtra
           3.27%, transaction 3.27%, BXP cashback 5.45% (cap S$30), affiliate 17%, output GST 9%. Typed figures stay on
           this device.
-        </p>
+        </HowWorked>
     </div>
   )
 }
@@ -421,19 +465,17 @@ function CostCard({
   return (
     <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What it costs">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase">What it costs · per unit</p>
-      <Field label="Supplier cost" suffix={f.currency}>
-        <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" suffix />
-      </Field>
-      <Segmented
-        label="Currency"
-        value={f.currency}
-        options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]}
-        onPick={(v) => set('currency', v as Fields['currency'])}
-      />
+      {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+        <Field label="Supplier cost">
+          <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" />
+        </Field>
+        <Segmented label="Currency" fit value={f.currency} options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]} onPick={(v) => set('currency', v as Fields['currency'])} />
+      </div>
       <Switch
-        on={f.agentFee}
-        label={f.agentFee ? '5% agent fee: added to the supplier cost' : '5% agent fee: off, no agent on this buy'}
-        onToggle={() => set('agentFee', !f.agentFee)}
+        on={f.sourcingAgent}
+        label={f.sourcingAgent ? '5% agent fee: on, a sourcing agent found this' : '5% agent fee: off, no sourcing agent'}
+        onToggle={() => set('sourcingAgent', !f.sourcingAgent)}
       />
       <div className="grid grid-cols-2 gap-2">
         <Field label="CBM" suffix="m³">
@@ -491,7 +533,7 @@ function CostCard({
 
       <div className="border-t border-line pt-2 text-sm">
         <Row
-          label={`${f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
+          label={`${f.sourcingAgent ? 'Cost + 5% agent' : 'Supplier cost'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
           value={costs ? money(costs.base) : '-'}
         />
         <Row label="Sea freight" value={costs ? money(costs.freight) : '-'} />
@@ -600,50 +642,16 @@ function Result({
   )
 }
 
-/**
- * The net margin as a ring, as on the public Profit Slider (Brien, 2 Dec 2026): the arc is the
- * margin, the notch is the target for this price, the figure sits in the middle.
- */
-function MarginRing({ margin, target, tone }: { margin: number; target: number; tone: 'host' | 'aff' | 'bad' }) {
-  const r = 26
-  const c = 2 * Math.PI * r
-  const f = Math.max(0, Math.min(1, margin))
-  const a = 2 * Math.PI * target - Math.PI / 2
-  const ink = tone === 'host' ? 'text-host' : tone === 'aff' ? 'text-aff' : 'text-bad'
-  return (
-    <div className="relative h-14 w-14 sm:h-16 sm:w-16 shrink-0" role="img" aria-label={`Net margin ${pct(margin)}, target ${pct(target)}`}>
-      <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
-        <circle cx="32" cy="32" r={r} fill="none" strokeWidth="6" stroke="currentColor" className="text-hair" />
-        <circle
-          cx="32"
-          cy="32"
-          r={r}
-          fill="none"
-          strokeWidth="6"
-          strokeLinecap="round"
-          stroke="currentColor"
-          strokeDasharray={`${f * c} ${c}`}
-          transform="rotate(-90 32 32)"
-          className={ink}
-        />
-        <circle cx={32 + r * Math.cos(a)} cy={32 + r * Math.sin(a)} r="2.5" fill="currentColor" className="text-fg" />
-      </svg>
-      <span className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-        <span className="text-xs sm:text-[13px] font-bold tabular-nums text-fg">{pct(margin)}</span>
-        <span className="mt-0.5 text-[9px] font-semibold tracking-wider text-faint">NET</span>
-      </span>
-    </div>
-  )
-}
-
 function Breakdown({
   price,
+  input,
   costs,
   agentFee,
   seller,
   onSeller,
 }: {
   price: number
+  input: CostInput
   costs: Costs
   agentFee: boolean
   seller: 'host' | 'aff'
@@ -688,24 +696,7 @@ function Breakdown({
         ))}
         {net > 0 && <div style={{ width: `${(net / whole) * 100}%`, background: 'var(--c-pf-net)' }} />}
       </div>
-      <div className="divide-y divide-hair text-sm">
-        <Line label="Selling price" value={price} share={1} colour="var(--c-fg)" strong />
-        {parts.map(([label, v, colour]) => (
-          <Line key={label} label={label} value={-v} share={v / price} colour={colour} />
-        ))}
-        <Line label="Net profit" value={net} share={Math.abs(net) / price} colour={net < 0 ? 'var(--c-zone-loss)' : 'var(--c-pf-net)'} strong />
-      </div>
+      <BreakdownDetails b={sgBreakdown(price, input, costs, aff)} money={money} />
     </section>
-  )
-}
-
-function Line({ label, value, share, colour, strong }: { label: string; value: number; share: number; colour: string; strong?: boolean }) {
-  return (
-    <div className="grid grid-cols-[10px_minmax(0,1fr)_auto_44px] items-center gap-2 py-1.5">
-      <span className="h-2.5 w-2.5 rounded-sm" style={{ background: colour }} />
-      <span className={`min-w-0 truncate ${strong ? 'text-fg font-semibold' : 'text-muted'}`}>{label}</span>
-      <span className={`tabular-nums ${strong ? 'font-semibold' : ''} ${value < 0 && strong ? 'text-bad' : 'text-fg'}`}>{money(value)}</span>
-      <span className="text-right text-xs tabular-nums text-faint">{pct(share)}</span>
-    </div>
   )
 }

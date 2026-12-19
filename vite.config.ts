@@ -22,6 +22,16 @@ function commitOf(): string {
 }
 const BUILD: BuildInfo = { time: new Date().toISOString(), commit: commitOf() }
 
+/**
+ * A BRIDGE build for the app's old address (src/lib/moved.ts): VITE_MOVED_TO
+ * names the new one. Its service worker is the self-destroying one, so a phone
+ * still running the old cached shell is not left on it: the old worker updates
+ * to this, which unregisters, deletes the cached shell and reloads the page
+ * from the network, i.e. into the bridge, which moves it (or sends its drafts
+ * first). Unset, the normal worker, exactly as before.
+ */
+const BRIDGE = !!process.env.VITE_MOVED_TO
+
 export default defineConfig({
   define: {
     __BUILD_TIME__: JSON.stringify(BUILD.time),
@@ -51,6 +61,7 @@ export default defineConfig({
       // SKUs rather than mid-one.
       registerType: 'prompt',
       injectRegister: null,
+      selfDestroying: BRIDGE,
       manifest: {
         name: 'Livestream Buddy',
         short_name: 'Live Buddy',

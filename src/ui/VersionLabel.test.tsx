@@ -75,7 +75,7 @@ describe('version label', () => {
   it('on screens with no header, is offset by the same safe-area insets as the body', async () => {
     await mount(<VersionLabel />)
     const layer = el.querySelector<HTMLElement>('[data-version-layer="screen"]')!
-    expect(layer.style.paddingTop).toBe('var(--sa-top)')
+    expect(layer.style.paddingTop).toBe('calc(var(--sa-top) + var(--moved-h, 0px))') // plus the moved banner, on a bridge build
     expect(layer.style.paddingLeft).toBe('var(--sa-left)')
     expect(layer.style.paddingRight).toBe('var(--sa-right)')
   })

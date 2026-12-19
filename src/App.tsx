@@ -438,7 +438,7 @@ export default function App() {
         Everything here is READ, not tapped — which is why it can live at the
         top of a phone while every action moved to the bottom.
       */}
-      <header className="sticky top-0 z-20 bg-surface/95 backdrop-blur border-b border-line">
+      <header className="sticky top-[var(--moved-h,0px)] z-20 bg-surface/95 backdrop-blur border-b border-line">
         <div className="flex items-center gap-2 px-3 h-11 max-w-5xl mx-auto w-full">
           {/* Shops are labelled by brand, because that is how the team thinks
               about them — not by TikTok's numeric shop id. */}

@@ -143,7 +143,8 @@ export default function SignIn({ onSignedIn }: { onSignedIn: (user: Me) => void 
        *
        * This screen used to ALSO fire Google's One Tap, which draws its own
        * sheet at the bottom of the phone — a second "Sign in to
-       * sheldon-tikshop.netlify.app with Google" under our own button. Brien,
+       * livestreambuddy.netlify.app with Google" (then sheldon-tikshop, the
+       * old address, now a bridge: lib/moved.ts) under our own button. Brien,
        * 15 Sep, on iPhone Chrome: tapping that one does not let him in.
        *
        * Two sign-in affordances on one screen is a bad screen whatever the

@@ -3,6 +3,17 @@
 TikTok Shop live-listing console for HOUZE, Table Matters and Painting Matters.
 Replaces the app at `houze.voyagerai.in`.
 
+Live at **https://livestreambuddy.netlify.app** (the app is "Livestream Buddy"
+since 19 Dec 2026). The old address, `https://sheldon-tikshop.netlify.app`, is
+now a **bridge**: a separate Netlify project serving this same code built with
+`VITE_MOVED_TO=https://livestreambuddy.netlify.app` (`src/lib/moved.ts`). A
+phone with nothing unsent is moved straight to the same screen on the new
+address; a phone still holding unsent drafts (they live in that origin's
+IndexedDB) keeps the app, sends them under a "Livestream Buddy has moved"
+banner, then moves itself. The bridge's service worker is the self-destroying
+one, so an installed phone is not left on the old cached shell. Normal builds
+leave `VITE_MOVED_TO` unset and the guard is off.
+
 Built for one job: creating SKUs on a phone, one-handed, standing in a factory
 while a livestream runs, on bad Wi-Fi.
 
@@ -75,7 +86,7 @@ Set these on the Netlify project. Mark every secret as a secret.
 | `SESSION_SECRET` | `openssl rand -hex 32` |
 | `TOKEN_ENCRYPTION_KEY` | `openssl rand -hex 32`. Rotating it invalidates stored tokens; shops must reauthorise |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth client |
-| `GOOGLE_REDIRECT_URI` | `https://sheldon-tikshop.netlify.app/api/auth-google-callback` |
+| `GOOGLE_REDIRECT_URI` | `https://livestreambuddy.netlify.app/api/auth-google-callback` (unused today: see 3) |
 | `ANTHROPIC_API_KEY` | Photo to title |
 | `GEMINI_API_KEY` | Voice to fields |
 | `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | Image archive |
@@ -85,11 +96,22 @@ Set these on the Netlify project. Mark every secret as a secret.
 
 ### 3. Google Cloud
 
-Create an OAuth 2.0 Web application client and add as an authorised redirect
-URI:
+Sign-in is Google Identity Services in the browser (an ID token, `src/auth/google.ts`),
+checked by `verifyIdToken` in `netlify/lib/http.ts`. That needs the app's address as an
+**authorised JavaScript origin** on the OAuth client:
 
 ```
-https://sheldon-tikshop.netlify.app/api/auth-google-callback
+https://livestreambuddy.netlify.app
+```
+
+Keep `https://sheldon-tikshop.netlify.app` listed too while the bridge is up, so a
+phone still sending drafts there stays signed in. No redirect URI is used: there is
+no `auth-google-callback` function (`buildConsentUrl` / `exchangeCodeForProfile` in
+`netlify/lib/google-auth.ts` have no callers). If one is ever added, its redirect URI
+would be:
+
+```
+https://livestreambuddy.netlify.app/api/auth-google-callback
 ```
 
 Sign-in is restricted to `sheldonglobal.com`. Access is granted and revoked by
@@ -108,10 +130,11 @@ Leave off Product Delete & Recover, every **Global** scope, both Promotion
 scopes, Return & Refund and Fulfillment unless something here starts using
 them.
 
-Redirect URL for the listing apps:
+Redirect URL for the listing apps (no `tiktok-callback` function exists in
+`netlify/functions` today; shops are authorised through the Apps Script backend):
 
 ```
-https://sheldon-tikshop.netlify.app/api/tiktok-callback
+https://livestreambuddy.netlify.app/api/tiktok-callback
 ```
 
 > **Do not change the Redirect URL on the app registrations that

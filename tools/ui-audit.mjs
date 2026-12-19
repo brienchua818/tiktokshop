@@ -37,6 +37,7 @@
  *   AUDIT_ONLY=paste node tools/ui-audit.mjs   only the paste into text boxes check (PASTE_SHOTS=<dir>)
  *   AUDIT_ONLY=listorder node tools/ui-audit.mjs  only the list's Select/Undo/Arrange/sort walk (LISTORDER_SHOTS=<dir>)
  *   AUDIT_ONLY=listing-prevfill node tools/ui-audit.mjs  only "use previous" on price, stock and cost (PREVFILL_SHOTS=<dir>)
+ *   AUDIT_ONLY=moved node tools/ui-audit.mjs   only the old address's "we moved" banner and hand-over (MOVED_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -4771,6 +4772,160 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'listorder')) {
           issues.forEach((i) => console.log(`       ${i}`))
         } else {
           console.log(`ok   ${label}: long press ticks one, select 3, one hide call, Undo in one call, drag (mouse and touch) kept on this phone only and after a reload, sort by title`)
+        }
+        await context.close()
+      }
+    }
+  }
+}
+
+/**
+ * "We moved" (src/lib/moved.ts, Brien 19 Dec): the old address's banner on a
+ * bridge build. The audit build has no VITE_MOVED_TO, so it stands in with
+ * localStorage `tikshop.audit.movedTo` (honoured only by the audit build).
+ * With two unsent drafts and one that needs a person: the banner is on top,
+ * says it is sending 3 drafts and that 1 needs fixing here first, the page
+ * stays (no redirect), the header sits under the banner rather than behind
+ * it, "Open new address" is at least 44px tall and warns instead of leaving,
+ * and nothing scrolls sideways. Then, the queue emptied, the page moves itself
+ * to the same screen on the new address. Both looks, both themes, 320 / 393 /
+ * 834. MOVED_SHOTS=<dir> saves iPhone 15 and iPad Pro 11 at scale 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'moved')) {
+  const MOVED_SHOTS = process.env.MOVED_SHOTS || ''
+  if (MOVED_SHOTS) fs.mkdirSync(MOVED_SHOTS, { recursive: true })
+  const NEW = 'https://moved.audit.invalid'
+  const devices = [
+    { name: 'iPhone SE 320', width: 320, height: 640 },
+    { name: 'iPhone 15', width: 393, height: 852 },
+    { name: 'iPad Pro 11', width: 834, height: 1194 },
+  ]
+  const seed = (rows) =>
+    new Promise((resolve, reject) => {
+      const req = indexedDB.open('tikshop')
+      req.onerror = () => reject(req.error)
+      req.onsuccess = () => {
+        const db = req.result
+        const t = db.transaction('drafts', 'readwrite')
+        const store = t.objectStore('drafts')
+        if (rows === null) store.clear()
+        else for (const r of rows) store.put(r)
+        t.oncomplete = () => resolve(true)
+        t.onerror = () => reject(t.error)
+      }
+    })
+  const base = { stream_id: 's-moved', listing_id: '1734903629786286062', continues_from: null, shop_id: 'HZ', title: 'HOUZE x Table Matters - I12 Clearance Sale', price: '18.90', error: null, settled: false }
+  const later = Date.now() + 3600_000
+  const rows = [
+    { ...base, draft_id: 'mv1', identifier: 'M1', variant_name: 'M1 Moved bowl', created_at: '2026-12-19T03:00:00.000Z', status: 'queued', attempts: 0, retryAfter: later },
+    { ...base, draft_id: 'mv2', identifier: 'M2', variant_name: 'M2 Moved plate', created_at: '2026-12-19T03:01:00.000Z', status: 'queued', attempts: 0, retryAfter: later },
+    { ...base, draft_id: 'mv3', identifier: 'M3', variant_name: 'M3 Moved cup', created_at: '2026-12-19T03:02:00.000Z', status: 'failed', attempts: 5, retryAfter: later, error: 'audit: needs a person' },
+  ]
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'light']) {
+      for (const device of devices) {
+        const label = `moved ${look}/${theme}/${device.name}`
+        const issues = []
+        const shot = MOVED_SHOTS && device.name !== 'iPhone SE 320' && ((look === 'classic' && theme === 'dark') || (look === 'studio' && theme === 'light'))
+        const context = await browser.newContext({
+          viewport: { width: device.width, height: device.height },
+          deviceScaleFactor: shot ? 2 : 1,
+          hasTouch: true,
+          isMobile: true,
+          colorScheme: theme,
+        })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          const body = REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        const arrived = []
+        await context.route(`${NEW}/**`, (route) => {
+          arrived.push(route.request().url())
+          route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>new address</title><p>new address</p>' })
+        })
+        await context.addInitScript(([tok, s, mode]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.liveListing.HZ', '1734903629786286062')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', mode)
+        }, [session, look, theme])
+        const page = await context.newPage()
+        const errors = []
+        page.on('pageerror', (e) => errors.push(String(e).split('\n')[0]))
+        try {
+          // Unmoved first, so the app creates its database; then the drafts and the move.
+          await page.goto(`http://localhost:${PORT}/live-listing`, { waitUntil: 'networkidle' })
+          if (await page.locator('[data-testid="moved-banner"]').count()) issues.push('a banner with no move set')
+          await page.evaluate(seed, rows)
+          await page.evaluate((to) => localStorage.setItem('tikshop.audit.movedTo', to), NEW)
+          await page.reload({ waitUntil: 'networkidle' })
+          await page.waitForTimeout(500)
+          if (!page.url().startsWith(`http://localhost:${PORT}/`)) issues.push(`left with drafts unsent, for ${page.url()}`)
+          const banner = page.locator('[data-testid="moved-banner"]')
+          if (!(await banner.count())) {
+            issues.push('no moved banner with 3 drafts unsent')
+          } else {
+            const text = (await banner.innerText()).replace(/\s+/g, ' ')
+            if (!text.includes('Livestream Buddy has moved to moved.audit.invalid.')) issues.push(`banner says "${text.slice(0, 80)}"`)
+            if (!text.includes('Sending 3 drafts from this phone first, then moving you.')) issues.push(`banner does not count 3 drafts: "${text}"`)
+            if (!text.includes('1 needs fixing here first')) issues.push(`banner does not say 1 needs fixing: "${text}"`)
+            const geo = await page.evaluate((vw) => {
+              const b = document.querySelector('[data-testid="moved-banner"]').getBoundingClientRect()
+              const h = document.querySelector('header')?.getBoundingClientRect()
+              const link = [...document.querySelectorAll('[data-testid="moved-banner"] a')].map((a) => a.getBoundingClientRect())[0]
+              return { b: { top: b.top, bottom: b.bottom, left: b.left, right: b.right }, h: h ? { top: h.top } : null, link: link ? { h: link.height, w: link.width } : null, scroll: document.documentElement.scrollWidth - vw }
+            }, device.width)
+            if (geo.b.top > 1) issues.push(`banner starts ${Math.round(geo.b.top)}px down, not at the top`)
+            if (geo.b.left < 0 || geo.b.right > device.width + 0.5) issues.push(`banner runs off the screen: ${geo.b.left}..${geo.b.right}`)
+            if (!geo.h) issues.push('no header under the banner')
+            else if (geo.h.top < geo.b.bottom - 1) issues.push(`header at ${geo.h.top}px is behind the banner (ends ${geo.b.bottom}px)`)
+            if (!geo.link) issues.push('no "Open new address" link')
+            else if (geo.link.h < 44) issues.push(`"Open new address" is ${Math.round(geo.link.h)}px tall, under 44px`)
+            if (geo.scroll > 0) issues.push(`the page scrolls sideways by ${geo.scroll}px`)
+            // Scrolled, the banner and header both stay on screen.
+            await page.mouse.wheel(0, 600)
+            await page.waitForTimeout(200)
+            const after = await page.evaluate(() => {
+              const b = document.querySelector('[data-testid="moved-banner"]').getBoundingClientRect()
+              const h = document.querySelector('header')?.getBoundingClientRect()
+              return { bt: b.top, bb: b.bottom, ht: h?.top ?? -1 }
+            })
+            if (after.bt < -1) issues.push(`scrolled, the banner went off the top (${after.bt}px)`)
+            if (after.ht < after.bb - 1) issues.push(`scrolled, the header (${after.ht}px) slid behind the banner (${after.bb}px)`)
+            await page.mouse.wheel(0, -600)
+            await page.waitForTimeout(150)
+            if (shot) {
+              const file = `${MOVED_SHOTS}/moved-banner-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`
+              await page.screenshot({ path: file })
+              console.log(`     screenshot ${file}`)
+            }
+            await page.getByRole('link', { name: 'Open new address' }).click()
+            await page.waitForTimeout(200)
+            if (!(await page.getByText('3 drafts on this phone have not been sent.').count())) issues.push('"Open new address" with drafts unsent did not warn')
+            if (arrived.length) issues.push('"Open new address" left without warning')
+            if (shot) {
+              const file = `${MOVED_SHOTS}/moved-warning-${look}-${theme}-${device.name.replace(/\s+/g, '-')}.png`
+              await page.screenshot({ path: file })
+              console.log(`     screenshot ${file}`)
+            }
+            await page.getByRole('button', { name: 'Stay and send first' }).click()
+            // Sent: the queue empties, and the page moves itself.
+            await page.evaluate(seed, null)
+            await page.waitForURL(`${NEW}/**`, { timeout: 6000 }).catch(() => {})
+            if (!arrived.some((u) => u === `${NEW}/live-listing`)) issues.push(`queue emptied, but went to ${JSON.stringify(arrived)} not ${NEW}/live-listing`)
+          }
+          if (errors.length) issues.push(`page errors: ${errors.slice(0, 2).join(' | ')}`)
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: banner on top, 3 sending, 1 to fix, header under it, no sideways scroll, warns before leaving, moves once the queue is empty`)
         }
         await context.close()
       }

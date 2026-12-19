@@ -120,7 +120,7 @@ export default function VersionLabel({
     <div
       data-version-layer="screen"
       className="fixed top-0 inset-x-0 z-30 pointer-events-none"
-      style={{ paddingTop: 'var(--sa-top)', paddingLeft: 'var(--sa-left)', paddingRight: 'var(--sa-right)' }}
+      style={{ paddingTop: 'calc(var(--sa-top) + var(--moved-h, 0px))', paddingLeft: 'var(--sa-left)', paddingRight: 'var(--sa-right)' }}
     >
       <Tab build={build} />
     </div>

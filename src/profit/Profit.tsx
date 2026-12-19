@@ -338,7 +338,7 @@ function ProfitSG() {
                 // follows the finger. On iPhone the hidden range only moved when the finger landed on
                 // its invisible thumb, so touch goes through pointer events; the range stays for keys.
                 style={{ touchAction: 'pan-y' }}
-                className="relative select-none py-3 -my-3 cursor-ew-resize"
+                className="relative select-none py-3 -mb-3 cursor-ew-resize"
                 onPointerDown={(e) => {
                   if (e.button > 0) return
                   e.currentTarget.setPointerCapture(e.pointerId)
@@ -386,7 +386,7 @@ function ProfitSG() {
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
                   <Key className="bg-zone-loss">Loss</Key>
                   <Key className="bg-zone-thin">Under target</Key>
-                  <Key className="bg-zone-good">Target: 35% net</Key>
+                  <Key className="bg-zone-good">Target: 35% net profit</Key>
                 </div>
                 <Switch
                   on={endings}
@@ -405,9 +405,9 @@ function ProfitSG() {
                 {(
                   [
                     ['Host · break-even', marks.hostEven, 'text-bad border-bad-line'],
-                    [`Host · ${marks.host == null ? 'target' : `${Math.round(targetFor(marks.host) * 100)}% net`}`, marks.host, 'text-host border-host'],
+                    [`Host · ${marks.host == null ? 'target' : `${Math.round(targetFor(marks.host) * 100)}% net profit`}`, marks.host, 'text-host border-host'],
                     ['Affiliate · break-even', marks.affEven, 'text-bad border-bad-line'],
-                    [`Affiliate · ${marks.aff == null ? 'target' : `${Math.round(targetFor(marks.aff) * 100)}% net`}`, marks.aff, 'text-aff border-aff'],
+                    [`Affiliate · ${marks.aff == null ? 'target' : `${Math.round(targetFor(marks.aff) * 100)}% net profit`}`, marks.aff, 'text-aff border-aff'],
                   ] as const
                 ).map(([label, v, tone]) => (
                   <button
@@ -466,7 +466,7 @@ function CostCard({
     <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What it costs">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase">What it costs · per unit</p>
       {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-1 items-end gap-2">
         <Field label="Supplier cost">
           <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" />
         </Field>
@@ -629,7 +629,7 @@ function Result({
         <MarginRing margin={net / price} target={targetFor(price)} tone={net < 0 ? 'bad' : tone} />
         <div className="min-w-0">
           <p className={`text-base min-[380px]:text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{money(net)}</p>
-          <p className="text-xs text-faint truncate">net / unit</p>
+          <p className="text-xs text-faint truncate">net profit / unit</p>
         </div>
       </div>
       <span className={`mt-2 inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${chip}`}>{word}</span>
@@ -669,8 +669,8 @@ function Breakdown({
   const whole = Math.max(price, parts.reduce((s, x) => s + x[1], 0))
   return (
     <section className="bg-raised border border-line2 rounded-xl p-3 space-y-2" aria-label="Where every dollar goes">
-      <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 truncate text-xs font-semibold tracking-wide text-muted uppercase">Where the money goes</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 text-xs font-semibold tracking-wide text-muted uppercase">Where the money goes</p>
         <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-sunken border border-line2 shrink-0" role="group" aria-label="Seller">
           {(
             [

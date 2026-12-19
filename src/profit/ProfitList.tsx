@@ -180,7 +180,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
           />
         <div className={`grid gap-2 ${list ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]' : 'grid-cols-2'}`}>
           <button type="button" onClick={() => fileRef.current?.click()} className="min-h-11 px-3 rounded-lg bg-accent text-white text-sm font-semibold">
-            {list ? 'Upload another' : 'Upload Excel or CSV'}
+            {list ? 'Upload' : 'Upload Excel or CSV'}
           </button>
           <button
             type="button"
@@ -309,13 +309,13 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
                 <li>Change these in One item; this list follows them.</li>
               </ul>
             </Fold>
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end">
-              <Segmented
-                label="Sort"
-                value={sort}
-                options={[['sheet', 'Sheet'], ['cost', 'Cost'], ['host', 'Price'], ['margin', 'Margin']]}
-                onPick={(v) => setSort(v as Sort)}
-              />
+            <Segmented
+              label="Sort"
+              value={sort}
+              options={[['sheet', 'Sheet'], ['cost', 'Cost'], ['host', 'Price'], ['margin', 'Margin']]}
+              onPick={(v) => setSort(v as Sort)}
+            />
+            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 items-end">
               <button
                 type="button"
                 aria-pressed={onlyFlagged}
@@ -324,10 +324,10 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
               >
                 Warnings only
               </button>
+              <button type="button" onClick={download} className="min-h-11 min-w-0 rounded-lg border border-line bg-sunken text-fg text-sm font-semibold truncate px-3">
+                Download CSV
+              </button>
             </div>
-            <button type="button" onClick={download} className="min-h-11 w-full rounded-lg border border-line bg-sunken text-fg text-sm font-semibold">
-              Download the list with prices (CSV)
-            </button>
           </section>
 
           <div className="grid gap-2 md:grid-cols-2" aria-label="Products">
@@ -390,7 +390,7 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
           {(single
             ? ([
                 ['Break-even', r.hostEven, 'text-bad'],
-                ['35% net', r.host, 'text-host'],
+                ['35% net profit', r.host, 'text-host'],
               ] as const)
             : ([
                 ['Host even', r.hostEven, 'text-bad'],

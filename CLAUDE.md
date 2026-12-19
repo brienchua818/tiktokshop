@@ -114,7 +114,9 @@ not style preferences.
 1. **Read the primary sources before the screenshot.** The Log tab in the data
    Sheet (id `1GRYYUP7NdgCwTIgt3UHiPh4K-cerNvo-PHQZfGUs2Jg`, readable through
    the Drive connector) usually has the exact error and code. The live bundle
-   at `https://sheldon-tikshop.netlify.app` can be fetched and grepped for a
+   at `https://sheldon-tikshop.netlify.app` (the app is "Livestream Buddy" since 19 Dec 2026;
+   `livestreambuddy.netlify.app` is a separate Netlify project that 302s here, so Google and TikTok
+   sign-in, whose redirect URIs name sheldon-tikshop, keep working) can be fetched and grepped for a
    string the intended commit added — that is how "the fix did not work" was
    found to be "the fix was never deployed".
 2. **Inference is not a finding.** If the evidence fits two explanations, say

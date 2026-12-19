@@ -1270,6 +1270,10 @@ const TRAPPED = () => {
     if (inBar(node)) continue
     if (inSheetAboveBar(node)) continue
     if (getComputedStyle(node).visibility === 'hidden') continue
+    // Inside a closed <details> (not its summary): nobody can read it, but
+    // Chromium still gives the hidden content a box. The Profit tab's closed
+    // "How this is worked out" and breakdown were reported as trapped (19 Dec).
+    if (node.closest('details:not([open])') && !node.closest('summary')) continue
     const r = node.getBoundingClientRect()
     if (r.height === 0 || r.width === 0) continue
     if (clippedByOwnScroller(node, r)) continue
@@ -1604,6 +1608,11 @@ for (const { theme, skin } of ROTATION_ONLY ? [] : PASSES) {
       page.on('dialog', (d) => {
         dialogs++
         d.dismiss().catch(() => {})
+      })
+      // A file picker opening is the control doing its job ("Upload Excel or
+      // CSV"): the phone's own chooser is the answer, not a change on the page.
+      page.on('filechooser', () => {
+        dialogs++
       })
 
       await page.goto(`http://localhost:${PORT}${screen.path}`, { waitUntil: 'networkidle' })

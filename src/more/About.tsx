@@ -55,7 +55,7 @@ export default function About() {
       </div>
 
       <section className="bg-raised border border-line2 rounded-xl px-4 py-3 space-y-1">
-        <p className="text-sm text-fg">TikShop</p>
+        <p className="text-sm text-fg">Livestream Buddy</p>
         <p className="text-xs text-faint">
           Live listing and orders for HOUZE, Table Matters and Painting Matters. Built in-house.
         </p>

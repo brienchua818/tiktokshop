@@ -269,7 +269,7 @@ function ProfitSG() {
       // Brien, 2 Dec 2026: the page slid left and right under a finger press. Only vertical
       // pan and pinch zoom start from this tab; the price lanes take the sideways drag.
       style={{ touchAction: 'pan-y pinch-zoom', overscrollBehaviorX: 'none' }}
-      className="flex flex-col gap-3 pb-2 overflow-x-hidden md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start"
+      className="flex flex-col gap-3 pb-2 overflow-x-clip md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start"
     >
       <div className="order-3 min-w-0 md:col-start-1 md:row-start-1 md:row-span-4">
         <CostCard f={f} set={set} costs={costs} qty={qty} />

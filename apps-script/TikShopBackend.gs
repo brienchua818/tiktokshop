@@ -21868,14 +21868,21 @@ function saveSisterState_(fn) {
  *
  * Rules, each one because a rate is money:
  *  - Rows are found BY LABEL, never by position: a row inserted above
- *    (as the CNY row was, 9 Dec) must not shift every rate down by one.
+ *    (as the CNY row was, 9 Dec) must not shift every rate down by one. A
+ *    label that equals the row's text wins; otherwise the row must START with
+ *    it and be the only one that does, so "Affiliate commission" can never
+ *    pick "Affiliate commission - Streamer" because of where the rows sit.
  *  - The raw number is read, not the displayed one: 7.085% shows as 7.09%.
  *  - Every value is checked against a sane range. One that is missing or out
- *    of range keeps its last good value (CacheService, 6 h), else the code
- *    default below (today's constants), and says so in `warnings`.
+ *    of range keeps its last value read from the sheet, for at most 6 h after
+ *    that read (CacheService), else the code default below (today's
+ *    constants), and says so in `warnings`. Only values read from the sheet
+ *    are ever kept as "last good": a default is never passed off as one.
  *  - The answer is cached 10 minutes, so the sheet is opened at most six
  *    times an hour however many phones and slider pages ask.
- *  - A changed value is one Log row ("rates: fx 1.3 -> 1.32").
+ *  - A value that differs from the last one read from the sheet is one Log
+ *    row ("rates: fx 1.3 -> 1.32"). With no earlier read in the cache (it was
+ *    evicted), nothing is logged: a code default is not "the last value".
  *
  * No Script Property: the sheet id is not a secret (the backend runs as the
  * owner, who can read it; nobody else can), and the cache is CacheService.
@@ -21888,8 +21895,13 @@ var RATES_TAB = 'Settings';
 /** The merged answer, ten minutes. */
 var RATES_CACHE_KEY = 'rates:v1:merged';
 var RATES_CACHE_TTL_S = 600;
-/** The last value of each rate that passed its check, six hours (CacheService's maximum). */
-var RATES_GOOD_KEY = 'rates:v1:good';
+/**
+ * The last value of each rate read from the sheet that passed its check, as
+ * {key: {v, t}} with t the time of that read (ms). Each is held over for at
+ * most RATES_GOOD_TTL_S after its own read, however often the entry is
+ * rewritten; CacheService's six hours is also its maximum.
+ */
+var RATES_GOOD_KEY = 'rates:v2:good';
 var RATES_GOOD_TTL_S = 21600;
 /** The warnings last logged, so the same problem is one Log row, not one per ten minutes. */
 var RATES_WARNED_KEY = 'rates:v1:warned';
@@ -21911,12 +21923,23 @@ var RATES_DEFAULTS = {
   affiliate: 0.17,
   gst: 0.09,
   target: 0.35,
-  targetLow: 0.35
+  targetLow: 0.35,
+  bulkySmallBelow: 0.4,
+  bulkyMediumBelow: 0.8,
+  bulkySmall: 30,
+  bulkyMedium: 60,
+  bulkyLarge: 90,
+  jnt1: 2.03,
+  jnt5: 2.87,
+  jnt10: 3.38,
+  jnt20: 5.42,
+  jntHeavy: 10
 };
 
 /**
- * Which Settings row is which rate: the start of its label in column A, case
- * and spacing ignored, and the range a sane value lies in.
+ * Which Settings row is which rate: its label in column A (case and spacing
+ * ignored; see ratesFindRow_ for how it matches), and the range a sane value
+ * lies in. `exact` rows must equal the label, never merely start with it.
  */
 var RATES_SPEC = [
   { key: 'fx', label: 'USD to SGD rate', min: 0.5, max: 3 },
@@ -21928,14 +21951,44 @@ var RATES_SPEC = [
   { key: 'transaction', label: 'Transaction fee', min: 0, max: 0.6 },
   { key: 'cashback', label: 'BXP Coins Cashback fee', min: 0, max: 0.6 },
   { key: 'cashbackCap', label: 'BXP Coins Cashback cap', min: 0, max: 200 },
-  { key: 'affiliate', label: 'Affiliate commission', min: 0, max: 0.6 },
+  { key: 'affiliate', label: 'Affiliate commission', exact: true, min: 0, max: 0.6 },
   { key: 'gst', label: 'Output GST on sale', min: 0, max: 0.6 },
   { key: 'target', label: 'Minimum net margin, price S$100 and up', min: 0.05, max: 0.8 },
-  { key: 'targetLow', label: 'Minimum net margin, price under S$100', min: 0.05, max: 0.8 }
+  { key: 'targetLow', label: 'Minimum net margin, price under S$100', min: 0.05, max: 0.8 },
+  { key: 'bulkySmallBelow', label: 'Bulky furniture: small if CBM below', min: 0.01, max: 5 },
+  { key: 'bulkyMediumBelow', label: 'Bulky furniture: medium if CBM below', min: 0.01, max: 5 },
+  { key: 'bulkySmall', label: 'Bulky delivery - small', min: 0, max: 500 },
+  { key: 'bulkyMedium', label: 'Bulky delivery - medium', min: 0, max: 500 },
+  { key: 'bulkyLarge', label: 'Bulky delivery - large', min: 0, max: 500 },
+  { key: 'jnt1', label: 'J&T: up to 1.00 kg', min: 0, max: 100 },
+  { key: 'jnt5', label: 'J&T: up to 5.00 kg', min: 0, max: 100 },
+  { key: 'jnt10', label: 'J&T: up to 10.00 kg', min: 0, max: 100 },
+  { key: 'jnt20', label: 'J&T: up to 20.00 kg', min: 0, max: 100 },
+  { key: 'jntHeavy', label: 'J&T: up to 30.00 kg', min: 0, max: 200 }
 ];
 
 function ratesLabel_(text) {
   return String(text == null ? '' : text).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The row for `spec`, or {problem}. A row whose label equals the spec's wins
+ * wherever it sits. Otherwise (not for `exact` specs) the one row whose label
+ * starts with it, e.g. "TikTok platform commission (Furniture, BXP)"; two or
+ * more such rows is a problem, never a guess by row order.
+ */
+function ratesFindRow_(rows, spec) {
+  var want = ratesLabel_(spec.label);
+  var starts = [];
+  for (var i = 0; i < (rows || []).length; i++) {
+    if (!rows[i]) continue;
+    var have = ratesLabel_(rows[i][0]);
+    if (have === want) return { row: rows[i] };
+    if (have.indexOf(want) === 0) starts.push(rows[i]);
+  }
+  if (!spec.exact && starts.length === 1) return { row: starts[0] };
+  if (starts.length > 1 && !spec.exact) return { problem: spec.key + ': ' + starts.length + ' rows start with "' + spec.label + '", none is exactly it' };
+  return { problem: spec.key + ': no row labelled "' + spec.label + '"' };
 }
 
 /**
@@ -21947,13 +22000,9 @@ function parseRatesRows_(rows) {
   var values = {};
   var problems = [];
   RATES_SPEC.forEach(function (spec) {
-    var want = ratesLabel_(spec.label);
-    var row = null;
-    for (var i = 0; i < (rows || []).length; i++) {
-      if (rows[i] && ratesLabel_(rows[i][0]).indexOf(want) === 0) { row = rows[i]; break; }
-    }
-    if (!row) { problems.push(spec.key + ': no row labelled "' + spec.label + '"'); return; }
-    var raw = row[1];
+    var found = ratesFindRow_(rows, spec);
+    if (!found.row) { problems.push(found.problem); return; }
+    var raw = found.row[1];
     var v = typeof raw === 'number' ? raw : (raw === '' || raw == null ? NaN : Number(raw));
     if (!isFinite(v)) { problems.push(spec.key + ': not a number (' + String(raw).slice(0, 40) + ')'); return; }
     if (v < spec.min || v > spec.max) {
@@ -21967,7 +22016,8 @@ function parseRatesRows_(rows) {
 
 /**
  * The rates to serve: each from the sheet when it passed, else its last good
- * value, else the default. `source` is the weakest of the three that was used,
+ * value (`good` is {key: number}, only values once read from the sheet), else
+ * the default. `source` is the weakest of the three that was used,
  * so 'sheet' means every rate came from the sheet just now.
  */
 function mergeRates_(parsed, good) {
@@ -21985,7 +22035,7 @@ function mergeRates_(parsed, good) {
   return { rates: rates, source: source };
 }
 
-/** "fx 1.3 -> 1.32, gst 0.09 -> 0.1", or '' when nothing changed. */
+/** "fx 1.3 -> 1.32, gst 0.09 -> 0.1", or '' when nothing changed. Only keys present in both count. */
 function ratesChanges_(before, after) {
   var out = [];
   RATES_SPEC.forEach(function (spec) {
@@ -21995,6 +22045,36 @@ function ratesChanges_(before, after) {
     }
   });
   return out.join(', ');
+}
+
+/**
+ * The stored last-good entry ({key: {v, t}}) as {key: number}, leaving out any
+ * read more than RATES_GOOD_TTL_S before `now`.
+ */
+function ratesGoodValues_(stored, now) {
+  var out = {};
+  if (!stored || typeof stored !== 'object') return out;
+  RATES_SPEC.forEach(function (spec) {
+    var e = stored[spec.key];
+    if (e && typeof e.v === 'number' && typeof e.t === 'number' && now - e.t <= RATES_GOOD_TTL_S * 1000) out[spec.key] = e.v;
+  });
+  return out;
+}
+
+/**
+ * The next last-good entry: each rate the sheet gave just now, stamped `now`;
+ * each other rate keeps its earlier entry (and its earlier time) while that is
+ * under six hours old. Defaults are never written.
+ */
+function ratesNextGood_(stored, parsed, now) {
+  var out = {};
+  var kept = ratesGoodValues_(stored, now);
+  RATES_SPEC.forEach(function (spec) {
+    var k = spec.key;
+    if (parsed && Object.prototype.hasOwnProperty.call(parsed.values, k)) out[k] = { v: parsed.values[k], t: now };
+    else if (Object.prototype.hasOwnProperty.call(kept, k)) out[k] = { v: stored[k].v, t: stored[k].t };
+  });
+  return out;
 }
 
 /** Settings!A:B, read raw. Its own function so a test can stand in for the sheet. */
@@ -22028,7 +22108,9 @@ function readRates_() {
   var hit = ratesCacheGet_(cache, RATES_CACHE_KEY);
   if (hit && hit.rates) return hit;
 
-  var good = ratesCacheGet_(cache, RATES_GOOD_KEY);
+  var now = Date.now();
+  var stored = ratesCacheGet_(cache, RATES_GOOD_KEY);
+  var good = ratesGoodValues_(stored, now);
   var parsed = null;
   var warnings = [];
   try {
@@ -22048,11 +22130,14 @@ function readRates_() {
   }
   ratesCachePut_(cache, RATES_WARNED_KEY, { s: signature }, RATES_GOOD_TTL_S);
 
-  var changes = ratesChanges_(good || RATES_DEFAULTS, merged.rates);
+  // Against the last values read from the sheet only: after an eviction there
+  // is nothing to compare with, and the code defaults are not "before".
+  var changes = parsed ? ratesChanges_(good, parsed.values) : '';
   if (changes) logEvent_('system', 'rates', '', 'rates: ' + changes, 'ok');
 
-  var answer = { rates: merged.rates, asOf: new Date().toISOString(), source: merged.source, warnings: warnings };
-  ratesCachePut_(cache, RATES_GOOD_KEY, merged.rates, RATES_GOOD_TTL_S);
+  var answer = { rates: merged.rates, asOf: new Date(now).toISOString(), source: merged.source, warnings: warnings };
+  var nextGood = ratesNextGood_(stored, parsed, now);
+  if (Object.keys(nextGood).length) ratesCachePut_(cache, RATES_GOOD_KEY, nextGood, RATES_GOOD_TTL_S);
   ratesCachePut_(cache, RATES_CACHE_KEY, answer, RATES_CACHE_TTL_S);
   return answer;
 }
@@ -23018,4 +23103,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = '25a44b6 2026-12-19';
+var BACKEND_BUILD = '02cf222 2026-12-19';

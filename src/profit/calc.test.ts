@@ -219,4 +219,17 @@ describe('injected rates (the sheet is the master, 19 Dec 2026)', () => {
     }
     expect({ ...RATES }).toEqual({ ...DEFAULT_RATES })
   })
+
+  it('the J&T card and the bulky thresholds and fees follow the rates too', async () => {
+    const { setRates, DEFAULT_RATES, jntFee, bulkyFee } = await import('./calc')
+    expect([jntFee(1), jntFee(5), jntFee(10), jntFee(20), jntFee(25)]).toEqual([2.03, 2.87, 3.38, 5.42, 10])
+    expect([bulkyFee(0.39), bulkyFee(0.4), bulkyFee(0.79), bulkyFee(0.8)]).toEqual([30, 60, 60, 90])
+    try {
+      setRates({ ...DEFAULT_RATES, jnt5: 3.1, jntHeavy: 12, bulkySmallBelow: 0.5, bulkyLarge: 120 })
+      expect([jntFee(4), jntFee(25)]).toEqual([3.1, 12])
+      expect([bulkyFee(0.45), bulkyFee(0.9)]).toEqual([30, 120])
+    } finally {
+      setRates(null)
+    }
+  })
 })

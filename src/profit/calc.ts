@@ -43,6 +43,18 @@ export const DEFAULT_RATES = {
   target: 0.35,
   /** Minimum net margin for a price under S$100. Brien, 2 Dec 2026. */
   targetLow: 0.35,
+  /** Bulky furniture delivery we absorb: small below `bulkySmallBelow` CBM, medium below `bulkyMediumBelow`, else large. */
+  bulkySmallBelow: 0.4,
+  bulkyMediumBelow: 0.8,
+  bulkySmall: 30,
+  bulkyMedium: 60,
+  bulkyLarge: 90,
+  /** TikTok Shop SG Standard Delivery (J&T), from 1 Apr 2026, GST included: up to 1, 5, 10, 20 kg, and above 20 kg. */
+  jnt1: 2.03,
+  jnt5: 2.87,
+  jnt10: 3.38,
+  jnt20: 5.42,
+  jntHeavy: 10.0,
 } as const
 
 export type Rates = { -readonly [K in keyof typeof DEFAULT_RATES]: number }
@@ -63,24 +75,27 @@ export function setRates(next: Partial<Record<RateKey, unknown>> | null | undefi
   }
 }
 
-/** TikTok Shop SG Standard Delivery (J&T), from 1 Apr 2026, GST included: [up to kg, S$]. */
-export const JNT_CARD: readonly (readonly [number, number])[] = [
-  [1, 2.03],
-  [5, 2.87],
-  [10, 3.38],
-  [20, 5.42],
+/** The J&T weight bands, in kg; each band's fee is a rate (jnt1 … jnt20), jntHeavy above the last. */
+const JNT_BANDS: readonly (readonly [number, RateKey])[] = [
+  [1, 'jnt1'],
+  [5, 'jnt5'],
+  [10, 'jnt10'],
+  [20, 'jnt20'],
 ]
-/** J&T above 20 kg. */
-export const JNT_HEAVY = 10.0
 
-export function jntFee(kg: number | null): number {
-  for (const [upTo, fee] of JNT_CARD) if ((kg ?? 0) <= upTo) return fee
-  return JNT_HEAVY
+/** The J&T card in force: [up to kg, S$]. */
+export function jntCard(): [number, number][] {
+  return JNT_BANDS.map(([kg, key]) => [kg, RATES[key]])
 }
 
-/** Bulky furniture delivery we absorb, by packed CBM. Cut-offs 0.40 and 0.80 are Claude's assumption, not confirmed. */
+export function jntFee(kg: number | null): number {
+  for (const [upTo, fee] of jntCard()) if ((kg ?? 0) <= upTo) return fee
+  return RATES.jntHeavy
+}
+
+/** Bulky furniture delivery we absorb, by packed CBM: thresholds and fees from the Settings tab. */
 export function bulkyFee(cbm: number): number {
-  return cbm < 0.4 ? 30 : cbm < 0.8 ? 60 : 90
+  return cbm < RATES.bulkySmallBelow ? RATES.bulkySmall : cbm < RATES.bulkyMediumBelow ? RATES.bulkyMedium : RATES.bulkyLarge
 }
 
 export type CostInput = {

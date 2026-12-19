@@ -321,7 +321,7 @@ export default function Profit() {
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-faint">
                   <Key className="bg-zone-loss">Loss</Key>
                   <Key className="bg-zone-thin">Under target</Key>
-                  <Key className="bg-zone-good">Target: 35% net</Key>
+                  <Key className="bg-zone-good">{targetText()}</Key>
                 </div>
                 <Switch
                   on={endings}
@@ -390,6 +390,11 @@ export default function Profit() {
 }
 
 const pctText = (x: number) => `${+(x * 100).toFixed(3)}%`
+/** "Target: 35% net", or both figures when the sheet's two minimum margins differ. */
+const targetText = () =>
+  RATES.target === RATES.targetLow
+    ? `Target: ${pctText(RATES.target)} net`
+    : `Target: ${pctText(RATES.target)} net (${pctText(RATES.targetLow)} under S$100)`
 
 function sgtTime(iso: string | null): string {
   if (!iso) return ''
@@ -470,7 +475,7 @@ function CostCard({
       />
       <Switch
         on={f.sourcingAgent}
-        label={f.sourcingAgent ? '5% agent fee: on, a sourcing agent found this' : '5% agent fee: off, no sourcing agent'}
+        label={f.sourcingAgent ? `${pctText(RATES.agent)} agent fee: on, a sourcing agent found this` : `${pctText(RATES.agent)} agent fee: off, no sourcing agent`}
         onToggle={() => set('sourcingAgent', !f.sourcingAgent)}
       />
       <div className="grid grid-cols-2 gap-2">
@@ -529,7 +534,7 @@ function CostCard({
 
       <div className="border-t border-line pt-2 text-sm">
         <Row
-          label={`${f.sourcingAgent ? 'Cost + 5% agent' : 'Supplier cost'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
+          label={`${f.sourcingAgent ? `Cost + ${pctText(RATES.agent)} agent` : 'Supplier cost'}${f.currency === 'USD' ? ` · US$1 = S$${RATES.fx}` : f.currency === 'CNY' ? ` · S$1 = CN¥${RATES.cnyPerSgd}` : ''}`}
           value={costs ? money(costs.base) : '-'}
         />
         <Row label="Sea freight" value={costs ? money(costs.freight) : '-'} />

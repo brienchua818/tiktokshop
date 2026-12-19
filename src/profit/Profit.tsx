@@ -13,6 +13,10 @@ import {
   type Costs,
   type Verdict,
 } from './calc'
+import { BreakdownDetails, ClearInput, Field, HowWorked, MarginRing, Row, Segmented, Switch, Toggle2 } from './ui'
+import { sgBreakdown } from './breakdown'
+import ProfitMY from './ProfitMY'
+import ProfitList from './ProfitList'
 
 /**
  * Profit: drag the selling price and read both sellers' profit.
@@ -28,7 +32,70 @@ import {
  */
 
 const KEY = 'tikshop.profit'
+const MARKET_KEY = 'tikshop.profit.market'
+const VIEW_KEY = 'tikshop.profit.view'
 
+type Market = 'sg' | 'my'
+
+/**
+ * Brien, 12 Dec 2026: a second calculator inside this tab for Sinaran Kayangan,
+ * his TikTok Shop Malaysia wall art. Singapore stays the default; the choice is
+ * kept on this device.
+ */
+export default function Profit() {
+  const [market, setMarketState] = useState<Market>(() => {
+    try {
+      return localStorage.getItem(MARKET_KEY) === 'my' ? 'my' : 'sg'
+    } catch {
+      return 'sg'
+    }
+  })
+  const setMarket = (m: Market) => {
+    setMarketState(m)
+    try {
+      localStorage.setItem(MARKET_KEY, m)
+    } catch {
+      /* the choice just is not remembered */
+    }
+  }
+  // Brien, 13 Dec 2026: a whole SKU list at once, beside the one-item calculator.
+  const [view, setViewState] = useState<'one' | 'list'>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'one'
+    } catch {
+      return 'one'
+    }
+  })
+  const setView = (v: 'one' | 'list') => {
+    setViewState(v)
+    try {
+      localStorage.setItem(VIEW_KEY, v)
+    } catch {
+      /* not remembered */
+    }
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Toggle2
+          label="Market"
+          value={market}
+          options={[['sg', 'SG', 'Singapore'], ['my', 'MY', 'Malaysia · Sinaran Kayangan']]}
+          onPick={(v) => setMarket(v as Market)}
+        />
+        <Toggle2
+          label="Work out"
+          value={view}
+          options={[['one', 'One', 'One item'], ['list', 'List', 'Whole list']]}
+          onPick={(v) => setView(v as 'one' | 'list')}
+        />
+      </div>
+      {view === 'list' ? <ProfitList market={market} loadSg={loadSgFields} /> : market === 'sg' ? <ProfitSG /> : <ProfitMY />}
+    </div>
+  )
+}
+
+export type SgFields = Fields
 type Fields = {
   cost: string
   currency: 'USD' | 'SGD' | 'CNY'
@@ -69,6 +136,11 @@ const START: Fields = {
 
 type Saved = { fields: Fields; price: number | null; endings: boolean; seller: 'host' | 'aff' }
 
+/** The Singapore calculator's figures as last typed on this phone (the whole-list view prices with them). */
+export function loadSgFields(): SgFields {
+  return load().fields
+}
+
 function load(): Saved {
   const fallback: Saved = { fields: START, price: null, endings: true, seller: 'aff' }
   try {
@@ -108,9 +180,7 @@ const num = (s: string): number | null => {
 const money = (v: number, dp = 2) =>
   (v < 0 ? '-S$' : 'S$') + Math.abs(v).toLocaleString('en-SG', { minimumFractionDigits: dp, maximumFractionDigits: dp })
 const short = (v: number) => money(v, Math.abs(v) >= 100 ? 0 : 2)
-const pct = (v: number) => `${(v * 100).toFixed(1)}%`
-
-export default function Profit() {
+function ProfitSG() {
   const saved = useMemo(load, [])
   const [f, setF] = useState<Fields>(saved.fields)
   const [endings, setEndings] = useState(saved.endings)
@@ -366,29 +436,17 @@ export default function Profit() {
               <Result title="Affiliate sells" tone="aff" price={p} cost={costs!.total} affiliate target={marks.aff} qty={qty} />
             </div>
             <div className="order-4 min-w-0 md:col-start-2 md:row-start-3">
-              <Breakdown price={p} costs={costs!} agentFee={f.sourcingAgent} seller={seller} onSeller={setSeller} />
+              <Breakdown price={p} input={input} costs={costs!} agentFee={f.sourcingAgent} seller={seller} onSeller={setSeller} />
             </div>
           </>
         )}
 
-        <p className="order-5 md:col-start-2 md:row-start-4 text-[11px] text-faint px-1">
+        <HowWorked>
           Same maths as the QUICK PRICE tab of the India Livestream Profit Calculator sheet. Commission 7.085%, LIVE Xtra
           3.27%, transaction 3.27%, BXP cashback 5.45% (cap S$30), affiliate 17%, output GST 9%. Typed figures stay on
           this device.
-        </p>
+        </HowWorked>
     </div>
-  )
-}
-
-/** An on/off control: a button with aria-pressed, so it reads as a toggle and the UI audit sees it change. */
-function Switch({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
-  return (
-    <button type="button" aria-pressed={on} onClick={onToggle} className="min-h-11 inline-flex items-center gap-2.5 text-sm text-fg2 text-left">
-      <span className={`relative block h-6 w-10 shrink-0 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-chip2 border border-line'}`}>
-        <span className={`absolute top-1 left-1 block h-4 w-4 rounded-full bg-fg transition-transform ${on ? 'translate-x-4' : 'translate-x-0'}`} />
-      </span>
-      <span className="min-w-0">{label}</span>
-    </button>
   )
 }
 
@@ -407,15 +465,13 @@ function CostCard({
   return (
     <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What it costs">
       <p className="text-xs font-semibold tracking-wide text-muted uppercase">What it costs · per unit</p>
-      <Field label="Supplier cost" suffix={f.currency}>
-        <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" suffix />
-      </Field>
-      <Segmented
-        label="Currency"
-        value={f.currency}
-        options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]}
-        onPick={(v) => set('currency', v as Fields['currency'])}
-      />
+      {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+        <Field label="Supplier cost">
+          <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per unit" />
+        </Field>
+        <Segmented label="Currency" fit value={f.currency} options={[['USD', 'USD'], ['SGD', 'SGD'], ['CNY', 'CNY']]} onPick={(v) => set('currency', v as Fields['currency'])} />
+      </div>
       <Switch
         on={f.sourcingAgent}
         label={f.sourcingAgent ? '5% agent fee: on, a sourcing agent found this' : '5% agent fee: off, no sourcing agent'}
@@ -489,120 +545,6 @@ function CostCard({
         {costs && <p className="text-right text-xs text-faint tabular-nums">{money(costs.total * qty, 0)} for {qty.toLocaleString('en-SG')} pcs</p>}
       </div>
     </section>
-  )
-}
-
-const INPUT =
-  'w-full min-w-0 h-11 px-3 rounded-lg bg-sunken border border-line text-fg tabular-nums outline-none focus:border-accent placeholder:text-ghost'
-
-/**
- * A cost-card input with a clear (×) button inside it, shown only when the field has a value.
- * Tapping it empties the field and keeps the keyboard there (Brien, 2 Dec 2026). `suffix` leaves
- * room for the unit the Field prints at the right edge.
- */
-function ClearInput({
-  value,
-  onValue,
-  label,
-  inputMode,
-  placeholder,
-  suffix,
-}: {
-  value: string
-  onValue: (v: string) => void
-  label: string
-  inputMode: 'decimal' | 'numeric'
-  placeholder?: string
-  suffix?: boolean
-}) {
-  const ref = useRef<HTMLInputElement>(null)
-  const filled = value !== ''
-  return (
-    <span className="relative block">
-      <input
-        ref={ref}
-        value={value}
-        inputMode={inputMode}
-        placeholder={placeholder}
-        aria-label={label}
-        onChange={(e) => onValue(e.target.value)}
-        className={`${INPUT} ${filled ? (suffix ? 'pr-20' : 'pr-11') : ''}`}
-      />
-      {filled && (
-        <button
-          type="button"
-          aria-label={`Clear ${label.charAt(0).toLowerCase()}${label.slice(1)}`}
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={(e) => {
-            e.preventDefault()
-            onValue('')
-            ref.current?.focus()
-          }}
-          className={`absolute top-0 ${suffix ? 'right-9' : 'right-0'} h-11 w-11 flex items-center justify-center`}
-        >
-          <span className="h-5 w-5 rounded-full bg-chip2 text-muted text-sm leading-none flex items-center justify-center" aria-hidden="true">
-            ×
-          </span>
-        </button>
-      )}
-    </span>
-  )
-}
-
-function Field({ label, suffix, children }: { label: string; suffix?: string; children: React.ReactNode }) {
-  return (
-    <label className="block min-w-0">
-      <span className="block text-xs text-muted mb-1">{label}</span>
-      <span className="relative block">
-        {children}
-        {suffix && <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-faint">{suffix}</span>}
-      </span>
-    </label>
-  )
-}
-
-function Segmented({
-  label,
-  value,
-  options,
-  onPick,
-}: {
-  label: string
-  value: string
-  options: [string, string][]
-  onPick: (v: string) => void
-}) {
-  return (
-    <div>
-      <span className="block text-xs text-muted mb-1">{label}</span>
-      <div
-        className="grid gap-1 p-1 rounded-xl bg-sunken border border-line2"
-        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
-        role="group"
-        aria-label={label}
-      >
-        {options.map(([v, text]) => (
-          <button
-            key={v}
-            type="button"
-            aria-pressed={value === v}
-            onClick={() => onPick(v)}
-            className={`min-h-9 rounded-lg text-sm truncate ${value === v ? 'bg-raised text-fg font-semibold border border-line' : 'text-faint'}`}
-          >
-            {text}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between gap-2 py-1 text-muted">
-      <span className="min-w-0 truncate">{label}</span>
-      <span className="tabular-nums text-fg">{value}</span>
-    </div>
   )
 }
 
@@ -700,50 +642,16 @@ function Result({
   )
 }
 
-/**
- * The net margin as a ring, as on the public Profit Slider (Brien, 2 Dec 2026): the arc is the
- * margin, the notch is the target for this price, the figure sits in the middle.
- */
-function MarginRing({ margin, target, tone }: { margin: number; target: number; tone: 'host' | 'aff' | 'bad' }) {
-  const r = 26
-  const c = 2 * Math.PI * r
-  const f = Math.max(0, Math.min(1, margin))
-  const a = 2 * Math.PI * target - Math.PI / 2
-  const ink = tone === 'host' ? 'text-host' : tone === 'aff' ? 'text-aff' : 'text-bad'
-  return (
-    <div className="relative h-14 w-14 sm:h-16 sm:w-16 shrink-0" role="img" aria-label={`Net margin ${pct(margin)}, target ${pct(target)}`}>
-      <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden="true">
-        <circle cx="32" cy="32" r={r} fill="none" strokeWidth="6" stroke="currentColor" className="text-hair" />
-        <circle
-          cx="32"
-          cy="32"
-          r={r}
-          fill="none"
-          strokeWidth="6"
-          strokeLinecap="round"
-          stroke="currentColor"
-          strokeDasharray={`${f * c} ${c}`}
-          transform="rotate(-90 32 32)"
-          className={ink}
-        />
-        <circle cx={32 + r * Math.cos(a)} cy={32 + r * Math.sin(a)} r="2.5" fill="currentColor" className="text-fg" />
-      </svg>
-      <span className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-        <span className="text-xs sm:text-[13px] font-bold tabular-nums text-fg">{pct(margin)}</span>
-        <span className="mt-0.5 text-[9px] font-semibold tracking-wider text-faint">NET</span>
-      </span>
-    </div>
-  )
-}
-
 function Breakdown({
   price,
+  input,
   costs,
   agentFee,
   seller,
   onSeller,
 }: {
   price: number
+  input: CostInput
   costs: Costs
   agentFee: boolean
   seller: 'host' | 'aff'
@@ -788,24 +696,7 @@ function Breakdown({
         ))}
         {net > 0 && <div style={{ width: `${(net / whole) * 100}%`, background: 'var(--c-pf-net)' }} />}
       </div>
-      <div className="divide-y divide-hair text-sm">
-        <Line label="Selling price" value={price} share={1} colour="var(--c-fg)" strong />
-        {parts.map(([label, v, colour]) => (
-          <Line key={label} label={label} value={-v} share={v / price} colour={colour} />
-        ))}
-        <Line label="Net profit" value={net} share={Math.abs(net) / price} colour={net < 0 ? 'var(--c-zone-loss)' : 'var(--c-pf-net)'} strong />
-      </div>
+      <BreakdownDetails b={sgBreakdown(price, input, costs, aff)} money={money} />
     </section>
-  )
-}
-
-function Line({ label, value, share, colour, strong }: { label: string; value: number; share: number; colour: string; strong?: boolean }) {
-  return (
-    <div className="grid grid-cols-[10px_minmax(0,1fr)_auto_44px] items-center gap-2 py-1.5">
-      <span className="h-2.5 w-2.5 rounded-sm" style={{ background: colour }} />
-      <span className={`min-w-0 truncate ${strong ? 'text-fg font-semibold' : 'text-muted'}`}>{label}</span>
-      <span className={`tabular-nums ${strong ? 'font-semibold' : ''} ${value < 0 && strong ? 'text-bad' : 'text-fg'}`}>{money(value)}</span>
-      <span className="text-right text-xs tabular-nums text-faint">{pct(share)}</span>
-    </div>
   )
 }

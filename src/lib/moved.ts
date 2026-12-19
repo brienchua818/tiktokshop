@@ -1,4 +1,4 @@
-import { allDrafts, needsAttention, pendingCount, type QueuedDraft } from '../offline/queue'
+import { allDrafts, forgetConnection, needsAttention, pendingCount, type QueuedDraft } from '../offline/queue'
 
 /**
  * "We moved": the app's old address handing its phones to the new one.
@@ -78,33 +78,71 @@ export function queueHold(drafts: readonly QueuedDraft[]): QueueHold {
 /**
  * What the start-up check decided.
  *
- *   move     nothing unsent, or the queue cannot be read at all (a private
- *            window has none to strand): go now, before the app draws
+ *   move     nothing unsent: go now, before the app draws
  *   stay     drafts are unsent: draw the app, with the banner
- *   unknown  the read did not answer in time: draw the app, with the banner,
- *            which keeps asking
+ *   unknown  the read did not answer in time, or failed every time it was
+ *            tried: draw the app, with the banner, which keeps asking
+ *
+ * A failed read is never taken as "nothing to lose" here (review, 19 Dec):
+ * IndexedDB on WebKit drops its connection now and then (offline/queue.ts,
+ * forgetConnection), and a phone whose drafts could not be read this once
+ * still holds them. So a failure is retried on a fresh connection, and if it
+ * keeps failing the banner takes over; it decides, with more time, whether the
+ * queue is truly unreadable (a private window) before moving anyone.
  */
 export type StartDecision = { kind: 'move' } | { kind: 'stay'; hold: QueueHold } | { kind: 'unknown' }
+
+/** How many times the start-up check reads the queue before handing over to the banner. */
+export const START_READ_TRIES = 3
 
 export async function decideAtStart(
   read: () => Promise<readonly QueuedDraft[]> = allDrafts,
   timeoutMs = 4000,
+  retryGapMs = 250,
 ): Promise<StartDecision> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>((resolve) => {
     timer = setTimeout(() => resolve('late'), timeoutMs)
   })
   try {
-    const drafts = await Promise.race([read(), late])
-    if (drafts === 'late') return { kind: 'unknown' }
-    const hold = queueHold(drafts)
-    return hold.unsent === 0 ? { kind: 'move' } : { kind: 'stay', hold }
-  } catch {
-    // IndexedDB unreadable: there is no queue here to lose.
-    return { kind: 'move' }
+    for (let attempt = 1; attempt <= START_READ_TRIES; attempt++) {
+      try {
+        const drafts = await Promise.race([read(), late])
+        if (drafts === 'late') return { kind: 'unknown' }
+        const hold = queueHold(drafts)
+        return hold.unsent === 0 ? { kind: 'move' } : { kind: 'stay', hold }
+      } catch {
+        // Unreadable this time: try again on a new connection.
+        forgetConnection()
+        if (attempt === START_READ_TRIES) break
+        const waited = await Promise.race([
+          new Promise<'gap'>((resolve) => setTimeout(() => resolve('gap'), retryGapMs * attempt)),
+          late,
+        ])
+        if (waited === 'late') return { kind: 'unknown' }
+      }
+    }
+    return { kind: 'unknown' }
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+/**
+ * The banner's rule for a read that fails (review, 19 Dec).
+ *
+ * Once this phone has been seen holding unsent drafts, a failed read never
+ * moves it: the drafts are still there, and moving would strand them on this
+ * origin with no warning. Only a phone never seen holding any, whose queue has
+ * failed every read for `BANNER_FAILING_MS` (at least
+ * `BANNER_ERRORS_BEFORE_MOVE` reads in a row), is taken to have no readable
+ * queue at all, and moved.
+ */
+export const BANNER_ERRORS_BEFORE_MOVE = 5
+export const BANNER_FAILING_MS = 10_000
+
+export function moveOnReadError(seenUnsent: boolean, errorsInARow: number, failingForMs: number): boolean {
+  return !seenUnsent && errorsInARow >= BANNER_ERRORS_BEFORE_MOVE && failingForMs >= BANNER_FAILING_MS
 }
 
 /** The page's own navigation, behind a seam so tests can see it without leaving. */

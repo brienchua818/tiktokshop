@@ -84,9 +84,36 @@ describe('at start, on a bridge build', () => {
     expect(await decideAtStart(async () => q)).toEqual({ kind: 'stay', hold: { unsent: 3, needYou: 1 } })
   })
 
-  it('moves when IndexedDB cannot be read (a private window holds no queue)', async () => {
+  it('reads again after a failed read, so one dropped connection does not move a phone with drafts', async () => {
     const { decideAtStart } = await import('./moved')
-    expect(await decideAtStart(async () => Promise.reject(new Error('IDB blocked')))).toEqual({ kind: 'move' })
+    let calls = 0
+    const read = async () => {
+      calls += 1
+      if (calls === 1) throw new Error('Connection to Indexed Database server lost')
+      return [draft()]
+    }
+    expect(await decideAtStart(read, 4000, 5)).toEqual({ kind: 'stay', hold: { unsent: 1, needYou: 0 } })
+    expect(calls).toBe(2)
+  })
+
+  it('never moves on failed reads: after every try fails it hands over to the banner', async () => {
+    const { decideAtStart, START_READ_TRIES } = await import('./moved')
+    let calls = 0
+    const read = async (): Promise<QueuedDraft[]> => {
+      calls += 1
+      throw new Error('IDB blocked')
+    }
+    expect(await decideAtStart(read, 4000, 5)).toEqual({ kind: 'unknown' })
+    expect(calls).toBe(START_READ_TRIES)
+  })
+
+  it('a failed read moves only a phone never seen holding drafts, and only once it has kept failing', async () => {
+    const { moveOnReadError, BANNER_ERRORS_BEFORE_MOVE: n, BANNER_FAILING_MS: ms } = await import('./moved')
+    expect(moveOnReadError(true, 1000, 10 * 60_000)).toBe(false)
+    expect(moveOnReadError(false, 1, 0)).toBe(false)
+    expect(moveOnReadError(false, n, ms - 1)).toBe(false)
+    expect(moveOnReadError(false, n - 1, ms * 10)).toBe(false)
+    expect(moveOnReadError(false, n, ms)).toBe(true)
   })
 
   it('does not move on a read that never answers; the banner keeps asking', async () => {
@@ -147,6 +174,69 @@ describe('the banner', () => {
     })
     expect(replace).toHaveBeenCalledTimes(1)
     expect(replace.mock.calls[0]?.[0]).toBe(`${NEW}${location.pathname}${location.search}${location.hash}`)
+  })
+
+  it('once it has seen unsent drafts, a run of failed reads never moves the page', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      const real = await import('../offline/queue')
+      let failing = false
+      vi.doMock('../offline/queue', () => ({
+        ...real,
+        allDrafts: () => (failing ? Promise.reject(new Error('Connection to Indexed Database server lost')) : real.allDrafts()),
+      }))
+      const moved = await import('./moved')
+      const { default: MovedBanner } = await import('../ui/MovedBanner')
+      const replace = vi.spyOn(moved.nav, 'replace').mockImplementation(() => {})
+      await real.enqueue(draft(), null)
+      await act(async () => {
+        root.render(<MovedBanner movedTo={NEW} initial={{ unsent: 1, needYou: 0 }} />)
+      })
+      failing = true
+      for (let i = 0; i < 30; i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(2000)
+          await Promise.resolve()
+        })
+      }
+      expect(replace).not.toHaveBeenCalled()
+      expect(host.textContent).toContain('Sending 1 draft from this phone first')
+    } finally {
+      vi.doUnmock('../offline/queue')
+      vi.useRealTimers()
+    }
+  })
+
+  it('moves a phone never seen holding drafts once its queue has stayed unreadable', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      const real = await import('../offline/queue')
+      vi.doMock('../offline/queue', () => ({
+        ...real,
+        allDrafts: () => Promise.reject(new Error('IDB blocked')),
+      }))
+      const moved = await import('./moved')
+      const { default: MovedBanner } = await import('../ui/MovedBanner')
+      const replace = vi.spyOn(moved.nav, 'replace').mockImplementation(() => {})
+      await act(async () => {
+        root.render(<MovedBanner movedTo={NEW} initial={null} />)
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(4000)
+        await Promise.resolve()
+      })
+      expect(replace).not.toHaveBeenCalled()
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(2000)
+          await Promise.resolve()
+        })
+      }
+      expect(replace).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.doUnmock('../offline/queue')
+      vi.useRealTimers()
+    }
   })
 
   it('says how many need fixing here first', async () => {

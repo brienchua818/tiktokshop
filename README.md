@@ -14,6 +14,22 @@ banner, then moves itself. The bridge's service worker is the self-destroying
 one, so an installed phone is not left on the old cached shell. Normal builds
 leave `VITE_MOVED_TO` unset and the guard is off.
 
+**Switching the Netlify names (order matters).** The old `livestreambuddy`
+project 302s every path to `sheldon-tikshop.netlify.app/*`, and the bridge's
+`netlify.toml` proxies `/api/*` to `livestreambuddy.netlify.app`. So:
+
+1. Rename the redirect project (`livestreambuddy`) to a temporary name.
+2. Deploy the bridge folder to it while it has that temporary name (never
+   while it is called `livestreambuddy`: its `/api` proxy would point at
+   itself, and the guard is off on its own origin).
+3. Rename the real project (`sheldon-tikshop`) to `livestreambuddy`.
+4. Rename the bridge project to `sheldon-tikshop`.
+
+Renaming the redirect project straight to `sheldon-tikshop` would make its
+302 rule send that address to itself (a loop) until the bridge deploy lands.
+Between steps 3 and 4 the old address is briefly a free name (404), so do
+steps 3 and 4 back to back, outside a live.
+
 Built for one job: creating SKUs on a phone, one-handed, standing in a factory
 while a livestream runs, on bad Wi-Fi.
 

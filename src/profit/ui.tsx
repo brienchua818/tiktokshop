@@ -320,7 +320,7 @@ export function BreakdownDetails({
           </span>
         </span>
         <span className={`text-xs tabular-nums ${c.net < 0 ? 'text-bad' : 'text-faint'}`}>
-          net {money(c.net)} · {share(c.net, c.price)}
+          net profit {money(c.net)} · {share(c.net, c.price)}
         </span>
       </summary>
       <div className="space-y-2 pb-1">

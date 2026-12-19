@@ -220,7 +220,7 @@ export default function ProfitMY() {
   const p = price ?? marks?.target ?? null
 
   return (
-    <div className="flex flex-col gap-3 pb-2 md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:items-start">
+    <div className="flex flex-col gap-3 pb-2 md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:grid-rows-[auto_auto_auto_1fr] md:items-start">
       <section className="order-1 min-w-0 md:col-start-2 md:row-start-1 bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="Selling price in ringgit">
         <div className="flex items-end justify-between gap-3">
           <label className="min-w-0 flex-1">
@@ -271,7 +271,7 @@ export default function ProfitMY() {
             {(
               [
                 ['Break-even', marks.even, 'text-bad border-bad-line'],
-                ['35% net after Isis', marks.target, 'text-host border-host'],
+                ['35% net profit after Isis', marks.target, 'text-host border-host'],
               ] as const
             ).map(([label, v, tone]) => (
               <button
@@ -301,7 +301,7 @@ export default function ProfitMY() {
       {costs && p != null && (
         <>
           <div className="order-2 min-w-0 md:col-start-2 md:row-start-2">
-            <MyResult title="Net after Isis" price={p} costs={costs} />
+            <MyResult title="Net profit after Isis" price={p} costs={costs} />
           </div>
           <MyBreakdownCard price={p} input={input} costs={costs} />
         </>
@@ -311,7 +311,7 @@ export default function ProfitMY() {
         <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What one painting costs">
           <p className="text-xs font-semibold tracking-wide text-muted uppercase">What one painting costs</p>
           {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-1 items-end gap-2">
             <Field label="Supplier cost">
               <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per painting" />
             </Field>
@@ -482,14 +482,14 @@ export default function ProfitMY() {
             <Row label={f.jdOn && f.sstOn ? 'Carton + padding, with SST' : 'Carton + padding'} value={costs ? rm(costs.carton) : '-'} />
             {costs?.warehouse && (
               <Row
-                label={`JD handling + ${num(f.jdDays) ?? 0} days storage${f.sstOn ? ' + SST' : ''}`}
-                value={`${rm(costs.warehouse.handling)} + ${rm(costs.warehouse.storage)}${f.sstOn ? ` + ${rm(costs.warehouse.sst)}` : ''}`}
+                label={`JD warehouse, ${num(f.jdDays) ?? 0} days${f.sstOn ? ' + SST' : ''}`}
+                value={rm(costs.warehouse.handling + costs.warehouse.storage + (f.sstOn ? costs.warehouse.sst : 0))}
               />
             )}
             {costs && costs.returns > 0 && <Row label="Returns we pay for (per order)" value={rm(costs.returns)} />}
             <Row
-              label={`Shipping ${costs?.estimatedShipping ? '(J&T estimate) ' : ''}${costs ? rm(costs.shippingFee) : ''} on ${costs ? costs.kg.toFixed(1) : '-'} kg`}
-              value={costs ? `we pay ${rm(costs.sellerShipping)}` : '-'}
+              label={f.freeShipping ? 'Shipping (free shipping)' : 'Shipping (buyer pays)'}
+              value={costs ? rm(costs.sellerShipping) : '-'}
             />
             <Row label="Platform support fee" value={rm(fees.platformFee)} />
             {costs && (
@@ -534,7 +534,7 @@ function MyResult({ title, price, costs }: { title: string; price: number; costs
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-bold tracking-wider uppercase truncate text-host">{title}</p>
         <p className={`mt-0.5 text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{rm(net)}</p>
-        <p className="text-xs text-faint truncate">net per painting · {pct(margin)}</p>
+        <p className="text-xs text-faint truncate">net profit per painting · {pct(margin)}</p>
         {target != null && target !== price && (
           <p className="text-xs text-faint truncate">
             {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the 35% price of {rm(target, 0)}

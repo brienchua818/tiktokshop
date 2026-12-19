@@ -145,9 +145,9 @@ describe('Profit tab', () => {
     const grid = [...el.querySelectorAll('button')].filter((b) => / · (break-even|35% net)/.test(b.textContent ?? ''))
     expect(grid.map((b) => b.querySelector('span')?.textContent)).toEqual([
       'Host · break-even',
-      'Host · 35% net',
+      'Host · 35% net profit',
       'Affiliate · break-even',
-      'Affiliate · 35% net',
+      'Affiliate · 35% net profit',
     ])
     expect(grid[0]?.parentElement?.className).toContain('grid-cols-2')
   })
@@ -203,7 +203,7 @@ describe('Profit tab: where the rates came from (19 Dec 2026)', () => {
     expect(line().textContent).toBe('Rates from the Profit Calculator sheet · updated 19 Dec, 17:30')
     expect(el.textContent).toContain('US$1 = S$1.4')
     // The labels beside the figures follow the sheet too (no fixed 5% or 35%).
-    expect(el.textContent).toContain('Target: 40% net (30% under S$100)')
+    expect(el.textContent).toContain('Target: 40% net profit (30% under S$100)')
     expect(el.textContent).not.toContain('Target: 35% net')
     expect(el.textContent).not.toContain('5% agent')
     expect(el.textContent).toContain('6% agent fee')
@@ -267,11 +267,11 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     // carton (RM8.33), no SST (Brien: "We don't pay sst"), Isis 10% on every sale:
     // RM78.42 / (1 − 13% − 3.5% − 10% − 35%) = RM203.69. See calc-my.test.ts for the working.
     expect(button(el, /^60×60$/).getAttribute('aria-pressed')).toBe('true')
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM204')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM204')
     expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('204')
     // One price per painting: Isis runs every sale, so there is no host or affiliate split.
     expect(el.textContent).not.toContain('Affiliate')
-    expect(el.querySelector('section[aria-label="Net after Isis"]')!.textContent).toContain('35.')
+    expect(el.querySelector('section[aria-label="Net profit after Isis"]')!.textContent).toContain('35.')
     // The choice of market is remembered on this device.
     expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
   })
@@ -297,7 +297,7 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(card.textContent).toContain('Cost to cover')
     expect(el.querySelector('section[aria-label="Selling price in ringgit"]')!.textContent).toContain('Cost to cover')
     // The result carries the same margin ring as Singapore.
-    expect(el.querySelector('section[aria-label="Net after Isis"] [role="img"]')!.getAttribute('aria-label')).toContain('target 35.0%')
+    expect(el.querySelector('section[aria-label="Net profit after Isis"] [role="img"]')!.getAttribute('aria-label')).toContain('target 35.0%')
   })
 
   it('Isis takes 10% by default, and JD off drops its fees', async () => {
@@ -316,10 +316,10 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(card.textContent).toContain('Net profitRM71.52')
     // Turning JD off takes out its RM2.95: RM75.47 / 38.5% = RM196.03.
     await act(async () => button(el, /JD warehouse/).click())
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM197')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM197')
     // Isis at 0%: RM75.47 / 48.5% = RM155.61.
     await typeInto(isis, '0')
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM156')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM156')
   })
 
   it('the Isis agency switch takes the 10% off and back on, keeping the typed % (fix, 19 Dec)', async () => {
@@ -328,16 +328,16 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
     const sw = () => button(el, /Isis agency/)
     expect(sw().getAttribute('aria-pressed')).toBe('true')
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM204')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM204')
     await act(async () => sw().click())
     expect(sw().getAttribute('aria-pressed')).toBe('false')
     // No Isis: RM78.42 / (1 - 13% - 3.5% - 35%) = RM161.69.
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM162')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM162')
     expect(el.textContent).toContain('Isis off')
     expect((el.querySelector('input[aria-label="Isis commission in percent"]') as HTMLInputElement).value).toBe('10')
     expect(JSON.parse(localStorage.getItem('tikshop.profit.my')!).fields.agencyOn).toBe(false)
     await act(async () => sw().click())
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM204')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM204')
   })
 
   it('a painting size fills in its carton, its price and the size JD stores it at', async () => {
@@ -350,7 +350,7 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(val('Carton length in cm')).toBe('92.5')
     expect(val('Stored painting length in cm')).toBe('91')
     // The 92.5 × 62.5 × 6 cm carton bills as 7 kg: RM84.07 / 38.5% = RM218.36.
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM219')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM219')
   })
 
   it('opens with no SST and no import tax, and both can be turned on', async () => {
@@ -363,11 +363,11 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(button(el, /Malaysian SST/).textContent).toContain('not paid')
     // SST on: TikTok's fees with 8%, 6% on shipping, JD and the carton: RM79.73 / 37.18% = RM214.43.
     await act(async () => button(el, /Malaysian SST/).click())
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM215')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM215')
     // Plus 10% sales tax at import on the RM58.43 painting and RM8.33 freight: RM86.69 / 37.18% = RM233.18.
     await typeInto(tax, '10')
     expect(el.textContent).toContain('Import duty + sales tax')
-    expect(button(el, /35% net after Isis/).textContent).toContain('RM234')
+    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM234')
   })
 })
 
@@ -392,7 +392,7 @@ describe('Profit tab, whole list', () => {
     expect(lamp.textContent).toContain('S$28.88')
     expect(lamp.textContent).toContain('S$52.88')
     expect(el.querySelector('section[aria-label="No cost here"]')!.textContent).toContain('No cost')
-    expect(el.textContent).toContain('Download the list with prices')
+    expect(el.textContent).toContain('Download CSV')
     // Each product has its own breakdown, at whichever of its prices is picked.
     expect(lamp.querySelector('details summary')!.textContent).toContain('Show breakdown')
     expect(lamp.querySelector('details')!.textContent).not.toContain('Affiliate 17%')

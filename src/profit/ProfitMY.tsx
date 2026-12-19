@@ -165,7 +165,8 @@ export function myInputOf(f: MyFields): MyInput {
     returns: (num(f.returns) ?? 0) / 100,
     bxp: f.bxp,
     // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale.
-    agency: (num(f.agency) ?? 0) / 100,
+    // The switch takes Isis off without losing the typed % (the sheet's ISIS AGENCY? YES/NO).
+    agency: f.agencyOn ? (num(f.agency) ?? 0) / 100 : 0,
     affiliateRate: (num(f.affiliate) ?? 0) / 100,
     importTax: (num(f.importTax) ?? 0) / 100,
     importDuty: (num(f.importDuty) ?? 0) / 100,
@@ -375,7 +376,7 @@ export default function ProfitMY() {
               <ClearInput value={f.shipping} inputMode="decimal" placeholder="J&T" onValue={(v) => set('shipping', v)} label="Shipping fee in RM before SST" />
             </Field>
           </Fold>
-          <Fold title="Isis and TikTok fees" hint={`Isis ${f.agency || 0}% · BXP ${f.bxp ? 'on' : 'off'} · SST ${f.sstOn ? 'on' : 'off'}`}>
+          <Fold title="Isis and TikTok fees" hint={`Isis ${f.agencyOn ? `${f.agency || 0}%` : 'off'} · BXP ${f.bxp ? 'on' : 'off'} · SST ${f.sstOn ? 'on' : 'off'}`}>
             <div className="grid grid-cols-2 gap-2">
               <Field label="Isis commission" suffix="%">
                 <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Isis commission in percent" suffix />
@@ -387,6 +388,11 @@ export default function ProfitMY() {
                 <ClearInput value={f.returns} inputMode="decimal" placeholder="0" onValue={(v) => set('returns', v)} label="Share of orders returned at our cost in percent" suffix />
               </Field>
             </div>
+            <Switch
+              on={f.agencyOn}
+              label={f.agencyOn ? `Isis agency: on, ${f.agency || 0}% of each sale` : 'Isis agency: off, no agency on this sale'}
+              onToggle={() => set('agencyOn', !f.agencyOn)}
+            />
             <Switch
               on={f.bxp}
               label={f.bxp ? `Bonus Extra Programme: on (${rate(fees.commissionBxp)} + ${rate(fees.bxp)})` : `Bonus Extra Programme: off (${rate(fees.commissionNonBxp)})`}

@@ -14,6 +14,9 @@ async function mount() {
   await act(async () => root.render(<Profit />))
   return el
 }
+/** The sheet's QUICK PRICE adds the 5% agent; the tab adds it only with the switch on (Brien, 13 Dec). */
+const withAgent = (fields: Record<string, unknown> = {}) =>
+  localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { ...fields, sourcingAgent: true } }))
 // Matches a button's visible text, or its full name where it shows a short one (the SG/MY and One/List switches).
 const button = (el: HTMLElement, text: RegExp) =>
   [...el.querySelectorAll('button')].find((b) => text.test(b.textContent ?? '') || text.test(b.getAttribute('aria-label') ?? ''))!
@@ -24,7 +27,18 @@ describe('Profit tab', () => {
     document.body.innerHTML = ''
   })
 
-  it('opens on the sheet’s numbers for US$5, 0.02 CBM, 5 kg, J&T', async () => {
+  it('opens with the agent fee off: US$5 costs S$10.55, not the sheet’s S$10.87 (Brien, 13 Dec)', async () => {
+    const el = await mount()
+    expect(button(el, /5% agent fee/).getAttribute('aria-pressed')).toBe('false')
+    expect(el.textContent).toContain('Supplier cost · US$1 = S$1.3')
+    expect(el.textContent).toContain('S$10.55')
+    expect(el.textContent).not.toContain('S$10.87')
+    expect(button(el, /Host · 35% net/).textContent).toContain('S$28.88')
+    expect(button(el, /Affiliate · 35% net/).textContent).toContain('S$51.88')
+  })
+
+  it('with the agent fee on, opens on the sheet’s numbers for US$5, 0.02 CBM, 5 kg, J&T', async () => {
+    withAgent()
     const el = await mount()
     const text = el.textContent ?? ''
     expect(text).toContain('S$10.87') // cost to cover, as QUICK PRICE shows
@@ -34,6 +48,7 @@ describe('Profit tab', () => {
   })
 
   it('has a closed line-by-line breakdown whose lines add up to the net', async () => {
+    withAgent()
     const el = await mount()
     const card = el.querySelector('section[aria-label="Where every dollar goes"]')!
     const details = card.querySelector('details')!
@@ -54,6 +69,7 @@ describe('Profit tab', () => {
   })
 
   it('takes delivery out of the cost when delivery is free', async () => {
+    withAgent()
     const el = await mount()
     const toggle = button(el, /Free delivery/)
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
@@ -65,7 +81,7 @@ describe('Profit tab', () => {
   })
 
   it('converts a CNY supplier cost at S$1 = CN¥5.2 (Brien, 9 Dec), opening on a remembered CNY', async () => {
-    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'CNY' } }))
+    withAgent({ cost: '52', currency: 'CNY' })
     const el = await mount()
     const group = el.querySelector('[role="group"][aria-label="Currency"]')!
     expect([...group.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['USD', 'SGD', 'CNY'])
@@ -78,31 +94,37 @@ describe('Profit tab', () => {
     expect(el.textContent).toContain('S$54.60')
   })
 
-  it('switches the 5% agent fee off and on again (Brien, 12 Dec)', async () => {
+  it('switches the 5% agent fee on and off again (Brien, 13 Dec)', async () => {
     localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'SGD' } }))
     const el = await mount()
     const toggle = () => button(el, /5% agent fee/)
-    // A phone saved before the switch existed opens with the fee on.
+    expect(toggle().getAttribute('aria-pressed')).toBe('false')
+    expect(el.textContent).toContain('S$52.00')
+    expect(el.textContent).not.toContain('S$54.60')
+    await act(async () => toggle().click())
     expect(toggle().getAttribute('aria-pressed')).toBe('true')
     expect(el.textContent).toContain('Cost + 5% agent')
+    // S$52 + 5%.
     expect(el.textContent).toContain('S$54.60')
+    expect(JSON.parse(localStorage.getItem('tikshop.profit')!).fields.sourcingAgent).toBe(true)
     await act(async () => toggle().click())
     expect(toggle().getAttribute('aria-pressed')).toBe('false')
-    expect(el.textContent).toContain('Cost, no agent fee')
     expect(el.textContent).not.toContain('S$54.60')
-    // S$52 with nothing added.
-    expect(el.textContent).toContain('S$52.00')
-    expect(JSON.parse(localStorage.getItem('tikshop.profit')!).fields.agentFee).toBe(false)
-    await act(async () => toggle().click())
-    expect(toggle().getAttribute('aria-pressed')).toBe('true')
-    expect(el.textContent).toContain('S$54.60')
   })
 
-  it('opens with the agent fee off when that was the last choice on this phone', async () => {
-    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'SGD', agentFee: false } }))
+  it('ignores the 12 Dec agentFee key, saved true while on was the default, and stops saving it', async () => {
+    localStorage.setItem('tikshop.profit', JSON.stringify({ fields: { cost: '52', currency: 'SGD', agentFee: true } }))
     const el = await mount()
     expect(button(el, /5% agent fee/).getAttribute('aria-pressed')).toBe('false')
-    expect(el.textContent).toContain('S$52.00')
+    expect(el.textContent).not.toContain('S$54.60')
+    expect(JSON.parse(localStorage.getItem('tikshop.profit')!).fields).not.toHaveProperty('agentFee')
+  })
+
+  it('opens with the agent fee on when that was the last choice on this phone', async () => {
+    withAgent({ cost: '52', currency: 'SGD' })
+    const el = await mount()
+    expect(button(el, /5% agent fee/).getAttribute('aria-pressed')).toBe('true')
+    expect(el.textContent).toContain('S$54.60')
   })
 
   it('a stored currency this version does not offer opens on the default, not on S$', async () => {
@@ -112,6 +134,7 @@ describe('Profit tab', () => {
   })
 
   it('moves the price when a jump button is pressed', async () => {
+    withAgent()
     const el = await mount()
     await act(async () => button(el, /Affiliate · break-even/).click())
     expect((el.querySelector('input[aria-label="Selling price in S$"]') as HTMLInputElement).value).toBe('19.88')
@@ -142,6 +165,7 @@ describe('Profit tab', () => {
   })
 
   it('shows each seller’s net margin as a ring with the figure inside', async () => {
+    withAgent()
     const el = await mount()
     const rings = [...el.querySelectorAll('[role="img"][aria-label^="Net margin"]')]
     expect(rings).toHaveLength(2)
@@ -261,6 +285,24 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(button(el, /35% net after Isis/).textContent).toContain('RM156')
   })
 
+  it('the Isis agency switch takes the 10% off and back on, keeping the typed % (fix, 19 Dec)', async () => {
+    const el = await mount()
+    await act(async () => button(el, /Malaysia/).click())
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    const sw = () => button(el, /Isis agency/)
+    expect(sw().getAttribute('aria-pressed')).toBe('true')
+    expect(button(el, /35% net after Isis/).textContent).toContain('RM204')
+    await act(async () => sw().click())
+    expect(sw().getAttribute('aria-pressed')).toBe('false')
+    // No Isis: RM78.42 / (1 - 13% - 3.5% - 35%) = RM161.69.
+    expect(button(el, /35% net after Isis/).textContent).toContain('RM162')
+    expect(el.textContent).toContain('Isis off')
+    expect((el.querySelector('input[aria-label="Isis commission in percent"]') as HTMLInputElement).value).toBe('10')
+    expect(JSON.parse(localStorage.getItem('tikshop.profit.my')!).fields.agencyOn).toBe(false)
+    await act(async () => sw().click())
+    expect(button(el, /35% net after Isis/).textContent).toContain('RM204')
+  })
+
   it('a painting size fills in its carton, its price and the size JD stores it at', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
@@ -299,6 +341,7 @@ describe('Profit tab, whole list', () => {
   })
 
   it('reads pasted cells and prices every row with the Singapore settings', async () => {
+    withAgent()
     const el = await mount()
     await act(async () => button(el, /^Whole list$/).click())
     expect(localStorage.getItem('tikshop.profit.view')).toBe('list')

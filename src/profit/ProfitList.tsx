@@ -85,7 +85,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
     currency: currency === 'MYR' ? 'SGD' : currency,
     delivery: sgFields.delivery,
     freeDelivery: sgFields.freeDelivery,
-    agentFee: sgFields.agentFee,
+    agentFee: sgFields.sourcingAgent,
   }
   const myInput = myInputOf(myFields)
   const my: MySettings = { ...myInput, currency }

@@ -255,11 +255,25 @@ export function myRateValue(k: MyOverrideKey): number {
   return isNum(o) ? o : mySheetValue(k)
 }
 
-/** This device's typed-over rates (only finite numbers for known keys are kept). */
+/** Rates that divide or convert: an override of 0 would make every cost infinite. */
+const POSITIVE_KEYS: readonly MyOverrideKey[] = ['volumetricDivisor', 'cnyPerSgd', 'usdToSgd', 'myrPerSgd']
+
+/**
+ * Whether `v` can stand as an override of `k`: a finite number, not negative,
+ * above 0 for a divisor or exchange rate, and a target margin under 100%.
+ */
+export function myOverrideOk(k: MyOverrideKey, v: unknown): v is number {
+  if (!isNum(v) || v < 0) return false
+  if (POSITIVE_KEYS.includes(k) && !(v > 0)) return false
+  if (k === 'target' && !(v < 1)) return false
+  return true
+}
+
+/** This device's typed-over rates (only valid numbers for known keys are kept). */
 export function setMyOverrides(next: MyOverrides | null | undefined): void {
   const clean: MyOverrides = {}
   for (const [k, v] of Object.entries(next ?? {})) {
-    if (isNum(v) && (k in MY_DEFAULTS || k === 'usdToSgd' || k === 'cnyPerSgd')) clean[k as MyOverrideKey] = v
+    if ((k in MY_DEFAULTS || k === 'usdToSgd' || k === 'cnyPerSgd') && myOverrideOk(k as MyOverrideKey, v)) clean[k as MyOverrideKey] = v
   }
   OVERRIDES = clean
   recompute()
@@ -506,6 +520,8 @@ export function myCosts(input: MyInput): MyCosts | null {
     sellerShipping +
     platformFee +
     buyerShipping * feeOf(MY_RATES.transaction, paysSst)
+  // A rate typed as 0 where it divides (size weight divisor, CN¥ per S$) gives no sensible cost: show none rather than RMNaN.
+  if (!Number.isFinite(fixed)) return null
   return {
     base,
     freight,

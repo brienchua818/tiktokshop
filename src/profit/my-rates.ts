@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { getMyOverrides, mySheetValue, setMyOverrides, type MyOverrideKey, type MyOverrides } from './calc-my'
+import { getMyOverrides, myOverrideOk, mySheetValue, setMyOverrides, type MyOverrideKey, type MyOverrides } from './calc-my'
 
 /**
  * Malaysia rates typed over on this device.
@@ -52,10 +52,15 @@ export function loadMyOverrides(): void {
 }
 loadMyOverrides()
 
-/** Types over one rate (a finite number), or puts it back to the sheet (null, or equal to the sheet's figure). */
+/**
+ * Types over one rate, or puts it back to the sheet (null, or equal to the
+ * sheet's figure). A value that cannot stand (0 for a divisor, a 100% target)
+ * is ignored, so the rate in force does not change.
+ */
 export function setMyOverride(k: MyOverrideKey, v: number | null): void {
+  if (v != null && !myOverrideOk(k, v)) return
   const o = getMyOverrides()
-  if (v == null || !Number.isFinite(v) || Math.abs(v - mySheetValue(k)) < 1e-9) delete o[k]
+  if (v == null || Math.abs(v - mySheetValue(k)) < 1e-9) delete o[k]
   else o[k] = v
   setMyOverrides(o)
   write(getMyOverrides())

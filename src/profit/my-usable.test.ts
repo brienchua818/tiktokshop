@@ -142,6 +142,20 @@ describe('Settings - MY in force, with this device’s overrides on top', () => 
     expect(quick(T1())).toEqual(base)
   })
 
+  it('an override that cannot stand (0 divisor or exchange rate, 100% target, negative) is ignored, never RMNaN', () => {
+    const base = quick(T1())
+    for (const [k, v] of [['volumetricDivisor', 0], ['cnyPerSgd', 0], ['usdToSgd', 0], ['myrPerSgd', 0], ['target', 1], ['jdDays', -1]] as const) {
+      setMyOverride(k, v)
+      expect(editedKeys()).toEqual([])
+    }
+    expect(quick(T1())).toEqual(base)
+    // A bad value already stored on the phone is dropped on load too.
+    localStorage.setItem(OVERRIDES_KEY, JSON.stringify({ volumetricDivisor: 0, cnyPerSgd: 0, jdDays: 10 }))
+    loadMyOverrides()
+    expect(editedKeys()).toEqual(['jdDays'])
+    expect(Number.isFinite(myCosts(myInputOf(T1()))!.fixed)).toBe(true)
+  })
+
   it('overrides persist across a reload, on this device only (localStorage), and never touch the sheet rates', () => {
     setMyOverride('freightCnyPerCbm', 700)
     setMyOverride('cnyPerSgd', 5)

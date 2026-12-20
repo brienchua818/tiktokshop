@@ -240,8 +240,10 @@ error numbers, documented at https://partner.tiktokshop.com/docv2/page/error-cod
 | `TS-PRD-44` | Product.gs:2574 | TikTok refused SKU on : / raw |
 | `TS-PRD-45` | Product.gs:2602 | TikTok refused SKU on (not recognised as a SKU limit ; a code about the SKU itself, so final ; this listing treated as full at ): / raw |
 | `TS-PRD-46` | Product.gs:2554 | TikTok refused a -character variant name on : / raw |
-| `TS-RAT-01` | Rates.gs:269 | Rates: . Kept the last good value or the built-in default for each. |
-| `TS-RAT-02` | Rates.gs:270 | Rates: . Serving the last good rates or the built-in defaults. |
+| `TS-RAT-01` | Rates.gs:365 | Rates: . Kept the last good value or the built-in default for each. |
+| `TS-RAT-02` | Rates.gs:366 | Rates: . Serving the last good rates or the built-in defaults. |
+| `TS-RAT-03` | Rates.gs:404 | Rates MY: . Kept the last good value or the built-in default for each. |
+| `TS-RAT-04` | Rates.gs:405 | Rates MY: . Serving the last good rates or the built-in defaults. |
 | `TS-SEQ-01` | Product.gs:4066 | An identifier has to be reserved against a listing. |
 | `TS-SHT-01` | Sheet.gs:488 | Unknown shop: |
 | `TS-SHT-04` | Sheet.gs:1020 | SKU cache unavailable for : |

@@ -15781,6 +15781,41 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
   gs.__setFn('logEvent_', function (actor, action, shop, detail, result) { logs.push([action, detail, result]) })
   gs.__setFn('warn_', function (code, detail) { warns.push([code, detail]) })
   const fresh = () => { CACHE.store = {}; logs = []; warns = []; reads = 0 }
+  // 'Settings - MY'!A:B as the sheet holds it on 20 Dec 2026 (values raw, as getValues gives them).
+  const MY_ROWS = [
+    ['SETTINGS - MY  ·  every Malaysia rate', ''], ['Gold cells are inputs.', ''], ['SETTING', 'VALUE'],
+    ['MYR per SGD (RM for S$1)', 3.19], ['TikTok MY commission, Home Decor, non-BXP', 0.1404],
+    ['TikTok MY commission, Home Decor, BXP', 0.1134], ['TikTok MY BXP fee', 0.0486], ['TikTok MY transaction fee', 0.0378],
+    ['TikTok MY platform support fee per order (RM)', 0.54], ['SST included in TikTok MY fees', 0.08],
+    ['Shipping SST on the actual shipping fee', 0.06], ['Isis agency commission (MY)', 0.1], ['Affiliate commission (MY)', 0.17],
+    ['Affiliate commission - Streamer', 0.15], ['Affiliate commission - TAP', 0.17], ['Affiliate commission - TSP', 0.2],
+    ['Target net margin (MY)', 0.35], ['Sourcing agent fee (MY, when switched on)', 0.05],
+    ['Sea freight China to Malaysia (CNY per CBM)', 580], ['Malaysian sales tax at import, wall art (reference)', 0.1],
+    ['Import duty without Form E, prints and frames (reference)', 0.2], ['Default returns we pay for', 0], [],
+    ['TIKTOK SHOP MY PARCEL RULES', 'VALUE'], ['Volumetric divisor (L x W x H / this)', 5000], ['Chargeable weight minimum (kg)', 1],
+    ['Standard parcel limit (kg)', 15], ['Max side (cm)', 150], ['Max L + W + H (cm)', 300], [],
+    ['J&T MALAYSIA RATE CARD (RM, before SST)', 'VALUE'], ['J&T MY Peninsular: up to 3 kg', 10], ['J&T MY Peninsular: 4 kg', 11.66],
+    ['J&T MY Peninsular: each kg above 4 kg', 1.06], ['J&T MY to Sabah / Sarawak: first 1 kg', 15.9],
+    ['J&T MY within East Malaysia: first 1 kg', 16.96], ['J&T MY East Malaysia: each 0.5 kg above 1 kg', 6.36], [],
+    ['JD WAREHOUSE MALAYSIA (RM, before SST)', 'VALUE'], ['JD inbound inspect and putaway per piece', 0.54],
+    ['JD outbound pick and pack per piece', 0.97], ['JD packaging per piece', 0.85], ['JD storage per CBM per day', 1.2],
+    ['JD storage days per piece', 30], ['JD peak season surcharge (share of storage)', 0.1],
+    ['JD return inspect and putaway per returned piece', 2], ['JD SST on every charge', 0.06], [],
+    ['PAINTING SIZES (carton = what TikTok weighs; stock = what JD stores)', 'VALUE'],
+  ]
+  for (const [name, carton, box, stock] of [
+    ['60\u00d760', 4.84, [62.5, 62.5, 6], [61, 61, 4]], ['60\u00d790', 6.12, [92.5, 62.5, 6], [91, 61, 4]],
+    ['80\u00d7120', 10.14, [122.5, 82.5, 6], [121, 81, 4]], ['100\u00d7100', 11.21, [102.5, 102.5, 6], [101, 101, 4]],
+    ['160\u00d760', 10.36, [162.5, 62.5, 6], [161, 61, 4]], ['140\u00d770', 10.36, [162.5, 62.5, 6], [141, 71, 4]],
+  ]) {
+    MY_ROWS.push(['Painting ' + name + ': carton + padding (RM)', carton])
+    ;['L', 'W', 'H'].forEach((s, i) => MY_ROWS.push(['Painting ' + name + ': carton ' + s + ' (cm)', box[i]]))
+    ;['L', 'W', 'H'].forEach((s, i) => MY_ROWS.push(['Painting ' + name + ': stock ' + s + ' (cm)', stock[i]]))
+  }
+  const myRows = () => MY_ROWS.map((r) => r.slice())
+  const setMyRows = (fn) => gs.__setFn('readMyRatesSheetRows_', fn)
+  const origMyRows = gs.__lookup('readMyRatesSheetRows_')
+  setMyRows(() => myRows())
 
   check('every rate is read from the sheet, raw: 7.085% stays 0.07085, not the 7.09% it shows', () => {
     const p = L('parseRatesRows_')(rows())
@@ -15815,17 +15850,17 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     setRows(() => { reads++; return rows() })
     const a = L('readRates_')()
     eq([a.source, a.warnings, a.rates.fx, reads, logs.length, warns.length], ['sheet', [], 1.3, 1, 0, 0])
-    eq(CACHE.ttl['rates:v1:merged'], 600)
+    eq(CACHE.ttl['rates:v2:merged'], 600)
     eq(CACHE.ttl['rates:v2:good'], 21600)
     L('readRates_')()
     eq(reads, 1, 'served from the cache')
     // The owner changes fx; the cached answer expires.
-    delete CACHE.store['rates:v1:merged']
+    delete CACHE.store['rates:v2:merged']
     setRows(() => { reads++; const r = rows(); r[3][1] = 1.32; return r })
     const b = L('readRates_')()
     eq([b.rates.fx, b.source], [1.32, 'sheet'])
     eq(logs, [['rates', 'rates: fx 1.3 -> 1.32', 'ok']])
-    delete CACHE.store['rates:v1:merged']
+    delete CACHE.store['rates:v2:merged']
     L('readRates_')()
     eq(logs.length, 1, 'unchanged: no second row')
   })
@@ -15865,7 +15900,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     setRows(() => { throw new Error('timeout') })
     eq(L('readRates_')().source, 'default')
     eq(CACHE.store['rates:v2:good'], undefined, 'nothing read from the sheet, nothing kept')
-    delete CACHE.store['rates:v1:merged']
+    delete CACHE.store['rates:v2:merged']
     eq(L('readRates_')().source, 'default', 'not "cache" ten minutes later')
   })
 
@@ -15879,11 +15914,11 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
       L('readRates_')()
       setRows(() => { const r = rows(); r[3][1] = 'oops'; return r })
       for (let i = 1; i <= 35; i++) { // every ten minutes for 5 h 50 min
-        t += 600000; delete CACHE.store['rates:v1:merged']
+        t += 600000; delete CACHE.store['rates:v2:merged']
         const a = L('readRates_')()
         eq([a.rates.fx, a.source], [1.32, 'cache'])
       }
-      t += 20 * 60000; delete CACHE.store['rates:v1:merged']
+      t += 20 * 60000; delete CACHE.store['rates:v2:merged']
       const late = L('readRates_')()
       eq([late.rates.fx, late.source], [1.3, 'default'], 'six hours on, the built-in figure, said so')
     } finally { Date.now = realNow }
@@ -15903,12 +15938,12 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     fresh()
     setRows(() => rows())
     L('readRates_')()
-    delete CACHE.store['rates:v1:merged']
+    delete CACHE.store['rates:v2:merged']
     setRows(() => { const r = rows(); r[4][1] = 'five'; return r })
     const a = L('readRates_')()
     eq([a.source, a.rates.cnyPerSgd, warns.length, warns[0][0]], ['cache', 5.2, 1, 'TS-RAT-01'])
     eq(a.warnings, ['cnyPerSgd: not a number (five)'])
-    delete CACHE.store['rates:v1:merged']
+    delete CACHE.store['rates:v2:merged']
     L('readRates_')()
     eq(warns.length, 1, 'the same problem is not logged again')
   })
@@ -15936,7 +15971,70 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     }
   })
 
+  check('MY: every Settings - MY rate is read by exact label, and the sheet today equals the code defaults', () => {
+    const spec = L('RATES_MY_SPEC')
+    const p = L('parseRatesRows_')(myRows(), spec)
+    eq(p.problems, [])
+    eq(p.values, L('RATES_MY_DEFAULTS'))
+    eq([spec.length, p.values['size140x70_carton'], p.values['size140x70_stockW'], p.values.affTsp], [38 + 6 * 7, 10.36, 71, 0.2])
+  })
+
+  check('MY: a prefix twin never matches ("Affiliate commission (MY)" is not "... - TAP")', () => {
+    const r = myRows().filter((x) => x[0] !== 'Affiliate commission (MY)')
+    r.push(['Affiliate commission (MY) old', 0.3])
+    const p = L('parseRatesRows_')(r, L('RATES_MY_SPEC'))
+    eq([p.values.affiliate, /affiliate: no row/.test(p.problems.join())], [undefined, true])
+    const t = myRows(); t.find((x) => x[0] === 'JD storage per CBM per day')[0] = 'JD storage per CBM per day (new)'
+    eq(L('parseRatesRows_')(t, L('RATES_MY_SPEC')).values.jdStoragePerCbmDay, undefined, 'exact only')
+  })
+
+  check('MY: out of range keeps the last good value, else the default; a default is never stored as good', () => {
+    fresh()
+    setRows(() => rows())
+    setMyRows(() => { const r = myRows(); r.find((x) => x[0] === 'Target net margin (MY)')[1] = 35; return r })
+    const a = L('readRates_')()
+    eq([a.my.source, a.my.rates.target, a.source], ['default', 0.35, 'sheet'], 'MY problems never touch the SG source')
+    eq(/target: 35 is outside 0.05 to 0.8/.test(a.my.warnings.join()), true)
+    eq(warns.map((w) => [w[0], /^Rates MY: /.test(w[1])]), [['TS-RAT-03', true]])
+    eq(CACHE.store['rates:v1:my:good'] && JSON.parse(CACHE.store['rates:v1:my:good']).target, undefined, 'the default is not kept as good')
+    // The owner fixes it to 30%; then a later read breaks it again: 0.3 is held over.
+    delete CACHE.store['rates:v2:merged']
+    setMyRows(() => { const r = myRows(); r.find((x) => x[0] === 'Target net margin (MY)')[1] = 0.3; return r })
+    const b = L('readRates_')()
+    eq([b.my.source, b.my.rates.target], ['sheet', 0.3])
+    eq(logs.filter((l) => /rates MY/.test(l[1])).length, 0, 'nothing good to compare with before')
+    delete CACHE.store['rates:v2:merged']
+    setMyRows(() => { const r = myRows(); r.find((x) => x[0] === 'Target net margin (MY)')[1] = 'x'; return r })
+    const c = L('readRates_')()
+    eq([c.my.source, c.my.rates.target], ['cache', 0.3])
+    delete CACHE.store['rates:v2:merged']
+    setMyRows(() => { const r = myRows(); r.find((x) => x[0] === 'Target net margin (MY)')[1] = 0.32; return r })
+    L('readRates_')()
+    eq(logs.filter((l) => /rates MY/.test(l[1])).map((l) => l[1]), ['rates MY: target 0.3 -> 0.32'])
+  })
+
+  check('MY: a missing tab serves the MY defaults (TS-RAT-04, "Rates MY:") and leaves Singapore alone', () => {
+    fresh()
+    setRows(() => rows())
+    setMyRows(() => { throw new Error('no tab named Settings - MY') })
+    const a = L('readRates_')()
+    eq([a.source, a.warnings, a.my.source, a.my.rates], ['sheet', [], 'default', L('RATES_MY_DEFAULTS')])
+    eq(warns.map((w) => w[0]), ['TS-RAT-04'])
+    eq(/^Rates MY: the Settings - MY tab could not be read/.test(warns[0][1]), true)
+    setMyRows(() => myRows())
+  })
+
+  check('SG answer shape unchanged: rates keeps every key, plus the three affiliate types; my sits beside it', () => {
+    fresh()
+    setRows(() => rows())
+    const out = JSON.parse(gs.handle_({ parameter: { action: 'rates' } }, 'GET').text)
+    eq([out.rates.affiliate, out.rates.affStreamer, out.rates.affTap, out.rates.affTsp], [0.17, 0.15, 0.17, 0.2])
+    eq([out.my.source, out.my.rates.myrPerSgd, out.my.rates.size60x60_carton], ['sheet', 3.19, 4.84])
+    eq(Object.keys(out).sort(), ['asOf', 'my', 'rates', 'source', 'warnings'])
+  })
+
   setRows(origRows)
+  setMyRows(origMyRows)
   gs.__setFn('logEvent_', origLog)
   gs.__setFn('warn_', origWarn)
   CACHE.store = {}

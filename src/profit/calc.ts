@@ -231,6 +231,25 @@ export function targetFor(price: number): number {
   return price < 100 ? RATES.targetLow : RATES.target
 }
 
+/** A rate as a percent, without float noise: 0.35 reads "35%", 0.0327 "3.27%", 0.375 "37.5%". */
+export const pctText = (x: number) => `${+(x * 100).toFixed(3)}%`
+
+/**
+ * The target as a label, from the sheet's two minimum margins (RATES.target
+ * for S$100 and up, RATES.targetLow under S$100). "35%" when they agree.
+ * Short: "40%/30%" (S$100-and-up first), for headings. Long: "40% (30% under
+ * S$100)", where there is room to say which is which.
+ */
+export function targetLabel(form: 'short' | 'long' = 'short'): string {
+  if (RATES.target === RATES.targetLow) return pctText(RATES.target)
+  return form === 'short' ? `${pctText(RATES.target)}/${pctText(RATES.targetLow)}` : `${pctText(RATES.target)} (${pctText(RATES.targetLow)} under S$100)`
+}
+
+/** The target a given price is held to, as a label ("30%" for S$28.88 at 40%/30%); with no price, targetLabel(). */
+export function targetLabelAt(price: number | null | undefined): string {
+  return price == null ? targetLabel() : pctText(targetFor(price))
+}
+
 /**
  * The lowest list price that meets the target for its own band: the 35% price if it lands
  * under S$100, otherwise the S$100-and-up price (at least S$108, the first allowed price from S$100).

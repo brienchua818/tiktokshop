@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   RATES,
   listPrice,
+  pctText,
+  targetLabelAt,
   targetFor,
   targetPrice,
   nearestEnding,
@@ -228,7 +230,7 @@ function ProfitSG() {
     return { lo, hi }
   }, [costs?.total, marks]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A new product (anything but the quantity) starts at its 35% we-host price.
+  // A new product (anything but the quantity) starts at its target we-host price.
   const costKey = JSON.stringify({ ...f, qty: '' })
   const lastKey = useRef(costKey)
   useEffect(() => {
@@ -410,9 +412,9 @@ function ProfitSG() {
                 {(
                   [
                     ['Host · break-even', marks.hostEven, 'text-bad border-bad-line'],
-                    [`Host · ${marks.host == null ? 'target' : `${Math.round(targetFor(marks.host) * 100)}% net profit`}`, marks.host, 'text-host border-host'],
+                    [`Host · ${marks.host == null ? 'target' : `${targetLabelAt(marks.host)} net profit`}`, marks.host, 'text-host border-host'],
                     ['Affiliate · break-even', marks.affEven, 'text-bad border-bad-line'],
-                    [`Affiliate · ${marks.aff == null ? 'target' : `${Math.round(targetFor(marks.aff) * 100)}% net profit`}`, marks.aff, 'text-aff border-aff'],
+                    [`Affiliate · ${marks.aff == null ? 'target' : `${targetLabelAt(marks.aff)} net profit`}`, marks.aff, 'text-aff border-aff'],
                   ] as const
                 ).map(([label, v, tone]) => (
                   <button
@@ -462,7 +464,6 @@ function ProfitSG() {
   )
 }
 
-const pctText = (x: number) => `${+(x * 100).toFixed(3)}%`
 /** "Target: 35% net", or both figures when the sheet's two minimum margins differ. */
 const targetText = () =>
   RATES.target === RATES.targetLow

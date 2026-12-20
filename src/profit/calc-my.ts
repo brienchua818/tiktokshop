@@ -13,7 +13,7 @@
  * no storage.
  */
 
-import { RATES } from './calc'
+import { RATES, pctText } from './calc'
 
 /**
  * Every Malaysia rate, by the key the backend serves it under (apps-script/Rates.gs,
@@ -131,6 +131,13 @@ export const MY_DEFAULTS = {
   size140x70_stockW: 71,
   size140x70_stockH: 4,
 } as const
+
+/**
+ * The Malaysia target as a label ("35%"), read from MY_RATES.target at call
+ * time, so every heading follows the target in force (the sheet's Settings -
+ * MY, or this device's override).
+ */
+export const myTargetLabel = () => pctText(MY_RATES.target)
 
 export type MyRates = { -readonly [K in keyof typeof MY_DEFAULTS]: number }
 export type MyRateKey = keyof MyRates

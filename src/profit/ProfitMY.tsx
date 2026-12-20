@@ -12,6 +12,7 @@ import {
   myFees,
   myListPrice,
   myRateValue,
+  myTargetLabel,
   mySheetValue,
   type AffType,
   type MyCosts,
@@ -280,7 +281,7 @@ export default function ProfitMY() {
   const costs = myCosts(input)
   const fees = myFees({ sst: f.sstOn })
   const target = MY_RATES.target
-  const targetText = rate(target)
+  const targetText = myTargetLabel()
   const isis = f.agencyOn ? ' after Isis' : ''
   const aff = AFFILIATE_TYPES.find(([t]) => t === f.affType)!
   const affOn = f.affType !== 'none'
@@ -881,7 +882,7 @@ function MyResult({ title, price, costs, affiliate }: { title: string; price: nu
         <p className="text-xs text-faint">net profit per item · {pct(margin)}</p>
         {target != null && target !== price && (
           <p className="text-xs text-faint">
-            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the {rate(goal)} price of {rm(target, 0)}
+            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the {myTargetLabel()} price of {rm(target, 0)}
           </p>
         )}
       </div>

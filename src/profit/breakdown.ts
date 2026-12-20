@@ -99,12 +99,12 @@ export function myPriceBreakdown(price: number, input: MyInput, c: MyCosts, affi
     { label: `Isis ${rate(c.agency)}`, amount: price * c.agency, kind: 'fee' },
     ...(affiliate ? [{ label: `Affiliate ${rate(c.affiliateRate)}`, amount: price * c.affiliateRate, kind: 'fee' as const }] : []),
     {
-      label: 'Painting',
+      label: 'Item',
       note: input.cost != null && input.currency !== 'MYR' ? `${CUR[input.currency]}${input.cost} × ${+fx.toFixed(4)}` : undefined,
       amount: product,
       kind: 'cost',
     },
-    { label: 'Agent fee 5%', note: 'on the supplier cost', amount: c.base - product, kind: 'cost' },
+    { label: `Agent fee ${rate(MY_RATES.agent)}`, note: 'on the supplier cost', amount: c.base - product, kind: 'cost' },
     {
       label: 'Freight',
       note:

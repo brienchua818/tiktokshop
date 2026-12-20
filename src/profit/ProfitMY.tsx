@@ -1,28 +1,44 @@
 import { useMemo, useState } from 'react'
 import {
-  BULKY_KG,
+  AFFILIATE_TYPES,
   JD_RATES,
   MY_RATES,
   PAINTING_SIZES,
   ZONES,
+  affRate,
+  getMyOverrides,
   myBreakdown,
   myCosts,
   myFees,
   myListPrice,
+  myRateValue,
+  mySheetValue,
+  type AffType,
+  type MyCosts,
   type MyCurrency,
   type MyInput,
+  type MyOverrideKey,
+  type PaintingSize,
   type Zone,
 } from './calc-my'
 import { BreakdownDetails, ClearInput, Field, Fold, HowWorked, MarginRing, Row, Segmented, Switch } from './ui'
 import { myPriceBreakdown } from './breakdown'
+import { useRates, type MyRatesState } from './rates'
+import { editedKeys, resetMyOverrides, setMyOverride, useMyOverrides } from './my-rates'
 
 /**
- * Sinaran Kayangan: TikTok Shop Malaysia profit for one painting, in ringgit.
+ * Sinaran Kayangan: TikTok Shop Malaysia profit for one item, in ringgit.
  *
  * Brien, 12 Dec 2026, on his Malaysia side business: J&T Malaysia rates,
  * TikTok Malaysia commission for wall art, 5 kg as the default weight because
- * the paintings are big but under 5 kg packed. Worked out on the phone only;
- * typed figures stay on this device.
+ * the paintings are big but under 5 kg packed.
+ *
+ * Owner, 20 Dec 2026: every rate follows the sheet's Settings - MY tab by
+ * default, and any of them can be typed over on this device ("Adjust rates")
+ * to price other items: storage boxes, a different storage rate, a different
+ * carton price. Painting sizes are only shortcuts: any item can be priced from
+ * its own carton sides, weight and carton price. Typed figures stay on this
+ * device.
  */
 
 const KEY = 'tikshop.profit.my'
@@ -31,7 +47,6 @@ export type MyFields = {
   cost: string
   currency: MyCurrency
   agentFee: boolean
-  rate: string
   kg: string
   l: string
   w: string
@@ -41,21 +56,17 @@ export type MyFields = {
   shipping: string
   freight: string
   jdOn: boolean
-  jdInbound: string
-  jdOutbound: string
-  jdPackaging: string
-  jdPeak: string
   sl: string
   sw: string
   sh: string
-  jdStorage: string
-  jdDays: string
+  /** Carton + padding, RM; empty means the size preset's price from the sheet (0 for a custom size). */
   carton: string
+  /** Returns we pay for, %; empty means the sheet's default. */
   returns: string
   bxp: boolean
   agencyOn: boolean
-  agency: string
-  affiliate: string
+  /** Who sells besides us: no affiliate, or a Streamer, TAP or TSP, each one % of the sale. */
+  affType: AffType
   /** Brien, 13 Dec 2026: Malaysian sales tax at import, %, and import duty, %. */
   importTax: string
   importDuty: string
@@ -64,23 +75,41 @@ export type MyFields = {
 }
 type Fields = MyFields
 
-const money = (v: number) => String(+v.toFixed(2))
+/**
+ * A typed number, or null. A comma is read as a thousands separator in
+ * "1,200" and as the decimal point in "120,5"; anything else that is not a
+ * plain number (letters, two points) is null rather than a guess.
+ */
+export const num = (s: string): number | null => {
+  let t = (s ?? '').trim().replace(/\s+/g, '')
+  if (!t) return null
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) t = t.replace(/,/g, '')
+  else if (/^-?\d*,\d+$/.test(t)) t = t.replace(',', '.')
+  if (!/^-?(\d+\.?\d*|\.\d+)$/.test(t)) return null
+  const v = Number(t)
+  return Number.isFinite(v) ? v : null
+}
 
-/** The fields a painting size fills in: carton, parcel size and storage size. */
-function sizeFields(name: string): Partial<Fields> {
-  const s = PAINTING_SIZES.find((x) => x.name === name)
-  if (!s) return {}
+/** The fields a size preset fills in: the carton sides and the size JD stores it at. Its carton price follows the sheet. */
+function sizeFields(s: PaintingSize): Partial<Fields> {
   const [l, w, h] = s.box.map(String)
   const [sl, sw, sh] = s.stock.map(String)
-  return { l, w, h, sl, sw, sh, carton: money(s.carton) }
+  return { l, w, h, sl, sw, sh, carton: '' }
+}
+
+const near = (a: number | null, b: number) => a != null && Math.abs(a - b) < 1e-6
+
+/** The size preset whose carton these sides are, if any. */
+export function presetOf(f: Pick<Fields, 'l' | 'w' | 'h'>): PaintingSize | null {
+  const [l, w, h] = [num(f.l), num(f.w), num(f.h)]
+  return PAINTING_SIZES.find((s) => near(l, s.box[0]) && near(w, s.box[1]) && near(h, s.box[2])) ?? null
 }
 
 const START: Fields = {
   cost: '',
   currency: 'CNY',
-  // Brien, 13 Dec 2026: the 5% is only for buys a sourcing agent found; off unless switched on.
+  // Brien, 13 Dec 2026: the agent fee is only for buys a sourcing agent found; off unless switched on.
   agentFee: false,
-  rate: String(MY_RATES.myrPerSgd),
   kg: '5',
   l: '',
   w: '',
@@ -93,27 +122,37 @@ const START: Fields = {
   shipping: '',
   freight: '',
   jdOn: true,
-  jdInbound: String(JD_RATES.inbound),
-  jdOutbound: String(JD_RATES.outbound),
-  jdPackaging: String(JD_RATES.packaging),
-  jdPeak: String(JD_RATES.peak * 100),
-  jdStorage: String(JD_RATES.storagePerCbmDay),
-  jdDays: String(JD_RATES.days),
   carton: '',
   returns: '',
   bxp: false,
   agencyOn: true,
-  agency: String(MY_RATES.agency * 100),
-  affiliate: String(MY_RATES.affiliate * 100),
+  affType: 'none',
   // Brien's CNY 580 per CBM freight is all inclusive, and he pays no SST.
   importTax: '0',
   importDuty: '0',
   sstOn: false,
   // Opens on the smallest painting, whose 62.5 × 62.5 × 6 cm carton bills as 5 kg.
-  ...sizeFields('60×60'),
+  ...sizeFields(PAINTING_SIZES[0]!),
 }
 
 type Saved = { fields: Fields; price: number | null }
+
+/**
+ * Fields that held a rate before 20 Dec 2026, with the figure every phone
+ * opened on. A saved value equal to it is dropped (so the rate follows the
+ * sheet); a value the user had changed becomes an override, so nothing typed
+ * is lost and the screen says it differs from the sheet.
+ */
+const OLD_RATE_FIELDS: [field: string, key: MyOverrideKey, builtin: number, scale: number][] = [
+  ['rate', 'myrPerSgd', 3.19, 1],
+  ['agency', 'agency', 10, 100],
+  ['jdInbound', 'jdInbound', 0.54, 1],
+  ['jdOutbound', 'jdOutbound', 0.97, 1],
+  ['jdPackaging', 'jdPackaging', 0.85, 1],
+  ['jdPeak', 'jdPeak', 10, 100],
+  ['jdStorage', 'jdStoragePerCbmDay', 1.2, 1],
+  ['jdDays', 'jdDays', 30, 1],
+]
 
 /** The Malaysia calculator's figures as last typed on this phone (the whole-list view prices with them). */
 export function loadMyFields(): MyFields {
@@ -125,49 +164,76 @@ function load(): Saved {
     const raw = localStorage.getItem(KEY)
     if (!raw) return { fields: START, price: null }
     const s = JSON.parse(raw) as Partial<Saved>
-    const f = { ...START, ...(s.fields ?? {}) }
+    const old = { ...(s.fields ?? {}) } as Record<string, unknown>
+    let migrated = false
+    const overrides = getMyOverrides()
+    for (const [field, key, builtin, scale] of OLD_RATE_FIELDS) {
+      if (!(field in old)) continue
+      migrated = true
+      const v = typeof old[field] === 'string' ? num(old[field] as string) : null
+      if (v != null && !near(v, builtin) && overrides[key] == null) setMyOverride(key, v / scale)
+      delete old[field]
+    }
+    if ('affiliate' in old) {
+      delete old.affiliate
+      migrated = true
+    }
+    const f = { ...START, ...(old as Partial<Fields>) }
+    // A carton price that is just the preset's (as saved before 20 Dec) follows the sheet from now on.
+    const preset = presetOf(f)
+    if (migrated && preset && near(num(f.carton), preset.carton)) f.carton = ''
     if (!['CNY', 'USD', 'SGD', 'MYR'].includes(f.currency)) f.currency = START.currency
     if (!ZONES.some(([z]) => z === f.zone)) f.zone = START.zone
-    return { fields: f, price: typeof s.price === 'number' && s.price > 0 ? s.price : null }
+    if (!AFFILIATE_TYPES.some(([t]) => t === f.affType)) f.affType = 'none'
+    const price = typeof s.price === 'number' && s.price > 0 ? s.price : null
+    if (migrated) save(f, price)
+    return { fields: f, price }
   } catch {
     return { fields: START, price: null }
   }
 }
 
-const num = (s: string): number | null => {
-  const v = parseFloat(s)
-  return Number.isFinite(v) ? v : null
+function save(fields: Fields, p: number | null) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ fields, price: p }))
+  } catch {
+    /* private mode: the calculator still works, it just forgets */
+  }
 }
+
 export function myInputOf(f: MyFields): MyInput {
+  const preset = presetOf(f)
+  const typedCarton = f.carton.trim() !== '' ? num(f.carton) : null
+  const returns = f.returns.trim() !== '' ? (num(f.returns) ?? 0) / 100 : MY_RATES.returnsDefault
   return {
     cost: num(f.cost),
     currency: f.currency,
     agentFee: f.agentFee,
-    myrPerSgd: num(f.rate) ?? 0,
+    myrPerSgd: MY_RATES.myrPerSgd,
     kg: num(f.kg),
     dims: [num(f.l), num(f.w), num(f.h)],
-    stock: f.sl || f.sw || f.sh ? [num(f.sl), num(f.sw), num(f.sh)] : undefined,
+    // A stored side left empty is the carton's, as its placeholder shows.
+    stock: f.sl || f.sw || f.sh ? [num(f.sl) ?? num(f.l), num(f.sw) ?? num(f.w), num(f.sh) ?? num(f.h)] : undefined,
     zone: f.zone,
     freeShipping: f.freeShipping,
     shippingOverride: num(f.shipping),
     freightOverride: num(f.freight),
     warehouse: f.jdOn
       ? {
-          inbound: num(f.jdInbound),
-          outbound: num(f.jdOutbound),
-          packaging: num(f.jdPackaging),
-          peak: (num(f.jdPeak) ?? 0) / 100,
-          storagePerCbmDay: num(f.jdStorage),
-          days: num(f.jdDays),
+          inbound: JD_RATES.inbound,
+          outbound: JD_RATES.outbound,
+          packaging: JD_RATES.packaging,
+          peak: JD_RATES.peak,
+          storagePerCbmDay: JD_RATES.storagePerCbmDay,
+          days: JD_RATES.days,
         }
       : null,
-    carton: num(f.carton),
-    returns: (num(f.returns) ?? 0) / 100,
+    carton: typedCarton ?? preset?.carton ?? null,
+    returns,
     bxp: f.bxp,
-    // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale.
-    // The switch takes Isis off without losing the typed % (the sheet's ISIS AGENCY? YES/NO).
-    agency: f.agencyOn ? (num(f.agency) ?? 0) / 100 : 0,
-    affiliateRate: (num(f.affiliate) ?? 0) / 100,
+    // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes its % of each sale.
+    agency: f.agencyOn ? MY_RATES.agency : 0,
+    affiliateRate: affRate(f.affType),
     importTax: (num(f.importTax) ?? 0) / 100,
     importDuty: (num(f.importDuty) ?? 0) / 100,
     sst: f.sstOn,
@@ -177,47 +243,71 @@ export function myInputOf(f: MyFields): MyInput {
 const rm = (v: number, dp = 2) =>
   (v < 0 ? '-RM' : 'RM') + Math.abs(v).toLocaleString('en-MY', { minimumFractionDigits: dp, maximumFractionDigits: dp })
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`
-/** A TikTok rate, to two places with no trailing zeros: 14.04%, 13%. */
+/** A rate, to two places with no trailing zeros: 14.04%, 13%. */
 const rate = (v: number) => `${+(v * 100).toFixed(2)}%`
 
+/** Changing these starts a new item, so its price goes back to the target price; any other change keeps a typed price. */
+const NEW_ITEM: (keyof Fields)[] = ['cost', 'currency']
+
+const priceOf = (t: string | null) => {
+  const v = t == null ? null : num(t)
+  return v != null && v > 0 ? v : null
+}
+
 export default function ProfitMY() {
+  useMyOverrides()
+  const rs = useRates()
   const saved = useMemo(load, [])
   const [f, setF] = useState<Fields>(saved.fields)
-  const [price, setPriceState] = useState<number | null>(saved.price)
-  const [priceText, setPriceText] = useState(saved.price != null ? String(saved.price) : '')
+  /** The price as typed, or null to follow the target price. '' while the box is cleared to type. */
+  const [typed, setTyped] = useState<string | null>(saved.price != null ? String(saved.price) : null)
 
-  const set = <K extends keyof Fields>(k: K, v: Fields[K]) =>
-    setF((old) => {
-      const next = { ...old, [k]: v }
-      // A new painting (or new costs) starts again at its 35% we-host price.
-      setPriceState(null)
-      setPriceText('')
-      save(next, null)
-      return next
-    })
-  function save(fields: Fields, p: number | null) {
-    try {
-      localStorage.setItem(KEY, JSON.stringify({ fields, price: p }))
-    } catch {
-      /* private mode: the calculator still works, it just forgets */
-    }
+  const update = (patch: Partial<Fields>, newItem: boolean) => {
+    const next = { ...f, ...patch }
+    const t = newItem ? null : typed
+    setF(next)
+    if (newItem) setTyped(null)
+    save(next, priceOf(t))
   }
-  function setPrice(p: number) {
-    const v = Math.max(1, Math.round(p))
-    setPriceState(v)
-    setPriceText(String(v))
-    save(f, v)
+  const set = <K extends keyof Fields>(k: K, v: Fields[K]) => update({ [k]: v } as Partial<Fields>, NEW_ITEM.includes(k))
+  function setPrice(v: number | null) {
+    const t = v == null ? null : String(Math.max(1, Math.round(v)))
+    setTyped(t)
+    save(f, priceOf(t))
   }
 
   const input = myInputOf(f)
   const costs = myCosts(input)
   const fees = myFees({ sst: f.sstOn })
-  // One price per painting: Isis sells every one, so there is no host or affiliate split.
+  const target = MY_RATES.target
+  const targetText = rate(target)
+  const isis = f.agencyOn ? ' after Isis' : ''
+  const aff = AFFILIATE_TYPES.find(([t]) => t === f.affType)!
+  const affOn = f.affType !== 'none'
   const marks = costs && {
     even: myListPrice(costs, 0, false),
-    target: myListPrice(costs, MY_RATES.target, false),
+    target: myListPrice(costs, target, false),
+    affEven: affOn ? myListPrice(costs, 0, true) : null,
+    affTarget: affOn ? myListPrice(costs, target, true) : null,
   }
-  const p = price ?? marks?.target ?? null
+  const auto = marks?.target ?? null
+  const p = typed == null || typed.trim() === '' ? auto : priceOf(typed)
+  const edited = editedKeys()
+  const preset = presetOf(f)
+  const sizeValue = preset?.name ?? 'custom'
+
+  const markButtons: [label: string, v: number | null, tone: string, follow: boolean][] = marks
+    ? [
+        ['Break-even', marks.even, 'text-bad border-bad-line', false],
+        [`${targetText} net profit${isis}`, marks.target, 'text-host border-host', true],
+        ...(affOn
+          ? ([
+              [`${aff[1]} · break-even`, marks.affEven, 'text-bad border-bad-line', false],
+              [`${aff[1]} · ${targetText} net profit`, marks.affTarget, 'text-aff border-aff', false],
+            ] as [string, number | null, string, boolean][])
+          : []),
+      ]
+    : []
 
   return (
     <div className="flex flex-col gap-3 pb-2 md:grid md:grid-cols-[minmax(0,320px)_minmax(0,1fr)] md:grid-rows-[auto_auto_auto_1fr] md:items-start">
@@ -228,20 +318,27 @@ export default function ProfitMY() {
             <span className="flex items-baseline gap-1.5 min-w-0">
               <span className="text-xl font-semibold text-faint">RM</span>
               <input
-                value={price == null && p != null ? String(p) : priceText}
-                inputMode="numeric"
+                value={typed ?? (auto != null ? String(auto) : '')}
+                placeholder={auto != null ? String(auto) : ''}
+                inputMode="decimal"
                 aria-label="Selling price in RM"
                 disabled={!costs}
+                onFocus={(e) => {
+                  // Showing the target price: tapping the box clears it to type a new one (the target stays as the hint).
+                  if (typed == null) setTyped('')
+                  else e.target.select()
+                }}
+                onBlur={() => {
+                  if (typed != null && priceOf(typed) == null) setPrice(null)
+                }}
                 onChange={(e) => {
-                  setPriceText(e.target.value)
-                  const v = num(e.target.value)
-                  if (v && v > 0) {
-                    setPriceState(v)
-                    save(f, v)
-                  }
+                  const t = e.target.value
+                  setTyped(t)
+                  const v = priceOf(t)
+                  if (v != null || t.trim() === '') save(f, v)
                 }}
                 style={{ fontSize: 40, lineHeight: 1.15 }}
-                className="min-w-0 w-full bg-transparent font-bold tabular-nums text-fg outline-none border-b-2 border-transparent focus:border-accent disabled:text-ghost"
+                className="min-w-0 w-full bg-transparent font-bold tabular-nums text-fg outline-none border-b-2 border-transparent focus:border-accent placeholder:text-ghost disabled:text-ghost"
               />
             </span>
           </label>
@@ -268,98 +365,87 @@ export default function ProfitMY() {
         </div>
         {marks ? (
           <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                ['Break-even', marks.even, 'text-bad border-bad-line'],
-                ['35% net profit after Isis', marks.target, 'text-host border-host'],
-              ] as const
-            ).map(([label, v, tone]) => (
+            {markButtons.map(([label, v, tone, follow]) => (
               <button
                 key={label}
                 type="button"
                 disabled={v == null}
                 aria-pressed={v != null && p === v}
-                onClick={() => v != null && setPrice(v)}
+                onClick={() => v != null && setPrice(follow ? null : v)}
                 className={`min-w-0 min-h-11 px-3 py-1.5 rounded-lg border bg-sunken text-left tabular-nums ${tone} aria-pressed:bg-chip2 disabled:opacity-40`}
               >
-                <span className="block truncate text-[11px] font-semibold">{label}</span>
+                <span className="block text-[11px] font-semibold leading-tight">{label}</span>
                 <span className="block text-base font-bold">{v == null ? 'n/a' : rm(v, 0)}</span>
               </button>
             ))}
           </div>
         ) : (
-          <p className="text-sm text-faint py-2">Type the supplier cost of the painting to see prices.</p>
+          <p className="text-sm text-faint py-2">Type the supplier cost of the item to see prices.</p>
         )}
         {costs && (
           <p className="text-xs text-faint">
-            Cost to cover <span className="font-semibold tabular-nums text-fg2">{rm(costs.fixed)}</span> a painting, before Isis and
-            TikTok's percentage fees.
+            Cost to cover <span className="font-semibold tabular-nums text-fg2">{rm(costs.fixed)}</span> an item, before
+            {f.agencyOn ? ' Isis and' : ''} TikTok's percentage fees.
           </p>
         )}
+        {edited.length > 0 && (
+          <div
+            role="status"
+            data-testid="my-edited-badge"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-warn-line bg-warn-tint px-2.5 py-1.5 text-xs text-warn"
+          >
+            <span className="font-semibold">
+              {edited.length} {edited.length === 1 ? 'rate' : 'rates'} changed from the Sheet
+            </span>
+            <span className="text-fg2">(this device only)</span>
+            <button type="button" onClick={resetMyOverrides} className="ml-auto min-h-9 px-2 rounded-md font-semibold underline">
+              Reset all
+            </button>
+          </div>
+        )}
+        <MyRatesLine my={rs.my} />
       </section>
 
       {costs && p != null && (
         <>
-          <div className="order-2 min-w-0 md:col-start-2 md:row-start-2">
-            <MyResult title="Net profit after Isis" price={p} costs={costs} />
+          <div className="order-2 min-w-0 md:col-start-2 md:row-start-2 space-y-3">
+            <MyResult title={f.agencyOn ? 'Net profit after Isis' : 'Net profit, we sell'} price={p} costs={costs} affiliate={false} />
+            {affOn && <MyResult title={`If a ${aff[1]} sells (${rate(costs.affiliateRate)})`} price={p} costs={costs} affiliate />}
           </div>
           <MyBreakdownCard price={p} input={input} costs={costs} />
         </>
       )}
 
-      <div className="order-3 min-w-0 md:col-start-1 md:row-start-1 md:row-span-4">
-        <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What one painting costs">
-          <p className="text-xs font-semibold tracking-wide text-muted uppercase">What one painting costs</p>
-          {/* Brien, 14 Dec 2026: "Currency for the supplier cost can go up to the same row as the supplier cost". */}
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-1 items-end gap-2">
+      <div className="order-3 min-w-0 md:col-start-1 md:row-start-1 md:row-span-4 space-y-3">
+        <section className="bg-raised border border-line2 rounded-xl p-3 space-y-3" aria-label="What one item costs">
+          <p className="text-xs font-semibold tracking-wide text-muted uppercase">What one item costs</p>
+          {/* Brien, 14 Dec 2026: currency on the supplier cost's row where it fits; on a phone (under 440 px) it takes its own
+              row, as beside the four chips the cost box was 50 to 75 px wide and the typed cost hid behind the clear button. */}
+          <div className="grid grid-cols-1 min-[440px]:grid-cols-[minmax(0,1fr)_auto] md:grid-cols-1 items-end gap-2">
             <Field label="Supplier cost">
-              <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per painting" />
+              <ClearInput value={f.cost} inputMode="decimal" onValue={(v) => set('cost', v)} label="Supplier cost per item" />
             </Field>
             <Segmented label="Currency" fit value={f.currency} options={[['CNY', 'CNY'], ['USD', 'USD'], ['SGD', 'SGD'], ['MYR', 'MYR']]} onPick={(v) => set('currency', v as MyCurrency)} />
           </div>
           <Switch
             on={f.agentFee}
-            label={f.agentFee ? '5% sourcing agent fee: added to the supplier cost' : '5% sourcing agent fee: off'}
+            label={f.agentFee ? `${rate(MY_RATES.agent)} sourcing agent fee: added to the supplier cost` : `${rate(MY_RATES.agent)} sourcing agent fee: off`}
             onToggle={() => set('agentFee', !f.agentFee)}
           />
           <Segmented
-            label="Painting size (cm)"
-            cols={3}
-            value={PAINTING_SIZES.find((x) => x.box.map(String).join() === [f.l, f.w, f.h].join())?.name ?? ''}
-            options={PAINTING_SIZES.map((x) => [x.name, x.name])}
-            onPick={(v) =>
-              setF((old) => {
-                const next = { ...old, ...sizeFields(v) }
-                setPriceState(null)
-                setPriceText('')
-                save(next, null)
-                return next
-              })
-            }
+            label="Size preset (optional)"
+            cols={4}
+            value={sizeValue}
+            options={[...PAINTING_SIZES.map((x) => [x.name, x.name] as [string, string]), ['custom', 'Custom']]}
+            onPick={(v) => {
+              const s = PAINTING_SIZES.find((x) => x.name === v)
+              if (s) update(sizeFields(s), false)
+              // Custom: start from empty sides and carton price, for any item (a storage box, a mirror).
+              else if (sizeValue !== 'custom') update({ l: '', w: '', h: '', sl: '', sw: '', sh: '', carton: '' }, false)
+            }}
           />
-          {costs?.volumetric != null && costs.volumetric > (num(f.kg) ?? 0) && (
-            <p className="text-xs text-warn">
-              Size weight {costs.volumetric.toFixed(1)} kg is more than the scale weight, so shipping is charged on {costs.kg.toFixed(1)} kg.
-            </p>
-          )}
-          {costs?.oversize && (
-            <p className="text-xs text-bad">Over TikTok's Standard size limit (a side of 150 cm, or 300 cm all round): it may need bulky shipping.</p>
-          )}
-          {costs?.bulky && <p className="text-xs text-bad">Over {BULKY_KG} kg: TikTok's bulky rate card applies, which this does not price.</p>}
-          <Fold
-            title="Shipping"
-            hint={`${ZONES.find(([z]) => z === f.zone)?.[1] ?? ''} · ${f.freeShipping ? 'free shipping' : 'buyer pays'}${costs ? ` · ${costs.kg.toFixed(1)} kg` : ''}`}
-          >
-            <Segmented label="Ship to" value={f.zone} options={ZONES.map(([z, t]) => [z, t])} onPick={(v) => set('zone', v as Zone)} />
-            <Switch
-              on={f.freeShipping}
-              label={f.freeShipping ? 'Free shipping: we pay the shipping fee' : f.sstOn ? 'Buyer pays shipping (we pay the 6% SST on it)' : 'Buyer pays shipping'}
-              onToggle={() => set('freeShipping', !f.freeShipping)}
-            />
-            <Field label="Packed weight" suffix="kg">
-              <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Packed weight in kg" suffix />
-            </Field>
-            <span className="block text-xs text-muted">Carton L × W × H (cm): for the size weight and sea freight</span>
+          <div>
+            <span className="block text-xs text-muted mb-1">Carton L × W × H (cm): size weight, sea freight and storage</span>
             <div className="grid grid-cols-3 gap-2">
               {(['l', 'w', 'h'] as const).map((k) => (
                 <ClearInput
@@ -369,30 +455,86 @@ export default function ProfitMY() {
                   placeholder={k.toUpperCase()}
                   label={`Carton ${k === 'l' ? 'length' : k === 'w' ? 'width' : 'height'} in cm`}
                   onValue={(v) => set(k, v)}
+                  clear="never"
+                  compact
                 />
               ))}
             </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Packed weight" suffix="kg">
+              <ClearInput value={f.kg} inputMode="decimal" onValue={(v) => set('kg', v)} label="Packed weight in kg" suffix clear="focus" />
+            </Field>
+            <Field label={f.jdOn && f.sstOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
+              <ClearInput
+                value={f.carton}
+                inputMode="decimal"
+                placeholder={preset ? String(preset.carton) : '0'}
+                onValue={(v) => set('carton', v)}
+                label="Carton and padding per item in RM"
+                suffix
+                clear="focus"
+              />
+            </Field>
+          </div>
+          {preset && f.carton.trim() === '' && (
+            <p className="text-xs text-faint">
+              Carton + padding RM{preset.carton} from the {preset.name} preset (Settings - MY). Type a price to use your own.
+            </p>
+          )}
+          {costs?.volumetric != null && costs.volumetric > (num(f.kg) ?? 0) && (
+            <p className="text-xs text-warn">
+              Size weight {costs.volumetric.toFixed(1)} kg is more than the scale weight, so shipping is charged on {costs.kg.toFixed(1)} kg.
+            </p>
+          )}
+          {costs?.oversize && (
+            <p className="text-xs text-bad">
+              Over TikTok's Standard size limit (a side of {MY_RATES.maxSideCm} cm, or {MY_RATES.maxSumCm} cm all round): it may need bulky shipping.
+            </p>
+          )}
+          {costs?.bulky && <p className="text-xs text-bad">Over {MY_RATES.bulkyKg} kg: TikTok's bulky rate card applies, which this does not price.</p>}
+          <Segmented
+            label="Affiliate"
+            value={f.affType}
+            options={AFFILIATE_TYPES.map(([t, name]) => [t, name])}
+            onPick={(v) => set('affType', v as AffType)}
+            fit
+          />
+          {aff[2] && <RateField k={aff[2]} label={`${aff[1]} commission % (one % of the sale; adjust here)`} unit="pct" aria={`${aff[1]} affiliate commission in percent`} />}
+          <Fold
+            title="Shipping"
+            hint={`${ZONES.find(([z]) => z === f.zone)?.[1] ?? ''} · ${f.freeShipping ? 'free shipping' : 'buyer pays'}${costs ? ` · ${costs.kg.toFixed(1)} kg` : ''}`}
+          >
+            <Segmented label="Ship to" value={f.zone} options={ZONES.map(([z, t]) => [z, t])} onPick={(v) => set('zone', v as Zone)} wrap />
+            <Switch
+              on={f.freeShipping}
+              label={f.freeShipping ? 'Free shipping: we pay the shipping fee' : f.sstOn ? `Buyer pays shipping (we pay the ${rate(MY_RATES.shippingSst)} SST on it)` : 'Buyer pays shipping'}
+              onToggle={() => set('freeShipping', !f.freeShipping)}
+            />
             <Field label="Shipping RM">
               <ClearInput value={f.shipping} inputMode="decimal" placeholder="J&T" onValue={(v) => set('shipping', v)} label="Shipping fee in RM before SST" />
             </Field>
           </Fold>
-          <Fold title="Isis and TikTok fees" hint={`Isis ${f.agencyOn ? `${f.agency || 0}%` : 'off'} · BXP ${f.bxp ? 'on' : 'off'} · SST ${f.sstOn ? 'on' : 'off'}`}>
-            <div className="grid grid-cols-2 gap-2">
-              <Field label="Isis commission" suffix="%">
-                <ClearInput value={f.agency} inputMode="decimal" onValue={(v) => set('agency', v)} label="Isis commission in percent" suffix />
-              </Field>
-              <Field label={f.jdOn && f.sstOn ? 'Carton + padding, before SST' : 'Carton + padding'} suffix="RM">
-                <ClearInput value={f.carton} inputMode="decimal" placeholder="0" onValue={(v) => set('carton', v)} label="Carton box per painting in RM" suffix />
-              </Field>
-              <Field label="Returns we pay for" suffix="%">
-                <ClearInput value={f.returns} inputMode="decimal" placeholder="0" onValue={(v) => set('returns', v)} label="Share of orders returned at our cost in percent" suffix />
-              </Field>
-            </div>
+          <Fold title="Isis and TikTok fees" hint={`Isis ${f.agencyOn ? rate(MY_RATES.agency) : 'off'} · BXP ${f.bxp ? 'on' : 'off'} · SST ${f.sstOn ? 'on' : 'off'}`}>
             <Switch
               on={f.agencyOn}
-              label={f.agencyOn ? `Isis agency: on, ${f.agency || 0}% of each sale` : 'Isis agency: off, no agency on this sale'}
+              label={f.agencyOn ? `Isis agency: on, ${rate(MY_RATES.agency)} of each sale` : 'Isis agency: off, no agency on this sale'}
               onToggle={() => set('agencyOn', !f.agencyOn)}
             />
+            <div className="grid grid-cols-2 gap-2">
+              {f.agencyOn && <RateField k="agency" label="Isis commission %" unit="pct" aria="Isis commission in percent" />}
+              <Field label="Returns we pay for" suffix="%">
+                <ClearInput
+                  value={f.returns}
+                  inputMode="decimal"
+                  placeholder={String(+(MY_RATES.returnsDefault * 100).toFixed(2))}
+                  onValue={(v) => set('returns', v)}
+                  label="Share of orders returned at our cost in percent"
+                  suffix
+                  clear="focus"
+                />
+              </Field>
+            </div>
             <Switch
               on={f.bxp}
               label={f.bxp ? `Bonus Extra Programme: on (${rate(fees.commissionBxp)} + ${rate(fees.bxp)})` : `Bonus Extra Programme: off (${rate(fees.commissionNonBxp)})`}
@@ -400,11 +542,15 @@ export default function ProfitMY() {
             />
             <Switch
               on={f.sstOn}
-              label={f.sstOn ? 'Malaysian SST: paid on TikTok fees (8%), shipping and JD (6%)' : 'Malaysian SST: not paid'}
+              label={
+                f.sstOn
+                  ? `Malaysian SST: paid on TikTok fees (${rate(MY_RATES.feeSst)}), shipping (${rate(MY_RATES.shippingSst)}) and JD (${rate(MY_RATES.jdSst)})`
+                  : 'Malaysian SST: not paid'
+              }
               onToggle={() => set('sstOn', !f.sstOn)}
             />
           </Fold>
-          <Fold title="JD warehouse" hint={f.jdOn ? 'on' : 'off'}>
+          <Fold title="JD warehouse" hint={f.jdOn ? `on · RM${MY_RATES.jdStoragePerCbmDay} per CBM a day` : 'off'}>
             <Switch
               on={f.jdOn}
               label={f.jdOn ? 'JD warehouse: fees added per piece' : 'JD warehouse: off'}
@@ -413,84 +559,75 @@ export default function ProfitMY() {
             {f.jdOn && (
               <div className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      ['jdInbound', 'Inbound RM'],
-                      ['jdOutbound', 'Pick and pack RM'],
-                      ['jdPackaging', 'Packaging RM'],
-                      ['jdPeak', 'Peak season, Oct to Dec %'],
-                    ] as const
-                  ).map(([k, name]) => (
-                    <Field key={k} label={name}>
-                      <ClearInput value={f[k]} inputMode="decimal" placeholder="0" onValue={(v) => set(k, v)} label={`JD ${name.toLowerCase()}`} />
-                    </Field>
-                  ))}
-                  <Field label="Storage RM / CBM / day">
-                    <ClearInput value={f.jdStorage} inputMode="decimal" onValue={(v) => set('jdStorage', v)} label="JD storage per CBM per day in RM" />
-                  </Field>
-                  <Field label="Days in storage" suffix="days">
-                    <ClearInput value={f.jdDays} inputMode="numeric" onValue={(v) => set('jdDays', v)} label="Days in storage" suffix />
-                  </Field>
+                  <RateField k="jdInbound" label="Inbound RM" unit="rm" aria="JD inbound rm" />
+                  <RateField k="jdOutbound" label="Pick and pack RM" unit="rm" aria="JD pick and pack rm" />
+                  <RateField k="jdPackaging" label="Packaging RM" unit="rm" aria="JD packaging rm" />
+                  <RateField k="jdPeak" label="Peak season, Oct to Dec %" unit="pct" aria="JD peak season, oct to dec %" />
+                  <RateField k="jdStoragePerCbmDay" label="Storage RM / CBM / day" unit="rm" aria="JD storage per CBM per day in RM" />
+                  <RateField k="jdDays" label="Days in storage" unit="num" aria="Days in storage" numeric />
                 </div>
-                <span className="block text-xs text-muted">Painting as JD stores it, L × W × H (cm): storage is billed on this</span>
+                <span className="block text-xs text-muted">Item as JD stores it, L × W × H (cm): storage is billed on this (the carton when empty)</span>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['sl', 'sw', 'sh'] as const).map((k) => (
+                  {(['sl', 'sw', 'sh'] as const).map((k, i) => (
                     <ClearInput
                       key={k}
                       value={f[k]}
                       inputMode="decimal"
-                      placeholder={k.slice(1).toUpperCase()}
-                      label={`Stored painting ${k === 'sl' ? 'length' : k === 'sw' ? 'width' : 'height'} in cm`}
+                      placeholder={[f.l, f.w, f.h][i] || k.slice(1).toUpperCase()}
+                      label={`Stored item ${k === 'sl' ? 'length' : k === 'sw' ? 'width' : 'height'} in cm`}
                       onValue={(v) => set(k, v)}
+                      clear="never"
+                      compact
                     />
                   ))}
                 </div>
                 <p className="text-xs text-faint">
                   From JD's November bill: inspection sits inside the inbound fee and there is no sorting charge. Set peak season to 0
-                  from January to September. {f.sstOn ? 'JD adds 6% SST to every fee and to the cartons; it is included here.' : 'No SST is added.'}
+                  from January to September.{' '}
+                  {f.sstOn ? `JD adds ${rate(MY_RATES.jdSst)} SST to every fee and to the cartons; it is included here.` : 'No SST is added.'}
                 </p>
-                {costs?.warehouse && costs.warehouse.cbm === 0 && (
-                  <p className="text-xs text-warn">Pick a painting size or type the stored size to add storage.</p>
+                {costs?.warehouse && costs.warehouse.cbm > 0 && (
+                  <p className="text-xs text-faint">
+                    Stored size {+costs.warehouse.cbm.toFixed(4)} CBM · storage {rm(costs.warehouse.storage)} for {MY_RATES.jdDays} days
+                  </p>
                 )}
+                {costs?.warehouse && costs.warehouse.cbm === 0 && <p className="text-xs text-warn">Type the carton or stored size to add storage.</p>}
               </div>
             )}
           </Fold>
-          <Fold title="Freight and import" hint={`CN¥${MY_RATES.freightCnyPerCbm} per CBM · RM${f.rate || '-'} per S$1`}>
+          <Fold title="Freight and import" hint={`CN¥${MY_RATES.freightCnyPerCbm} per CBM · RM${+MY_RATES.myrPerSgd.toFixed(4)} per S$1`}>
             <div className="grid grid-cols-2 gap-2">
               <Field label="Freight RM">
-                <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Freight to Malaysia per painting in RM" />
+                <ClearInput value={f.freight} inputMode="decimal" placeholder="by size" onValue={(v) => set('freight', v)} label="Freight to Malaysia per item in RM" clear="focus" />
               </Field>
+              <RateField k="freightCnyPerCbm" label="Sea freight CN¥ / CBM" unit="num" aria="Sea freight in CNY per CBM" />
               <Field label="Sales tax at import" suffix="%">
-                <ClearInput value={f.importTax} inputMode="decimal" placeholder="0" onValue={(v) => set('importTax', v)} label="Malaysian sales tax at import in percent" suffix />
+                <ClearInput value={f.importTax} inputMode="decimal" placeholder="0" onValue={(v) => set('importTax', v)} label="Malaysian sales tax at import in percent" suffix clear="focus" />
               </Field>
               <Field label="Import duty" suffix="%">
-                <ClearInput value={f.importDuty} inputMode="decimal" placeholder="0" onValue={(v) => set('importDuty', v)} label="Import duty in percent" suffix />
+                <ClearInput value={f.importDuty} inputMode="decimal" placeholder="0" onValue={(v) => set('importDuty', v)} label="Import duty in percent" suffix clear="focus" />
               </Field>
+              <RateField k="myrPerSgd" label="RM per S$1" unit="num" aria="Ringgit per Singapore dollar" />
             </div>
-            <Field label="RM per S$1" suffix="RM">
-              <ClearInput value={f.rate} inputMode="decimal" onValue={(v) => set('rate', v)} label="Ringgit per Singapore dollar" suffix />
-            </Field>
             <p className="text-xs text-faint">
               Freight is CN¥{MY_RATES.freightCnyPerCbm} per CBM of carton, China to Malaysia, all inclusive. Leave import tax and duty at 0
-              unless your freight stops covering them: customs charges 10% sales tax on wall art, and duty is 0% with a Form E.
+              unless your freight stops covering them: customs charges {rate(MY_RATES.importTaxRef)} sales tax on wall art, and duty is 0%
+              with a Form E ({rate(MY_RATES.importDutyRef)} without).
             </p>
           </Fold>
           <div className="border-t border-line pt-2 text-sm">
-            <Row label={f.agentFee ? 'Cost + 5% agent' : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
+            <Row label={f.agentFee ? `Cost + ${rate(MY_RATES.agent)} agent` : 'Cost, no agent fee'} value={costs ? rm(costs.base) : '-'} />
             <Row label="Freight to Malaysia" value={costs ? rm(costs.freight) : '-'} />
             {costs && costs.importTax > 0 && <Row label="Import duty + sales tax" value={rm(costs.importTax)} />}
             <Row label={f.jdOn && f.sstOn ? 'Carton + padding, with SST' : 'Carton + padding'} value={costs ? rm(costs.carton) : '-'} />
             {costs?.warehouse && (
               <Row
-                label={`JD warehouse, ${num(f.jdDays) ?? 0} days${f.sstOn ? ' + SST' : ''}`}
+                label={`JD warehouse, ${MY_RATES.jdDays} days${f.sstOn ? ' + SST' : ''}`}
                 value={rm(costs.warehouse.handling + costs.warehouse.storage + (f.sstOn ? costs.warehouse.sst : 0))}
               />
             )}
             {costs && costs.returns > 0 && <Row label="Returns we pay for (per order)" value={rm(costs.returns)} />}
-            <Row
-              label={f.freeShipping ? 'Shipping (free shipping)' : 'Shipping (buyer pays)'}
-              value={costs ? rm(costs.sellerShipping) : '-'}
-            />
+            <Row label={f.freeShipping ? 'Shipping (free shipping)' : 'Shipping (buyer pays)'} value={costs ? rm(costs.sellerShipping) : '-'} />
             <Row label="Platform support fee" value={rm(fees.platformFee)} />
             {costs && (
               <div className="mt-1 flex items-baseline justify-between gap-3 border-t border-line pt-2">
@@ -500,19 +637,224 @@ export default function ProfitMY() {
             )}
           </div>
         </section>
+        <AdjustRates edited={edited.length} />
       </div>
 
       <HowWorked>
-        TikTok Shop MY fees as quoted with 8% SST, read 12 Dec 2026: commission 14.04% (Home Decor, the nearest category to wall art;
-        11.34% with the Bonus Extra Programme plus its 4.86% fee), transaction 3.78% (on price plus buyer-paid shipping), platform
-        support fee RM0.54 an order (kept by TikTok even on returns), 6% SST on shipping. With SST off, the sums take the 8% out of
-        TikTok's fees and add no 6% on shipping or JD. Not in the sums: TikTok PayLater orders
-        (transaction 4.86%) and campaign days for the Bonus Extra Programme (7.02%, capped at RM54 an item). Shipping is billed on
-        whole kilos, at least 1 kg; the fee itself is J&T's public counter price, not TikTok's own rate card, so treat it as an
-        estimate until it is checked against Seller Center. JD fees and carton prices come from JD's November 2026 bill and its
-        10 Dec 2026 consumables pricing. Freight is your CN¥580 per CBM landed rate. Prices round up
-        to the next ringgit. Typed figures stay on this device.
+        Rates from the Profit Calculator sheet's Settings - MY tab{edited.length ? `, with ${edited.length} typed over on this device` : ''}.
+        TikTok Shop MY fees as quoted with {rate(MY_RATES.feeSst)} SST: commission {rate(MY_RATES.commissionNonBxp)} (Home Decor, the
+        nearest category to wall art; {rate(MY_RATES.commissionBxp)} with the Bonus Extra Programme plus its {rate(MY_RATES.bxp)} fee),
+        transaction {rate(MY_RATES.transaction)} (on price plus buyer-paid shipping), platform support fee RM{MY_RATES.platformFee} an order
+        (kept by TikTok even on returns), {rate(MY_RATES.shippingSst)} SST on shipping. With SST off, the sums take the SST out of
+        TikTok's fees and add none on shipping or JD. An affiliate's commission is one % of the sale (Streamer, TAP or TSP), on top of
+        Isis's. Not in the sums: TikTok PayLater orders and campaign days for the Bonus Extra Programme. Shipping is billed on whole
+        kilos, at least {MY_RATES.minKg} kg; the fee itself is J&T's public counter price, not TikTok's own rate card, so treat it as an
+        estimate until it is checked against Seller Center. JD fees and carton prices come from JD's November 2026 bill and its 10 Dec
+        2026 consumables pricing. Freight is CN¥{MY_RATES.freightCnyPerCbm} per CBM landed. Prices round up to the next ringgit. Typed
+        figures stay on this device.
       </HowWorked>
+    </div>
+  )
+}
+
+type Unit = 'pct' | 'rm' | 'num'
+
+const fmtRate = (v: number, unit: Unit) => String(+(unit === 'pct' ? v * 100 : v).toFixed(4))
+
+/**
+ * One rate, prefilled from Settings - MY and typed over on this device. An
+ * edited rate says so, shows the sheet's figure, and has its own reset.
+ */
+function RateField({ k, label, unit, aria, numeric }: { k: MyOverrideKey; label: string; unit: Unit; aria?: string; numeric?: boolean }) {
+  useMyOverrides()
+  const [text, setText] = useState<string | null>(null)
+  const sheet = mySheetValue(k)
+  const value = myRateValue(k)
+  const edited = Math.abs(value - sheet) > 1e-9
+  const name = aria ?? label
+  return (
+    <div className="block min-w-0" data-rate={k} data-edited={edited ? 'true' : 'false'}>
+      <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted mb-1">
+        <span className="min-w-0">{label}</span>
+        {edited && <span className="rounded-full bg-warn-tint text-warn px-1.5 text-[10px] font-semibold uppercase tracking-wide">edited</span>}
+      </span>
+      <span className="relative block">
+        <input
+          value={text ?? fmtRate(value, unit)}
+          placeholder={fmtRate(sheet, unit)}
+          inputMode={numeric ? 'numeric' : 'decimal'}
+          aria-label={name}
+          onFocus={(e) => {
+            setText(fmtRate(value, unit))
+            e.target.select()
+          }}
+          onBlur={() => setText(null)}
+          onChange={(e) => {
+            const t = e.target.value
+            setText(t)
+            if (t.trim() === '') return setMyOverride(k, null)
+            const n = num(t)
+            if (n != null && n >= 0) setMyOverride(k, unit === 'pct' ? n / 100 : n)
+          }}
+          className={`w-full min-w-0 h-11 pl-3 ${edited ? 'pr-11' : 'pr-3'} rounded-lg bg-sunken border ${edited ? 'border-warn-line' : 'border-line'} text-fg tabular-nums outline-none focus:border-accent placeholder:text-ghost`}
+        />
+        {edited && (
+          <button
+            type="button"
+            aria-label={`Reset ${name} to Settings - MY`}
+            title={`Settings - MY: ${fmtRate(sheet, unit)}`}
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setText(null)
+              setMyOverride(k, null)
+            }}
+            className="absolute top-0 right-0 h-11 w-11 flex items-center justify-center text-warn text-base"
+          >
+            ↺
+          </button>
+        )}
+      </span>
+      {edited && (
+        <span className="block mt-0.5 text-[10px] text-faint">
+          Sheet: {fmtRate(sheet, unit)}
+          {unit === 'pct' ? '%' : ''}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** Every rate the Malaysia sums use, in groups, each prefilled from Settings - MY. */
+const RATE_GROUPS: [title: string, rows: [k: MyOverrideKey, label: string, unit: Unit][]][] = [
+  [
+    'Currency',
+    [
+      ['myrPerSgd', 'RM per S$1', 'num'],
+      ['cnyPerSgd', 'CN¥ per S$1 (Settings tab)', 'num'],
+      ['usdToSgd', 'S$ per US$1 (Settings tab)', 'num'],
+    ],
+  ],
+  [
+    'Margin, agent, returns',
+    [
+      ['target', 'Target net margin %', 'pct'],
+      ['agent', 'Sourcing agent fee %', 'pct'],
+      ['returnsDefault', 'Default returns we pay for %', 'pct'],
+    ],
+  ],
+  [
+    'Isis and affiliates',
+    [
+      ['agency', 'Isis commission %', 'pct'],
+      ['affStreamer', 'Streamer %', 'pct'],
+      ['affTap', 'TAP %', 'pct'],
+      ['affTsp', 'TSP %', 'pct'],
+    ],
+  ],
+  [
+    'TikTok fees (SST included)',
+    [
+      ['commissionNonBxp', 'Commission, non-BXP %', 'pct'],
+      ['commissionBxp', 'Commission, BXP %', 'pct'],
+      ['bxp', 'BXP fee %', 'pct'],
+      ['transaction', 'Transaction fee %', 'pct'],
+      ['platformFee', 'Platform support fee RM', 'rm'],
+      ['feeSst', 'SST in TikTok fees %', 'pct'],
+      ['shippingSst', 'SST on shipping %', 'pct'],
+    ],
+  ],
+  [
+    'J&T shipping card (RM before SST)',
+    [
+      ['jntWest3', 'Peninsular, up to 3 kg', 'rm'],
+      ['jntWest4', 'Peninsular, 4 kg', 'rm'],
+      ['jntWestPerKg', 'Peninsular, each kg above 4', 'rm'],
+      ['jntWestEast1', 'To Sabah / Sarawak, first kg', 'rm'],
+      ['jntEast1', 'Within East, first kg', 'rm'],
+      ['jntEastPerHalfKg', 'East, each 0.5 kg after', 'rm'],
+    ],
+  ],
+  [
+    'Parcel rules',
+    [
+      ['volumetricDivisor', 'Size weight divisor', 'num'],
+      ['minKg', 'Minimum billed kg', 'num'],
+      ['bulkyKg', 'Standard parcel limit kg', 'num'],
+      ['maxSideCm', 'Max side cm', 'num'],
+      ['maxSumCm', 'Max L + W + H cm', 'num'],
+    ],
+  ],
+  ['Freight', [['freightCnyPerCbm', 'Sea freight CN¥ per CBM', 'num']]],
+  [
+    'JD warehouse (RM before SST)',
+    [
+      ['jdInbound', 'Inbound per piece', 'rm'],
+      ['jdOutbound', 'Pick and pack per piece', 'rm'],
+      ['jdPackaging', 'Packaging per piece', 'rm'],
+      ['jdStoragePerCbmDay', 'Storage per CBM a day', 'rm'],
+      ['jdDays', 'Days in storage', 'num'],
+      ['jdPeak', 'Peak season, share of storage %', 'pct'],
+      ['jdReturnInspect', 'Return inspect per piece', 'rm'],
+      ['jdSst', 'JD SST %', 'pct'],
+    ],
+  ],
+  [
+    'Carton + padding by size preset (RM)',
+    PAINTING_SIZES.map((s) => [`size${s.name.replace('×', 'x')}_carton` as MyOverrideKey, s.name, 'rm'] as [MyOverrideKey, string, Unit]),
+  ],
+]
+
+function AdjustRates({ edited }: { edited: number }) {
+  return (
+    <section className="bg-raised border border-line2 rounded-xl p-1" aria-label="Adjust rates">
+      <Fold title="Adjust rates" hint={edited ? `${edited} edited · this device only` : 'from Settings - MY'}>
+        <p className="text-xs text-faint">
+          Every rate opens at the Settings - MY figure. Type over any of them to price something else (a storage box, another storage
+          rate, another carton price). Your figures stay on this device only and never change the sheet; rates you leave alone keep
+          following the sheet.
+        </p>
+        {RATE_GROUPS.map(([title, rows]) => (
+          <div key={title} className="space-y-2">
+            <p className="text-[11px] font-semibold tracking-wide uppercase text-muted">{title}</p>
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
+              {rows.map(([k, label, unit]) => (
+                <RateField key={k} k={k} label={label} unit={unit} aria={`${label} (adjust rates)`} />
+              ))}
+            </div>
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={resetMyOverrides}
+          disabled={!edited}
+          className="w-full min-h-11 rounded-lg border border-line bg-sunken text-sm font-semibold text-fg disabled:opacity-40"
+        >
+          Reset all to Settings - MY
+        </button>
+      </Fold>
+    </section>
+  )
+}
+
+function MyRatesLine({ my }: { my: MyRatesState }) {
+  const chip =
+    my.source === 'builtin'
+      ? 'Built-in rates: sheet not reached'
+      : my.source === 'default'
+        ? 'Some rates built-in'
+        : my.source === 'cache'
+          ? 'Some rates held over'
+          : my.source === 'stored'
+            ? 'Saved copy, refreshing'
+            : ''
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-muted" aria-label="Malaysia rates source" data-rates-source={my.source}>
+      <span className="min-w-0">Rates from the sheet's Settings - MY tab</span>
+      {chip && (
+        <span className="shrink-0 rounded-full border border-warn-line bg-warn-tint text-warn px-2 py-0.5 font-semibold" title={my.warnings.join('\n') || undefined}>
+          {chip}
+        </span>
+      )}
     </div>
   )
 }
@@ -523,21 +865,23 @@ const VERDICT = {
   loss: ['Loss', 'bg-bad-tint text-bad'],
 } as const
 
-function MyResult({ title, price, costs }: { title: string; price: number; costs: NonNullable<ReturnType<typeof myCosts>> }) {
-  const net = myBreakdown(price, costs, false).net
+function MyResult({ title, price, costs, affiliate }: { title: string; price: number; costs: MyCosts; affiliate: boolean }) {
+  const net = myBreakdown(price, costs, affiliate).net
   const margin = net / price
-  const [word, chip] = VERDICT[net < 0 ? 'loss' : margin + 1e-9 < MY_RATES.target ? 'thin' : 'ok']
-  const target = myListPrice(costs, MY_RATES.target, false)
+  const goal = MY_RATES.target
+  const [word, chip] = VERDICT[net < 0 ? 'loss' : margin + 1e-9 < goal ? 'thin' : 'ok']
+  const target = myListPrice(costs, goal, affiliate)
+  const tone = affiliate ? 'aff' : 'host'
   return (
-    <section className="min-w-0 rounded-xl border bg-raised p-3 border-host flex items-center gap-3" aria-label={title}>
-      <MarginRing margin={margin} target={MY_RATES.target} tone={net < 0 ? 'bad' : 'host'} />
+    <section className={`min-w-0 rounded-xl border bg-raised p-3 ${affiliate ? 'border-aff' : 'border-host'} flex items-center gap-3`} aria-label={title}>
+      <MarginRing margin={margin} target={goal} tone={net < 0 ? 'bad' : tone} />
       <div className="min-w-0 flex-1">
-        <p className="text-[11px] font-bold tracking-wider uppercase truncate text-host">{title}</p>
+        <p className={`text-[11px] font-bold tracking-wider uppercase leading-tight ${affiliate ? 'text-aff' : 'text-host'}`}>{title}</p>
         <p className={`mt-0.5 text-lg sm:text-2xl font-bold tabular-nums truncate ${net < 0 ? 'text-bad' : 'text-fg'}`}>{rm(net)}</p>
-        <p className="text-xs text-faint truncate">net profit per painting · {pct(margin)}</p>
+        <p className="text-xs text-faint">net profit per item · {pct(margin)}</p>
         {target != null && target !== price && (
-          <p className="text-xs text-faint truncate">
-            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the 35% price of {rm(target, 0)}
+          <p className="text-xs text-faint">
+            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the {rate(goal)} price of {rm(target, 0)}
           </p>
         )}
       </div>
@@ -546,7 +890,7 @@ function MyResult({ title, price, costs }: { title: string; price: number; costs
   )
 }
 
-function MyBreakdownCard({ price, input, costs }: { price: number; input: MyInput; costs: NonNullable<ReturnType<typeof myCosts>> }) {
+function MyBreakdownCard({ price, input, costs }: { price: number; input: MyInput; costs: MyCosts }) {
   return (
     <section className="order-4 min-w-0 md:col-start-2 md:row-start-3 bg-raised border border-line2 rounded-xl px-3 py-1 text-sm" aria-label="Where the ringgit goes">
       <p className="pt-2 text-xs font-semibold tracking-wide text-muted uppercase">Where the ringgit goes</p>

@@ -6,120 +6,276 @@
  * J&T Malaysia rates and TikTok commission rates for Malaysia. My category is
  * wall art ... 5kg as a default shipping weight."
  *
- * Every TikTok rate below is SST inclusive, as TikTok quotes it, and was read
- * on 12 Dec 2026. Where a figure could not be confirmed from TikTok itself it
- * says so, and the screen labels it as an estimate. Pure functions only: no
- * network, no storage.
+ * Every TikTok rate is SST inclusive, as TikTok quotes it. The rates come
+ * from the sheet's Settings - MY tab (rates.ts puts them in force with
+ * setMyRates), with any figure typed over on this device on top
+ * (setMyOverrides, from my-rates.ts). Pure functions otherwise: no network,
+ * no storage.
  */
 
-import { toSgd } from './calc'
+import { RATES } from './calc'
 
-export const MY_RATES = {
+/**
+ * Every Malaysia rate, by the key the backend serves it under (apps-script/Rates.gs,
+ * RATES_MY_SPEC). Owner decision, 20 Dec 2026: the Profit Calculator sheet's
+ * "Settings - MY" tab is the MASTER; these are today's figures, used until its
+ * answer arrives and whenever a key is missing from it. Sources for each
+ * figure sit next to its row on the sheet.
+ */
+export const MY_DEFAULTS = {
+  /** RM per S$ (Wise mid-market, copy dated 27 Oct 2026). */
+  myrPerSgd: 3.19,
   /**
-   * Commission, Lifestyle > Home Supplies > Home Decor (wall art has no rate of
-   * its own; Home Decor is the closest category), Marketplace seller, from
-   * 31 Oct 2026. TikTok Shop MY Academy, "Commission Fee & Seller Fees
-   * Calculations", page updated 16 Oct 2026. Base: item price less seller
-   * discount; shipping excluded.
+   * Commission, Lifestyle > Home Supplies > Home Decor, Marketplace seller,
+   * from 31 Oct 2026 (TikTok Shop MY Academy). 8% SST included, as TikTok quotes it.
    */
   commissionNonBxp: 0.1404,
   commissionBxp: 0.1134,
-  /** Bonus Extra Programme (BXP) fee, same Academy page's worked example. */
+  /** Bonus Extra Programme (BXP) fee. */
   bxp: 0.0486,
-  /**
-   * Transaction fee from 5 Sep 2026 (3.5% + 8% SST); TikTok PayLater orders pay
-   * 4.86%. Base: item price less seller discount PLUS the shipping the buyer
-   * pays. Academy, "Transaction Fee".
-   */
+  /** Transaction fee from 5 Sep 2026 (3.5% + 8% SST), on price plus buyer-paid shipping. */
   transaction: 0.0378,
-  /**
-   * Platform support fee per delivered order: RM0.50 in TikTok's example,
-   * RM0.54 with 8% SST (Inseller, Jul 2026; tokfees, Jul 2026). Not confirmed on
-   * TikTok's own page with SST.
-   */
+  /** Platform support fee per delivered order, RM, with 8% SST. */
   platformFee: 0.54,
-  /** 6% service tax on the actual shipping fee, charged to sellers from 7 Sep 2026. */
-  shippingSst: 0.06,
-  /**
-   * TikTok Shop MY Standard rate card rules (Academy page updated 20 Nov 2026,
-   * read 13 Dec 2026): chargeable weight is the higher of actual and L × W × H
-   * / 5000, rounded UP to the next whole kg, minimum 1 kg; fees exclude SST;
-   * limit 15 kg, any side under 150 cm and L + W + H under 300 cm.
-   */
-  volumetricDivisor: 5000,
-  maxSideCm: 150,
-  maxSumCm: 300,
-  /**
-   * RM per S$. Wise mid-market, read from a copy dated 27 Oct 2026. Editable
-   * on screen because it moves.
-   */
-  myrPerSgd: 3.19,
-  /**
-   * Brien, 13 Dec 2026: "Our rate for landed cost for shipping from china to
-   * Malaysia is cny 580/cbm of goods. All Inclusive." Charged on the carton.
-   */
-  freightCnyPerCbm: 580,
   /** TikTok's own fees carry 8% SST; the rates above include it. */
   feeSst: 0.08,
-  /** Net margin the price buttons aim at: the same 35% as the Singapore tab. */
-  target: 0.35,
-  /** Affiliate commission, the Singapore tab's 17% until Brien sets a Malaysia figure. Editable on screen. */
-  affiliate: 0.17,
-  /** Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale. Editable on screen. */
+  /** 6% service tax on the actual shipping fee, from 7 Sep 2026. */
+  shippingSst: 0.06,
+  /** Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale. */
   agency: 0.1,
-} as const
-
-/**
- * JD Malaysia warehouse, MYR before SST. Sources, newest first:
- * - JD's November 2026 statement to GO LIVE INTERNATIONAL SDN. BHD. (emailed
- *   9 Dec 2026): inbound "IB-Inspect&Putaway" RM0.54 a piece (inspection is
- *   inside it, no separate sorting line), outbound "OB-Pick&Pack" RM1.82 a
- *   piece (RM0.97 pick and pack plus RM0.85 packaging), storage RM1.20 per CBM
- *   per day on the painting's own size, peak season surcharge 10% of storage,
- *   return inspect and putaway RM1.50 (good) to RM2.00 (damaged), and 6% SST
- *   on every line.
- * - JD (Teoh Kien Tung), 24 Nov 2026: storage RM1.20 / CBM / day, no minimum
- *   volume, October to December peak surcharge "10% of total storage fee".
- * - The revised quote Brien pasted on 13 Dec 2026: the same per piece rates.
- */
-export const JD_RATES = {
-  inbound: 0.54,
-  outbound: 0.97,
-  packaging: 0.85,
-  storagePerCbmDay: 1.2,
-  days: 30,
+  /** The old single affiliate rate; the three types below replace it on screen. */
+  affiliate: 0.17,
+  /** Brien, 19 Dec 2026: three affiliate types, each ONE % of the sale, not stacked. */
+  affStreamer: 0.15,
+  affTap: 0.17,
+  affTsp: 0.2,
+  /** Net margin the price buttons aim at. */
+  target: 0.35,
+  /** Sourcing agent fee on the supplier cost, when switched on. */
+  agent: 0.05,
+  /** Brien, 13 Dec 2026: "cny 580/cbm of goods. All Inclusive." Charged on the carton. */
+  freightCnyPerCbm: 580,
+  /** Reference only: the screen opens import tax and duty at 0. */
+  importTaxRef: 0.1,
+  importDutyRef: 0.2,
+  /** Share of orders returned at our cost, when the returns box is left empty. */
+  returnsDefault: 0,
+  /** TikTok Shop MY Standard rate card rules (Academy, updated 20 Nov 2026). */
+  volumetricDivisor: 5000,
+  minKg: 1,
+  /** Over this TikTok moves the parcel to its Bulky rate card, which is not modelled here. */
+  bulkyKg: 15,
+  maxSideCm: 150,
+  maxSumCm: 300,
+  /** J&T Express MY counter rates, RM before SST (EasyParcel 7 Oct 2026; SellerShipment 16 Nov 2026). */
+  jntWest3: 10,
+  jntWest4: 11.66,
+  jntWestPerKg: 1.06,
+  jntWestEast1: 15.9,
+  jntEast1: 16.96,
+  jntEastPerHalfKg: 6.36,
+  /** JD Malaysia warehouse, RM before SST (November 2026 statement; 24 Nov and 13 Dec quotes). */
+  jdInbound: 0.54,
+  jdOutbound: 0.97,
+  jdPackaging: 0.85,
+  jdStoragePerCbmDay: 1.2,
+  jdDays: 30,
   /** Peak season (October to December) surcharge, a share of storage. */
-  peak: 0.1,
-  /** Return inspect and putaway, per returned piece: the damaged rate, so it errs high. */
-  returnInspect: 2,
+  jdPeak: 0.1,
+  /** Return inspect and putaway per returned piece: the damaged rate, so it errs high. */
+  jdReturnInspect: 2,
   /** Malaysian service tax JD adds to every charge, cartons included. */
-  sst: 0.06,
+  jdSst: 0.06,
+  /** Painting sizes: carton + padding RM before SST, carton (box) and stock sides in cm. JD consumables pricing, 10 Dec 2026. */
+  size60x60_carton: 4.84,
+  size60x60_boxL: 62.5,
+  size60x60_boxW: 62.5,
+  size60x60_boxH: 6,
+  size60x60_stockL: 61,
+  size60x60_stockW: 61,
+  size60x60_stockH: 4,
+  size60x90_carton: 6.12,
+  size60x90_boxL: 92.5,
+  size60x90_boxW: 62.5,
+  size60x90_boxH: 6,
+  size60x90_stockL: 91,
+  size60x90_stockW: 61,
+  size60x90_stockH: 4,
+  size80x120_carton: 10.14,
+  size80x120_boxL: 122.5,
+  size80x120_boxW: 82.5,
+  size80x120_boxH: 6,
+  size80x120_stockL: 121,
+  size80x120_stockW: 81,
+  size80x120_stockH: 4,
+  size100x100_carton: 11.21,
+  size100x100_boxL: 102.5,
+  size100x100_boxW: 102.5,
+  size100x100_boxH: 6,
+  size100x100_stockL: 101,
+  size100x100_stockW: 101,
+  size100x100_stockH: 4,
+  size160x60_carton: 10.36,
+  size160x60_boxL: 162.5,
+  size160x60_boxW: 62.5,
+  size160x60_boxH: 6,
+  size160x60_stockL: 161,
+  size160x60_stockW: 61,
+  size160x60_stockH: 4,
+  /** Brien, 20 Dec 2026: ships in the 160×60 box. */
+  size140x70_carton: 10.36,
+  size140x70_boxL: 162.5,
+  size140x70_boxW: 62.5,
+  size140x70_boxH: 6,
+  size140x70_stockL: 141,
+  size140x70_stockW: 71,
+  size140x70_stockH: 4,
 } as const
 
+export type MyRates = { -readonly [K in keyof typeof MY_DEFAULTS]: number }
+export type MyRateKey = keyof MyRates
+
 /**
- * Brien's painting sizes, as stored at JD (November statement), with the
- * 5-ply carton JD made for each and the padding that goes in it. Carton and
- * padding prices are JD's consumables pricing (Teoh Kien Tung, 10 Dec 2026),
- * before SST: the carton, two 10 mm bubble sheets (400 bought per 200
- * cartons) and four corner protectors at RM0.15 (4,000 per 1,000 cartons).
+ * Two rates the Malaysia screen can override that are not on Settings - MY:
+ * USD and CNY costs go to S$ through the Settings tab's own figures (calc.ts
+ * RATES.fx and RATES.cnyPerSgd), then to RM. Brien may want a different CNY
+ * rate for one what-if, so they can be typed over here too.
+ */
+export type MyFxKey = 'usdToSgd' | 'cnyPerSgd'
+export type MyOverrideKey = MyRateKey | MyFxKey
+export type MyOverrides = Partial<Record<MyOverrideKey, number>>
+
+/** The Malaysia rates from the sheet (or the defaults), before anything typed on this device. */
+const SHEET: MyRates = { ...MY_DEFAULTS }
+let OVERRIDES: MyOverrides = {}
+
+/**
+ * The Malaysia rates in force: the sheet's, with this device's typed-over
+ * values on top. Every function here reads it at call time, so the one-item
+ * screen, the whole-list view and the breakdown move together.
+ */
+export const MY_RATES: MyRates = { ...MY_DEFAULTS }
+
+/** JD's fees in force, in the shape warehouseCost takes. Rebuilt in place with MY_RATES. */
+export const JD_RATES = {
+  inbound: 0,
+  outbound: 0,
+  packaging: 0,
+  storagePerCbmDay: 0,
+  days: 0,
+  peak: 0,
+  returnInspect: 0,
+  sst: 0,
+}
+
+/**
+ * A size preset: the carton TikTok weighs and measures, the item as JD
+ * stores it, and the carton + padding price. Presets are shortcuts only: any
+ * item (a storage box, a mirror) can be priced with its own sides and carton.
  */
 export type PaintingSize = {
   name: string
   /** The carton, cm: what TikTok weighs and measures for shipping. */
   box: [number, number, number]
-  /** The painting as JD measures it for storage, cm. */
+  /** The item as JD measures it for storage, cm. */
   stock: [number, number, number]
   /** Carton plus padding, RM before SST. */
   carton: number
 }
 
-export const PAINTING_SIZES: readonly PaintingSize[] = [
-  { name: '60×60', box: [62.5, 62.5, 6], stock: [61, 61, 4], carton: 3.44 + 2 * 0.4 + 4 * 0.15 },
-  { name: '60×90', box: [92.5, 62.5, 6], stock: [91, 61, 4], carton: 4.72 + 2 * 0.4 + 4 * 0.15 },
-  { name: '80×120', box: [122.5, 82.5, 6], stock: [121, 81, 4], carton: 7.94 + 2 * 0.8 + 4 * 0.15 },
-  { name: '100×100', box: [102.5, 102.5, 6], stock: [101, 101, 4], carton: 8.41 + 2 * 1.1 + 4 * 0.15 },
-  { name: '160×60', box: [162.5, 62.5, 6], stock: [161, 61, 4], carton: 8.16 + 2 * 0.8 + 4 * 0.15 },
+/** The six sizes, fixed in code so a typo on the sheet cannot add or remove one; their figures come from the sheet. */
+export const SIZE_IDS: readonly [id: string, name: string][] = [
+  ['60x60', '60×60'],
+  ['60x90', '60×90'],
+  ['80x120', '80×120'],
+  ['100x100', '100×100'],
+  ['160x60', '160×60'],
+  ['140x70', '140×70'],
 ]
+
+/** The size presets in force. Rebuilt in place, so importers always see the current figures. */
+export const PAINTING_SIZES: PaintingSize[] = []
+
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+function recompute(): void {
+  for (const k of Object.keys(MY_DEFAULTS) as MyRateKey[]) {
+    const o = OVERRIDES[k]
+    MY_RATES[k] = isNum(o) ? o : SHEET[k]
+  }
+  Object.assign(JD_RATES, {
+    inbound: MY_RATES.jdInbound,
+    outbound: MY_RATES.jdOutbound,
+    packaging: MY_RATES.jdPackaging,
+    storagePerCbmDay: MY_RATES.jdStoragePerCbmDay,
+    days: MY_RATES.jdDays,
+    peak: MY_RATES.jdPeak,
+    returnInspect: MY_RATES.jdReturnInspect,
+    sst: MY_RATES.jdSst,
+  })
+  const r = (k: string) => (MY_RATES as Record<string, number>)[k] ?? 0
+  PAINTING_SIZES.length = 0
+  for (const [id, name] of SIZE_IDS) {
+    PAINTING_SIZES.push({
+      name,
+      box: [r(`size${id}_boxL`), r(`size${id}_boxW`), r(`size${id}_boxH`)],
+      stock: [r(`size${id}_stockL`), r(`size${id}_stockW`), r(`size${id}_stockH`)],
+      carton: r(`size${id}_carton`),
+    })
+  }
+}
+recompute()
+
+/** Puts the sheet's Malaysia rates in force, key by key; a key missing or not a finite number keeps its default. */
+export function setMyRates(next: Partial<Record<MyRateKey, unknown>> | null | undefined): void {
+  for (const k of Object.keys(MY_DEFAULTS) as MyRateKey[]) {
+    const v = next?.[k]
+    SHEET[k] = isNum(v) ? v : MY_DEFAULTS[k]
+  }
+  recompute()
+}
+
+/** The figure on the sheet (or its default) for `k`, before this device's overrides. */
+export function mySheetValue(k: MyOverrideKey): number {
+  if (k === 'usdToSgd') return RATES.fx
+  if (k === 'cnyPerSgd') return RATES.cnyPerSgd
+  return SHEET[k]
+}
+
+/** The figure in force for `k`: the override typed on this device, else the sheet's. */
+export function myRateValue(k: MyOverrideKey): number {
+  const o = OVERRIDES[k]
+  return isNum(o) ? o : mySheetValue(k)
+}
+
+/** This device's typed-over rates (only finite numbers for known keys are kept). */
+export function setMyOverrides(next: MyOverrides | null | undefined): void {
+  const clean: MyOverrides = {}
+  for (const [k, v] of Object.entries(next ?? {})) {
+    if (isNum(v) && (k in MY_DEFAULTS || k === 'usdToSgd' || k === 'cnyPerSgd')) clean[k as MyOverrideKey] = v
+  }
+  OVERRIDES = clean
+  recompute()
+}
+
+export function getMyOverrides(): MyOverrides {
+  return { ...OVERRIDES }
+}
+
+/** The affiliate types on Settings - MY: each one % of the sale, not stacked. */
+export type AffType = 'none' | 'streamer' | 'tap' | 'tsp'
+export const AFFILIATE_TYPES: readonly [type: AffType, name: string, key: MyRateKey | null][] = [
+  ['none', 'None', null],
+  ['streamer', 'Streamer', 'affStreamer'],
+  ['tap', 'TAP', 'affTap'],
+  ['tsp', 'TSP', 'affTsp'],
+]
+
+/** The affiliate commission in force for `type`, 0–1 (0 for none). */
+export function affRate(type: AffType): number {
+  const key = AFFILIATE_TYPES.find(([t]) => t === type)?.[2]
+  return key ? MY_RATES[key] : 0
+}
 
 export type Warehouse = {
   inbound: number | null
@@ -174,19 +330,17 @@ export const ZONES: readonly [Zone, string][] = [
  */
 export function jntMyFee(kg: number, zone: Zone): number {
   const w = Math.max(0.01, kg)
+  const r = MY_RATES
   if (zone === 'west') {
     // Up to 3 kg RM10.00 (top of the RM6.99–10 range), 4 kg RM11.66, 5 kg RM12.72, 6 kg RM13.78: +RM1.06 a kg.
-    if (w <= 3) return 10
-    return +(11.66 + (Math.ceil(w - 1e-9) - 4) * 1.06).toFixed(2)
+    if (w <= 3) return r.jntWest3
+    return +(r.jntWest4 + (Math.ceil(w - 1e-9) - 4) * r.jntWestPerKg).toFixed(2)
   }
   // East Malaysia is priced per 0.5 kg: RM6.36 a step after the first kilo.
-  const first = zone === 'east' ? 16.96 : 15.9
+  const first = zone === 'east' ? r.jntEast1 : r.jntWestEast1
   if (w <= 1) return first
-  return +(first + Math.ceil((w - 1) / 0.5 - 1e-9) * 6.36).toFixed(2)
+  return +(first + Math.ceil((w - 1) / 0.5 - 1e-9) * r.jntEastPerHalfKg).toFixed(2)
 }
-
-/** TikTok Shop MY moves parcels over 15 kg to its Bulky rate card, which is not modelled here. */
-export const BULKY_KG = 15
 
 export function chargeableKg(kg: number | null, dims: Dims): {
   /** The weight TikTok bills: higher of actual and size weight, up to the next whole kg, at least 1 kg. */
@@ -200,14 +354,16 @@ export function chargeableKg(kg: number | null, dims: Dims): {
   const volumetric = full ? (l! * w! * h!) / MY_RATES.volumetricDivisor : null
   const raw = Math.max(kg ?? 0, volumetric ?? 0)
   const oversize = full && (Math.max(l!, w!, h!) >= MY_RATES.maxSideCm || l! + w! + h! >= MY_RATES.maxSumCm)
-  return { kg: Math.max(1, Math.ceil(raw - 1e-9)), volumetric, oversize }
+  return { kg: Math.max(MY_RATES.minKg, Math.ceil(raw - 1e-9)), volumetric, oversize }
 }
 
 export type MyCurrency = 'CNY' | 'USD' | 'SGD' | 'MYR'
 
-/** RM per one unit of `currency`, through the Singapore tab's own S$ rates. */
+/** RM per one unit of `currency`, through the Singapore tab's own S$ rates (or this device's override of them). */
 export function toMyr(currency: MyCurrency, myrPerSgd: number): number {
-  return currency === 'MYR' ? 1 : toSgd(currency) * myrPerSgd
+  if (currency === 'MYR') return 1
+  const sgd = currency === 'USD' ? myRateValue('usdToSgd') : currency === 'CNY' ? 1 / myRateValue('cnyPerSgd') : 1
+  return sgd * myrPerSgd
 }
 
 export type MyInput = {
@@ -307,7 +463,7 @@ const clamp01 = (x: number | null | undefined) => Math.min(1, Math.max(0, x ?? 0
 export function myCosts(input: MyInput): MyCosts | null {
   if (input.cost == null || !(input.cost > 0) || !(input.myrPerSgd > 0)) return null
   const fx = toMyr(input.currency, input.myrPerSgd)
-  const base = input.cost * (1 + (input.agentFee ? 0.05 : 0)) * fx
+  const base = input.cost * (1 + (input.agentFee ? MY_RATES.agent : 0)) * fx
   const { kg, volumetric, oversize } = chargeableKg(input.kg, input.dims)
   const cbm = cbmOf(input.dims)
   const freight =
@@ -357,7 +513,7 @@ export function myCosts(input: MyInput): MyCosts | null {
     sellerShipping,
     buyerShipping,
     fixed,
-    bulky: kg > BULKY_KG,
+    bulky: kg > MY_RATES.bulkyKg,
     oversize,
     estimatedShipping,
     bxp: input.bxp,

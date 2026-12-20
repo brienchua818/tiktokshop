@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import Profit from './Profit'
+import { loadMyOverrides } from './my-rates'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -226,6 +227,7 @@ async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: st
 describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
   beforeEach(() => {
     localStorage.clear()
+    loadMyOverrides()
     document.body.innerHTML = ''
   })
 
@@ -238,7 +240,7 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     }
     expect(row('Supplier cost per unit')).toBe(true)
     await act(async () => button(el, /Malaysia/).click())
-    expect(row('Supplier cost per painting')).toBe(true)
+    expect(row('Supplier cost per item')).toBe(true)
   })
 
   it('picks the market and the view with two small switches on one line', async () => {
@@ -261,7 +263,7 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     const weight = el.querySelector('input[aria-label="Packed weight in kg"]') as HTMLInputElement
     expect(weight.value).toBe('5') // Brien: 5 kg as the default shipping weight
     expect(button(el, /sourcing agent fee/).getAttribute('aria-pressed')).toBe('false') // Brien, 13 Dec: off by default
-    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per item"]') as HTMLInputElement, '100')
     // CN¥100 (no sourcing agent fee by default), 60 × 60 painting (5 kg carton), Peninsular, buyer pays shipping,
     // JD as billed in November with the 10% peak surcharge, carton and padding RM4.84, freight CN¥580 per CBM of
     // carton (RM8.33), no SST (Brien: "We don't pay sst"), Isis 10% on every sale:
@@ -269,8 +271,9 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(button(el, /^60×60$/).getAttribute('aria-pressed')).toBe('true')
     expect(button(el, /35% net profit after Isis/).textContent).toContain('RM204')
     expect((el.querySelector('input[aria-label="Selling price in RM"]') as HTMLInputElement).value).toBe('204')
-    // One price per painting: Isis runs every sale, so there is no host or affiliate split.
-    expect(el.textContent).not.toContain('Affiliate')
+    // No affiliate picked: one price per item, Isis's cut in it, and no affiliate card.
+    expect(button(el, /^None$/).getAttribute('aria-pressed')).toBe('true')
+    expect(el.querySelector('section[aria-label^="If a"]')).toBeNull()
     expect(el.querySelector('section[aria-label="Net profit after Isis"]')!.textContent).toContain('35.')
     // The choice of market is remembered on this device.
     expect(localStorage.getItem('tikshop.profit.market')).toBe('my')
@@ -279,8 +282,8 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
   it('folds the Malaysia settings into short groups that show their values when closed (Brien, 13 Dec)', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
-    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '130')
-    const card = el.querySelector('section[aria-label="What one painting costs"]')!
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per item"]') as HTMLInputElement, '130')
+    const card = el.querySelector('section[aria-label="What one item costs"]')!
     const folds = [...card.querySelectorAll('details')].map((d) => d.querySelector('summary')!.textContent ?? '')
     expect(folds).toHaveLength(4)
     expect(folds[0]).toContain('Shipping')
@@ -290,9 +293,9 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     expect(folds[2]).toContain('JD warehouse')
     expect(folds[3]).toContain('CN¥580 per CBM')
     expect([...card.querySelectorAll('details')].every((d) => !d.open)).toBe(true)
-    // The painting sizes wrap onto two rows instead of five cut-off columns.
-    const sizes = card.querySelector('[role="group"][aria-label="Painting size (cm)"]') as HTMLElement
-    expect(sizes.style.gridTemplateColumns).toContain('repeat(3')
+    // The size presets (six paintings and Custom) wrap onto two rows instead of seven cut-off columns.
+    const sizes = card.querySelector('[role="group"][aria-label="Size preset (optional)"]') as HTMLElement
+    expect(sizes.style.gridTemplateColumns).toContain('repeat(4')
     // What one painting must cover shows under the price and at the foot of the card.
     expect(card.textContent).toContain('Cost to cover')
     expect(el.querySelector('section[aria-label="Selling price in ringgit"]')!.textContent).toContain('Cost to cover')
@@ -303,7 +306,7 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
   it('Isis takes 10% by default, and JD off drops its fees', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
-    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per item"]') as HTMLInputElement, '100')
     const isis = el.querySelector('input[aria-label="Isis commission in percent"]') as HTMLInputElement
     expect(isis.value).toBe('10')
     expect(el.textContent).toContain('Isis 10%')
@@ -325,30 +328,34 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
   it('the Isis agency switch takes the 10% off and back on, keeping the typed % (fix, 19 Dec)', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
-    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per item"]') as HTMLInputElement, '100')
     const sw = () => button(el, /Isis agency/)
     expect(sw().getAttribute('aria-pressed')).toBe('true')
     expect(button(el, /35% net profit after Isis/).textContent).toContain('RM204')
     await act(async () => sw().click())
     expect(sw().getAttribute('aria-pressed')).toBe('false')
     // No Isis: RM78.42 / (1 - 13% - 3.5% - 35%) = RM161.69.
-    expect(button(el, /35% net profit after Isis/).textContent).toContain('RM162')
+    expect(button(el, /^35% net profit/).textContent).toContain('RM162')
     expect(el.textContent).toContain('Isis off')
-    expect((el.querySelector('input[aria-label="Isis commission in percent"]') as HTMLInputElement).value).toBe('10')
+    // Its % box hides while Isis is off (it would change nothing), and the labels drop "after Isis".
+    expect(el.querySelector('input[aria-label="Isis commission in percent"]')).toBeNull()
+    expect(button(el, /^35% net profitRM/).textContent).not.toContain('after Isis')
     expect(JSON.parse(localStorage.getItem('tikshop.profit.my')!).fields.agencyOn).toBe(false)
     await act(async () => sw().click())
     expect(button(el, /35% net profit after Isis/).textContent).toContain('RM204')
+    expect((el.querySelector('input[aria-label="Isis commission in percent"]') as HTMLInputElement).value).toBe('10')
   })
 
-  it('a painting size fills in its carton, its price and the size JD stores it at', async () => {
+  it('a size preset fills in its carton sides and the size JD stores it at; its carton price follows the sheet', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
-    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per item"]') as HTMLInputElement, '100')
     await act(async () => button(el, /^60×90$/).click())
     const val = (label: string) => (el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value
-    expect(val('Carton box per painting in RM')).toBe('6.12')
+    const carton = el.querySelector('input[aria-label="Carton and padding per item in RM"]') as HTMLInputElement
+    expect([carton.value, carton.placeholder]).toEqual(['', '6.12'])
     expect(val('Carton length in cm')).toBe('92.5')
-    expect(val('Stored painting length in cm')).toBe('91')
+    expect(val('Stored item length in cm')).toBe('91')
     // The 92.5 × 62.5 × 6 cm carton bills as 7 kg: RM84.07 / 38.5% = RM218.36.
     expect(button(el, /35% net profit after Isis/).textContent).toContain('RM219')
   })
@@ -356,7 +363,7 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
   it('opens with no SST and no import tax, and both can be turned on', async () => {
     const el = await mount()
     await act(async () => button(el, /Malaysia/).click())
-    await typeInto(el.querySelector('input[aria-label="Supplier cost per painting"]') as HTMLInputElement, '100')
+    await typeInto(el.querySelector('input[aria-label="Supplier cost per item"]') as HTMLInputElement, '100')
     const tax = el.querySelector('input[aria-label="Malaysian sales tax at import in percent"]') as HTMLInputElement
     expect(tax.value).toBe('0')
     expect(el.textContent).not.toContain('Import duty + sales tax')
@@ -368,6 +375,104 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
     await typeInto(tax, '10')
     expect(el.textContent).toContain('Import duty + sales tax')
     expect(button(el, /35% net profit after Isis/).textContent).toContain('RM234')
+  })
+})
+
+describe('Profit tab, Malaysia: usable on the phone (20 Dec 2026)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    loadMyOverrides()
+    document.body.innerHTML = ''
+  })
+  const q = (el: HTMLElement, label: string) => el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement
+  const openMy = async () => {
+    const el = await mount()
+    await act(async () => button(el, /Malaysia/).click())
+    return el
+  }
+
+  it('T1 on screen: CNY 120, TAP picked, matches QUICK PRICE - MY to the cent', async () => {
+    const el = await openMy()
+    await typeInto(q(el, 'Supplier cost per item'), '120')
+    await act(async () => button(el, /^TAP$/).click())
+    expect(button(el, /^Break-even/).textContent).toContain('RM124')
+    expect(button(el, /^35% net profit after Isis/).textContent).toContain('RM236')
+    expect(button(el, /^TAP · break-even/).textContent).toContain('RM161')
+    expect(button(el, /^TAP · 35% net profit/).textContent).toContain('RM422')
+    expect(el.querySelector('section[aria-label="Net profit after Isis"]')!.textContent).toContain('RM82.77')
+    expect(el.textContent).toContain('RM90.69') // cost to cover
+    await act(async () => button(el, /^TAP · 35% net profit/).click())
+    expect(q(el, 'Selling price in RM').value).toBe('422')
+    expect(el.querySelector('section[aria-label="If a TAP sells (17%)"]')!.textContent).toContain('RM147.74')
+  })
+
+  it('a new selling price can be typed straight over the target price (B1), and stays when a rate changes', async () => {
+    const el = await openMy()
+    await typeInto(q(el, 'Supplier cost per item'), '120')
+    const box = q(el, 'Selling price in RM')
+    expect(box.value).toBe('236')
+    // Tapping the box clears the target price to type (it stays as the hint).
+    await act(async () => box.focus())
+    expect([box.value, box.placeholder]).toEqual(['', '236'])
+    await typeInto(box, '199')
+    expect(box.value).toBe('199')
+    const host = () => el.querySelector('section[aria-label="Net profit after Isis"]')!.textContent ?? ''
+    expect(host()).not.toContain('73.5%')
+    // RM199 with Isis 10%: under the 35% mark.
+    expect(host()).toContain('Under target')
+    // A what-if at that price: a different carton price keeps RM199.
+    await typeInto(q(el, 'Carton and padding per item in RM'), '10')
+    expect(q(el, 'Selling price in RM').value).toBe('199')
+    expect(JSON.parse(localStorage.getItem('tikshop.profit.my')!).price).toBe(199)
+    // Emptied and left: back to the target price, never a stale result.
+    await act(async () => q(el, 'Selling price in RM').focus())
+    await typeInto(q(el, 'Selling price in RM'), '')
+    await act(async () => q(el, 'Selling price in RM').blur())
+    const target = () => button(el, /^35% net profit after Isis/).textContent!.split('RM')[1]
+    expect(q(el, 'Selling price in RM').value).toBe(target())
+    // A new cost is a new item: back to its target price.
+    await typeInto(q(el, 'Selling price in RM'), '500')
+    await typeInto(q(el, 'Supplier cost per item'), '100')
+    expect(q(el, 'Selling price in RM').value).toBe(target())
+    expect(target()).not.toBe('500')
+  })
+
+  it('Adjust rates: prefilled from Settings - MY, an edit is marked with a badge and resets', async () => {
+    const el = await openMy()
+    await typeInto(q(el, 'Supplier cost per item'), '120')
+    const panel = el.querySelector('section[aria-label="Adjust rates"]')!
+    expect(panel.querySelector('details')!.open).toBe(false)
+    const storage = q(el, 'Storage per CBM a day (adjust rates)')
+    expect(storage.value).toBe('1.2')
+    expect(q(el, 'Platform support fee RM (adjust rates)').value).toBe('0.54')
+    expect(q(el, 'Target net margin % (adjust rates)').value).toBe('35')
+    expect(q(el, '140×70 (adjust rates)').value).toBe('10.36')
+    expect(el.querySelector('[data-testid="my-edited-badge"]')).toBeNull()
+    await typeInto(storage, '3')
+    await typeInto(q(el, 'Target net margin % (adjust rates)'), '30')
+    expect(el.querySelector('[data-testid="my-edited-badge"]')!.textContent).toContain('2 rates changed from the Sheet')
+    expect(el.querySelector('[data-rate="jdStoragePerCbmDay"]')!.getAttribute('data-edited')).toBe('true')
+    // The labels follow the target in force.
+    expect(button(el, /^30% net profit after Isis/)).toBeTruthy()
+    await act(async () => button(el, /^Reset Target net margin % \(adjust rates\) to Settings - MY$/).click())
+    expect(el.querySelector('[data-testid="my-edited-badge"]')!.textContent).toContain('1 rate changed')
+    await act(async () => button(el, /^Reset all to Settings - MY$/).click())
+    expect(el.querySelector('[data-testid="my-edited-badge"]')).toBeNull()
+    expect(button(el, /^35% net profit after Isis/).textContent).toContain('RM236')
+  })
+
+  it('prices a storage box with its own sides, weight and carton: Custom, no painting preset needed', async () => {
+    const el = await openMy()
+    await act(async () => button(el, /^Custom$/).click())
+    expect(q(el, 'Carton length in cm').value).toBe('')
+    await typeInto(q(el, 'Supplier cost per item'), '30')
+    for (const [k, v] of [['length', '40'], ['width', '30'], ['height', '25']]) await typeInto(q(el, `Carton ${k} in cm`), v!)
+    await typeInto(q(el, 'Packed weight in kg'), '2')
+    await typeInto(q(el, 'Carton and padding per item in RM'), '3.50')
+    expect(button(el, /^Custom$/).getAttribute('aria-pressed')).toBe('true')
+    expect(el.textContent).not.toMatch(/painting size|Pick a painting/i)
+    expect(el.textContent).toContain('Size weight 6.0 kg')
+    expect(el.querySelector('section[aria-label="Net profit after Isis"]')!.textContent).toContain('OK to sell')
   })
 })
 

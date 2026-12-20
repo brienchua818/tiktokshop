@@ -346,13 +346,15 @@ export function priceMy(item: Item, s: MySettings): Result {
   if (item.kg == null) flags.push({ text: `No weight: ${s.kg ?? 0} kg used`, tone: 'warn' })
   if (!item.dims.every((d) => d && d > 0)) flags.push({ text: 'No carton size: weight only', tone: 'warn' })
   if (c.oversize) flags.push({ text: 'Over TikTok size limit', tone: 'bad' })
-  if (c.bulky) flags.push({ text: 'Over 15 kg: Bulky rate card', tone: 'bad' })
+  if (c.bulky) flags.push({ text: `Over ${MY_RATES.bulkyKg} kg: Bulky rate card`, tone: 'bad' })
   // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream for 10%, so there is
   // one price per painting with Isis's cut in it, and no host or affiliate split.
   const host = myListPrice(c, MY_RATES.target, false)
-  if (host == null) flags.push({ text: 'No price reaches 35%', tone: 'bad' })
+  if (host == null) flags.push({ text: `No price reaches ${+(MY_RATES.target * 100).toFixed(2)}%`, tone: 'bad' })
   const p = item.price
   const netHost = p ? myNet(p, c, false) : null
+  // An affiliate type picked on the one-item screen (Streamer, TAP or TSP): its prices beside ours.
+  const withAff = (s.affiliateRate ?? 0) > 0
   let v: Verdict | null = null
   if (p && netHost != null) v = netHost / p >= MY_RATES.target - 1e-6 ? 'ok' : netHost > 0 ? 'thin' : 'loss'
   if (v === 'loss') flags.push({ text: 'Loses money at your price', tone: 'bad' })
@@ -361,13 +363,13 @@ export function priceMy(item: Item, s: MySettings): Result {
     cost: c.fixed,
     hostEven: myListPrice(c, 0, false),
     host,
-    affEven: null,
-    aff: null,
+    affEven: withAff ? myListPrice(c, 0, true) : null,
+    aff: withAff ? myListPrice(c, MY_RATES.target, true) : null,
     netHost,
-    netAff: null,
+    netAff: withAff && p ? myNet(p, c, true) : null,
     verdict: v,
     flags,
-    explain: (price) => myPriceBreakdown(price, input, c),
+    explain: (price, affiliate) => myPriceBreakdown(price, input, c, affiliate),
   }
 }
 
@@ -470,11 +472,12 @@ export function mySettingsText(s: MySettings): string[] {
   const zone = { west: 'Peninsular', westEast: 'to Sabah / Sarawak', east: 'within East Malaysia' }[s.zone]
   return [
     `Market: Malaysia (Sinaran Kayangan), prices in RM, whole ringgit`,
-    `Costs in ${s.currency} unless the row says otherwise; RM ${s.myrPerSgd} per S$; agent fee ${s.agentFee ? 'on (5%)' : 'off'}`,
+    `Costs in ${s.currency} unless the row says otherwise; RM ${s.myrPerSgd} per S$; agent fee ${s.agentFee ? `on (${+(MY_RATES.agent * 100).toFixed(2)}%)` : 'off'}`,
     `Shipping ${zone}, ${s.freeShipping ? 'free to buyer (we pay)' : 'buyer pays'}; default weight ${s.kg ?? 0} kg for rows with none`,
     `JD warehouse ${s.warehouse ? `on, ${s.warehouse.days ?? 0} days storage` : 'off'}; BXP ${s.bxp ? 'on' : 'off'}; Isis ${+((s.agency ?? 0) * 100).toFixed(1)}% of each sale; returns ${+((s.returns ?? 0) * 100).toFixed(1)}%`,
-    `Carton price from the painting size when the carton matches one of the five sizes, else RM${s.carton ?? 0}`,
+    `Carton price from the size preset when the carton matches one of the ${PAINTING_SIZES.length} presets, else RM${s.carton ?? 0}`,
+    ...((s.affiliateRate ?? 0) > 0 ? [`Affiliate ${+((s.affiliateRate ?? 0) * 100).toFixed(2)}% of the sale, on top of Isis`] : []),
     `Freight CN¥${MY_RATES.freightCnyPerCbm} per CBM of carton${s.freightOverride != null ? ` (or RM${s.freightOverride} a piece as typed)` : ''}; SST ${s.sst ?? true ? 'paid' : 'not paid'}; import tax ${+((s.importTax ?? 0) * 100).toFixed(1)}%, duty ${+((s.importDuty ?? 0) * 100).toFixed(1)}%`,
-    `Target net margin ${MY_RATES.target * 100}%`,
+    `Target net margin ${+(MY_RATES.target * 100).toFixed(2)}%; rates from the sheet's Settings - MY tab, plus any typed over on this device`,
   ]
 }

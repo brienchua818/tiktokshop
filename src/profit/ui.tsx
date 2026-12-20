@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { inCents, type BreakLine, type PriceBreakdown } from './breakdown'
 
 /** Controls shared by the Singapore and Malaysia profit calculators. */
@@ -30,6 +30,8 @@ export function ClearInput({
   inputMode,
   placeholder,
   suffix,
+  clear = 'always',
+  compact,
 }: {
   value: string
   onValue: (v: string) => void
@@ -37,9 +39,18 @@ export function ClearInput({
   inputMode: 'decimal' | 'numeric'
   placeholder?: string
   suffix?: boolean
+  /**
+   * When the × shows: always (with a value), only while the field is being
+   * typed in (narrow fields, so the figure is not hidden behind it), or never.
+   */
+  clear?: 'always' | 'focus' | 'never'
+  /** Tighter padding, centred: for three side-by-side size boxes. */
+  compact?: boolean
 }) {
   const ref = useRef<HTMLInputElement>(null)
-  const filled = value !== ''
+  const [focused, setFocused] = useState(false)
+  const filled = value !== '' && (clear === 'always' || (clear === 'focus' && focused))
+  const pad = compact ? 'px-1.5 text-center' : ''
   return (
     <span className="relative block">
       <input
@@ -49,7 +60,9 @@ export function ClearInput({
         placeholder={placeholder}
         aria-label={label}
         onChange={(e) => onValue(e.target.value)}
-        className={`${INPUT} ${filled ? (suffix ? 'pr-20' : 'pr-11') : ''}`}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        className={`${INPUT} ${pad} ${filled ? (suffix ? 'pr-20' : 'pr-11') : suffix ? 'pr-9' : ''}`}
       />
       {filled && (
         <button
@@ -91,6 +104,7 @@ export function Segmented({
   onPick,
   cols,
   fit,
+  wrap,
 }: {
   label: string
   value: string
@@ -100,6 +114,8 @@ export function Segmented({
   cols?: number
   /** Size each choice to its text (at least a thumb wide) so the group can sit beside a field. */
   fit?: boolean
+  /** Let a long choice break onto two lines instead of being cut off with "…". */
+  wrap?: boolean
 }) {
   return (
     <div>
@@ -116,7 +132,7 @@ export function Segmented({
             type="button"
             aria-pressed={value === v}
             onClick={() => onPick(v)}
-            className={`min-h-9 rounded-lg text-sm truncate ${fit ? 'px-1.5' : ''} ${value === v ? 'bg-raised text-fg font-semibold border border-line' : 'text-faint'}`}
+            className={`min-h-9 rounded-lg text-sm ${wrap ? 'px-1 py-1 leading-tight whitespace-normal break-words' : 'truncate'} ${fit ? 'px-1.5' : ''} ${value === v ? 'bg-raised text-fg font-semibold border border-line' : 'text-faint'}`}
           >
             {text}
           </button>

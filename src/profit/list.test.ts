@@ -201,9 +201,12 @@ describe('pricing every row with the one-item maths', () => {
     const direct = myCosts({ ...myBase, dims: items[0]!.dims, stock: [61, 61, 4], carton: matchPainting(items[0]!.dims)!.carton })!
     expect(a.cost).toBeCloseTo(direct.fixed, 6)
     expect(a.host).toBe(myListPrice(direct, MY_RATES.target, false))
-    // Malaysia has one price per painting (Isis runs every sale): no affiliate figures.
-    expect(a.aff).toBeNull()
-    expect(a.netAff).toBeNull()
+    // An affiliate type picked on the one-item screen (here 17%, TAP) adds its prices beside ours (20 Dec 2026).
+    expect(a.aff).toBe(myListPrice(direct, MY_RATES.target, true))
+    expect(a.netAff).toBeCloseTo(myNet(170, direct, true), 6)
+    // With no affiliate picked, one price per item (Isis runs every sale): no affiliate figures.
+    const none = priceMy(items[0]!, { ...mySettings, affiliateRate: 0 })
+    expect([none.aff, none.affEven, none.netAff]).toEqual([null, null, null])
     expect(a.netHost).toBeCloseTo(myNet(170, direct, false), 6)
     expect(a.verdict).toBe(a.netHost! / 170 >= 0.35 ? 'ok' : a.netHost! > 0 ? 'thin' : 'loss')
     const csv = toCsv(h, [a], 'RM', ['Market: Malaysia'], true)

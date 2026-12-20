@@ -39,6 +39,7 @@
  *   AUDIT_ONLY=listorder node tools/ui-audit.mjs  only the list's Select/Undo/Arrange/sort walk (LISTORDER_SHOTS=<dir>)
  *   AUDIT_ONLY=listing-prevfill node tools/ui-audit.mjs  only "use previous" on price, stock and cost (PREVFILL_SHOTS=<dir>)
  *   AUDIT_ONLY=moved node tools/ui-audit.mjs   only the old address's "we moved" banner and hand-over (MOVED_SHOTS=<dir>)
+ *   AUDIT_ONLY=my node tools/ui-audit.mjs      only the Malaysia Profit tab: T1, typed price, every control, Adjust rates (MY_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -4890,6 +4891,195 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'rates')) {
           }
           await context.close()
         }
+      }
+    }
+  }
+}
+
+/**
+ * The Malaysia Profit tab, made usable (owner, 20 Dec 2026). At 320 / 393 /
+ * 834 px, both looks, both themes: rates line from Settings - MY; T1 of
+ * QUICK PRICE - MY on screen (CNY 120, TAP: RM124 / RM236, TAP RM161 / RM422,
+ * net RM82.77, TAP net RM147.74 at RM422); a selling price typed straight over
+ * the target price reads as typed (not appended); the supplier cost box is
+ * wide enough to read; every control moves the result; an Adjust rates edit
+ * shows the "changed from the Sheet" badge and resets; nothing scrolls
+ * sideways. MY_SHOTS=<dir> saves iPhone 15 and iPad with T1 filled in, both
+ * looks and themes, at deviceScaleFactor 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'my')) {
+  const MY_SHOTS = process.env.MY_SHOTS || ''
+  if (MY_SHOTS) fs.mkdirSync(MY_SHOTS, { recursive: true })
+  const devices = [
+    { name: 'iPhone SE 320', width: 320, height: 640 },
+    { name: 'iPhone 15', width: 393, height: 852 },
+    { name: 'iPad 834', width: 834, height: 1194 },
+  ]
+  const myReply = { ...REPLIES.rates, my: { rates: { myrPerSgd: 3.19, target: 0.35, affTap: 0.17, size140x70_carton: 10.36 }, source: 'sheet', warnings: [] } }
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['light', 'dark']) {
+      for (const device of devices) {
+        const label = `my ${look}/${theme}/${device.name}`
+        const issues = []
+        const errors = []
+        const shot = MY_SHOTS && device.name !== 'iPhone SE 320'
+        const context = await browser.newContext({
+          viewport: { width: device.width, height: device.height },
+          deviceScaleFactor: shot ? 2 : 1,
+          hasTouch: true,
+          isMobile: device.width < 600,
+          colorScheme: theme,
+        })
+        await context.route('**script.google.com/**', (route) => {
+          const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+          const body = action === 'rates' ? myReply : REPLIES[action]
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+        })
+        await context.addInitScript(([tok, s, m]) => {
+          localStorage.setItem('tikshop.session', tok)
+          localStorage.setItem('tikshop.shop', 'HZ')
+          localStorage.setItem('tikshop.skin', s)
+          localStorage.setItem('tikshop.theme', m)
+          if (!sessionStorage.getItem('my-audit-seeded')) {
+            sessionStorage.setItem('my-audit-seeded', '1')
+            localStorage.setItem('tikshop.profit.market', 'my')
+            localStorage.setItem('tikshop.profit.view', 'one')
+            localStorage.removeItem('tikshop.profit.my')
+            localStorage.removeItem('tikshop.profit.my.rates')
+          }
+        }, [session, look, theme])
+        const page = await context.newPage()
+        page.on('pageerror', (e) => errors.push(String(e).slice(0, 160)))
+        const input = (name) => page.locator(`input[aria-label="${name}"]`).first()
+        const btn = (re) => page.locator('button').filter({ hasText: re }).first()
+        const results = async () =>
+          page.evaluate(() =>
+            ['Selling price in ringgit', 'Net profit after Isis', 'Net profit, we sell', 'What one item costs']
+              .map((n) => document.querySelector(`section[aria-label="${n}"]`)?.textContent ?? '')
+              .concat([...document.querySelectorAll('section[aria-label^="If a "]')].map((s) => s.textContent))
+              .join('|'),
+          )
+        try {
+          await page.goto(`http://localhost:${PORT}/profit`, { waitUntil: 'networkidle' })
+          await page.waitForTimeout(300)
+          const line = page.locator('[aria-label="Malaysia rates source"]').first()
+          if (!(await line.count())) issues.push('no Malaysia rates line')
+          else if ((await line.getAttribute('data-rates-source')) !== 'sheet') issues.push(`rates line source ${await line.getAttribute('data-rates-source')}, not sheet`)
+
+          // T1.
+          const cost = input('Supplier cost per item')
+          await cost.fill('120')
+          const cw = await cost.evaluate((el) => el.clientWidth)
+          if (cw < 110) issues.push(`the supplier cost box is only ${cw}px wide`)
+          await btn(/^TAP$/).click()
+          const expect = [
+            [/^Break-even/, 'RM124'],
+            [/^35% net profit after Isis/, 'RM236'],
+            [/^TAP · break-even/, 'RM161'],
+            [/^TAP · 35% net profit/, 'RM422'],
+          ]
+          for (const [re, v] of expect) {
+            const t = (await btn(re).textContent()) || ''
+            if (!t.includes(v)) issues.push(`T1: ${re} reads ${JSON.stringify(t)}, not ${v}`)
+          }
+          const hostCard = (await page.locator('section[aria-label="Net profit after Isis"]').textContent()) || ''
+          if (!hostCard.includes('RM82.77')) issues.push(`T1: host net is not RM82.77 (${hostCard.slice(0, 60)})`)
+          if (shot) {
+            await page.waitForTimeout(150)
+            const file = `${MY_SHOTS}/my-T1-${device.name.replace(/\s+/g, '-')}-${look}-${theme}.png`
+            await page.screenshot({ path: file, fullPage: true })
+            console.log(`     screenshot ${file}`)
+          }
+          await btn(/^TAP · 35% net profit/).click()
+          const affCard = (await page.locator('section[aria-label="If a TAP sells (17%)"]').textContent()) || ''
+          if (!affCard.includes('RM147.74')) issues.push(`T1: TAP net at RM422 is not RM147.74 (${affCard.slice(0, 60)})`)
+
+          // B1: a price typed over the target price.
+          await btn(/^35% net profit after Isis/).click()
+          const price = input('Selling price in RM')
+          await price.click()
+          await page.keyboard.type('199')
+          const pv = await price.inputValue()
+          if (pv !== '199') issues.push(`typing 199 in the price box gave ${JSON.stringify(pv)}`)
+          await price.blur()
+
+          // Every control moves the result.
+          const steps = [
+            ['currency USD', async () => btn(/^USD$/).click()],
+            ['currency CNY', async () => btn(/^CNY$/).click()],
+            ['agent fee switch', async () => btn(/sourcing agent fee/).click()],
+            ['size 60×90', async () => btn(/^60×90$/).click()],
+            ['size 140×70', async () => btn(/^140×70$/).click()],
+            ['size Custom', async () => btn(/^Custom$/).click()],
+            ['carton sides', async () => {
+              await input('Carton length in cm').fill('120')
+              await input('Carton width in cm').fill('80')
+              await input('Carton height in cm').fill('30')
+            }],
+            ['packed weight', async () => input('Packed weight in kg').fill('40')],
+            ['carton price', async () => input('Carton and padding per item in RM').fill('9')],
+            ['affiliate Streamer', async () => btn(/^Streamer$/).click()],
+            ['affiliate adjust %', async () => input('Streamer affiliate commission in percent').fill('12')],
+            ['open Shipping', async () => page.locator('summary').filter({ hasText: 'Shipping' }).first().click(), true],
+            ['ship to Within East', async () => btn(/^Within East$/).click()],
+            ['free shipping', async () => btn(/^Buyer pays shipping/).click()],
+            ['shipping RM', async () => input('Shipping fee in RM before SST').fill('30')],
+            ['open fees', async () => page.locator('summary').filter({ hasText: 'Isis and TikTok fees' }).first().click(), true],
+            ['Isis %', async () => input('Isis commission in percent').fill('12')],
+            ['returns', async () => input('Share of orders returned at our cost in percent').fill('5')],
+            ['BXP', async () => btn(/^Bonus Extra Programme/).click()],
+            ['SST', async () => btn(/^Malaysian SST/).click()],
+            ['Isis switch', async () => btn(/^Isis agency/).click()],
+            ['open JD', async () => page.locator('summary').filter({ hasText: 'JD warehouse' }).first().click(), true],
+            ['JD storage rate', async () => input('JD storage per CBM per day in RM').fill('4')],
+            ['stored size', async () => {
+              await input('Stored item length in cm').fill('110')
+              await input('Stored item width in cm').fill('70')
+            }],
+            ['JD switch', async () => btn(/^JD warehouse:/).click()],
+            ['open freight', async () => page.locator('summary').filter({ hasText: 'Freight and import' }).first().click(), true],
+            ['freight CNY/CBM', async () => input('Sea freight in CNY per CBM').fill('900')],
+            ['import tax', async () => input('Malaysian sales tax at import in percent').fill('10')],
+            ['RM per S$', async () => input('Ringgit per Singapore dollar').fill('3.5')],
+            ['freight RM', async () => input('Freight to Malaysia per item in RM').fill('25')],
+            ['open Adjust rates', async () => page.locator('summary').filter({ hasText: 'Adjust rates' }).first().click(), true],
+            ['target margin', async () => input('Target net margin % (adjust rates)').fill('30')],
+            ['transaction fee', async () => input('Transaction fee % (adjust rates)').fill('5')],
+            ['J&T within East', async () => input('Within East, first kg (adjust rates)').fill('20')],
+          ]
+          let before = await results()
+          for (const [name, act, noChange] of steps) {
+            const loc = await act().then(() => null, (e) => String(e).split('\n')[0].slice(0, 120))
+            if (loc) { issues.push(`${name}: could not use it (${loc})`); continue }
+            await page.waitForTimeout(30)
+            const after = await results()
+            if (!noChange && after === before) issues.push(`${name} did not change the result`)
+            before = after
+          }
+          const badge = page.locator('[data-testid="my-edited-badge"]')
+          const bt = (await badge.count()) ? (await badge.textContent()) || '' : ''
+          if (!/\d+ rates? changed from the Sheet/.test(bt)) issues.push(`no "changed from the Sheet" badge after edits (${JSON.stringify(bt)})`)
+          const geo = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth - window.innerWidth }))
+          if (geo.scroll > 0) issues.push(`the page scrolls sideways by ${geo.scroll}px with every fold open`)
+          await btn(/^Reset all to Settings - MY$/).click()
+          if (await badge.count()) issues.push('Reset all left the badge on screen')
+          // Overrides survive a reload (this device only).
+          await input('Inbound per piece (adjust rates)').fill('2')
+          await page.reload({ waitUntil: 'networkidle' })
+          await page.waitForTimeout(200)
+          if (!(await page.locator('[data-testid="my-edited-badge"]').count())) issues.push('an edited rate was lost on reload')
+          if (errors.length) issues.push(`page errors: ${errors.slice(0, 2).join(' | ')}`)
+        } catch (e) {
+          issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+        }
+        if (issues.length) {
+          failures += issues.length
+          console.log(`FAIL ${label}`)
+          issues.forEach((i) => console.log(`       ${i}`))
+        } else {
+          console.log(`ok   ${label}: T1 matches QUICK PRICE - MY, typed price reads as typed, every control moves the result, edits are badged and reset, no sideways scroll`)
+        }
+        await context.close()
       }
     }
   }

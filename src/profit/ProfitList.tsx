@@ -153,7 +153,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
   }
   function download() {
     if (!header) return
-    const csv = toCsv(header, results, sym, settingsLines, market === 'my')
+    const csv = toCsv(header, results, sym, settingsLines, market === 'my' && !(my.affiliateRate > 0))
     const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url

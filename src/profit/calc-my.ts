@@ -12,7 +12,7 @@
  * network, no storage.
  */
 
-import { toSgd } from './calc'
+import { pctText, toSgd } from './calc'
 
 export const MY_RATES = {
   /**
@@ -61,13 +61,20 @@ export const MY_RATES = {
   freightCnyPerCbm: 580,
   /** TikTok's own fees carry 8% SST; the rates above include it. */
   feeSst: 0.08,
-  /** Net margin the price buttons aim at: the same 35% as the Singapore tab. */
+  /** Net margin the price buttons aim at: the same 35% as the Singapore tab. Labels read it through myTargetLabel(). */
   target: 0.35,
   /** Affiliate commission, the Singapore tab's 17% until Brien sets a Malaysia figure. Editable on screen. */
   affiliate: 0.17,
   /** Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream and takes 10% of each sale. Editable on screen. */
   agency: 0.1,
 } as const
+
+/**
+ * The Malaysia target as a label ("35%"), read from MY_RATES.target at call
+ * time, so every heading follows it once Malaysia's rates come from the
+ * sheet's Settings - MY tab.
+ */
+export const myTargetLabel = () => pctText(MY_RATES.target)
 
 /**
  * JD Malaysia warehouse, MYR before SST. Sources, newest first:

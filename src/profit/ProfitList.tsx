@@ -19,13 +19,16 @@ import {
   type SgSettings,
 } from './list'
 import { parseDelimited, readSheetFile, type Grid } from './sheet'
+import { RATES, pctText, targetLabel } from './calc'
+import { myTargetLabel } from './calc-my'
+import { useRates } from './rates'
 import { loadMyFields, myInputOf } from './ProfitMY'
 import type { SgFields } from './Profit'
 import { BreakdownDetails, Fold, Segmented } from './ui'
 
 /**
  * Profit, whole list: upload or paste a supplier's SKU list and see every
- * row's cost, break-even and 35% prices at once, with warnings, then download
+ * row's cost, break-even and target prices at once, with warnings, then download
  * it back as the supplier's sheet with the answers added on the right.
  *
  * Brien, 13 Dec 2026, pointing at his Manu furniture list. The maths is the
@@ -61,6 +64,8 @@ function saveList(s: Saved | null) {
 type Sort = 'sheet' | 'cost' | 'host' | 'margin'
 
 export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; loadSg: () => SgFields }) {
+  // The sheet's rates (target included) arrive after the first paint: re-price and re-label then.
+  const rs = useRates()
   const saved = useMemo(loadList, [])
   const [list, setList] = useState<Saved | null>(saved)
   const [error, setError] = useState('')
@@ -94,7 +99,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
     if (!list || !header || !map) return { results: [] as Result[], skipped: 0 }
     const { items, skipped } = readItems(list.grid, header, map, unit)
     return { results: items.map((it) => (market === 'sg' ? priceSg(it, sg) : priceMy(it, my))), skipped }
-  }, [list, header, map, unit, market, JSON.stringify(sg), JSON.stringify(my)]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list, header, map, unit, market, rs, JSON.stringify(sg), JSON.stringify(my)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const summary = summarise(results)
   const shown = useMemo(() => {
@@ -290,7 +295,7 @@ export default function ProfitList({ market, loadSg }: { market: 'sg' | 'my'; lo
             </div>
             {summary.ok + summary.thin + summary.loss > 0 && (
               <p className="text-sm text-fg2">
-                At your own prices, {market === 'sg' ? 'affiliate selling' : "after Isis's cut"}: {summary.ok} make 35% or more, {summary.thin} make less, {summary.loss} lose money.
+                At your own prices, {market === 'sg' ? 'affiliate selling' : "after Isis's cut"}: {summary.ok} {makesTarget(market)}, {summary.thin} make less, {summary.loss} lose money.
               </p>
             )}
             {skipped > 0 && <p className="text-xs text-faint">{skipped} rows under the table (notes, totals, terms) were left out.</p>}
@@ -359,10 +364,22 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: str
   )
 }
 
+/**
+ * "make 35% or more", from the market's live target. Singapore's two bands,
+ * when the sheet sets them apart, are both named: "make their target (40%,
+ * 30% under S$100)".
+ */
+function makesTarget(market: 'sg' | 'my'): string {
+  if (market === 'my') return `make ${myTargetLabel()} or more`
+  if (RATES.target === RATES.targetLow) return `make ${targetLabel()} or more`
+  return `make their target (${pctText(RATES.target)}, ${pctText(RATES.targetLow)} under S$100)`
+}
+
+/** The verdict tag, against the target the row's own price is held to: "35%+", "Under 30%", "Loss". */
 const VERDICT = {
-  ok: ['35%+', 'bg-ok-tint text-ok'],
-  thin: ['Under 35%', 'bg-warn-tint text-warn'],
-  loss: ['Loss', 'bg-bad-tint text-bad'],
+  ok: [(t: string) => `${t}+`, 'bg-ok-tint text-ok'],
+  thin: [(t: string) => `Under ${t}`, 'bg-warn-tint text-warn'],
+  loss: [() => 'Loss', 'bg-bad-tint text-bad'],
 } as const
 
 function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) => string }) {
@@ -383,20 +400,20 @@ function ItemCard({ r, fmt }: { r: Result; fmt: (v: number | null, dp?: number) 
             {r.cost != null ? ` · cost to cover ${fmt(r.cost, 2)}` : ''}
           </p>
         </div>
-        {r.verdict && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${VERDICT[r.verdict][1]}`}>{VERDICT[r.verdict][0]}</span>}
+        {r.verdict && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${VERDICT[r.verdict][1]}`}>{VERDICT[r.verdict][0](r.targets.verdict)}</span>}
       </div>
       {r.host != null || r.hostEven != null ? (
         <div className={`grid ${single ? 'grid-cols-2' : 'grid-cols-4'} gap-1 text-center tabular-nums`}>
           {(single
             ? ([
                 ['Break-even', r.hostEven, 'text-bad'],
-                ['35% net profit', r.host, 'text-host'],
+                [`${r.targets.host} net profit`, r.host, 'text-host'],
               ] as const)
             : ([
                 ['Host even', r.hostEven, 'text-bad'],
-                ['Host 35%', r.host, 'text-host'],
+                [`Host ${r.targets.host}`, r.host, 'text-host'],
                 ['Aff. even', r.affEven, 'text-bad'],
-                ['Aff. 35%', r.aff, 'text-aff'],
+                [`Aff. ${r.targets.aff}`, r.aff, 'text-aff'],
               ] as const)
           ).map(([label, v, tone]) => (
             <div key={label} className="rounded-lg bg-sunken py-1 min-w-0">
@@ -440,14 +457,14 @@ function ItemBreakdown({ r, single, fmt }: { r: Result; single: boolean; fmt: (v
     single
       ? [
           ['Your price', p, false],
-          ['35% price', r.host, false],
+          [`${r.targets.host} price`, r.host, false],
           ['Break-even', r.hostEven, false],
         ]
       : [
           ['Your price, affiliate', p, true],
           ['Your price, we host', p, false],
-          ['Host 35%', r.host, false],
-          ['Affiliate 35%', r.aff, true],
+          [`Host ${r.targets.host}`, r.host, false],
+          [`Affiliate ${r.targets.aff}`, r.aff, true],
           ['Host even', r.hostEven, false],
           ['Affiliate even', r.affEven, true],
         ]
@@ -467,9 +484,10 @@ function ItemBreakdown({ r, single, fmt }: { r: Result; single: boolean; fmt: (v
               type="button"
               aria-pressed={i === chosen}
               onClick={() => setPick(i)}
-              className="min-h-11 min-w-0 px-2 rounded-lg border border-line2 bg-sunken text-left text-xs text-faint aria-pressed:bg-chip2 aria-pressed:text-fg aria-pressed:font-semibold"
+              className="min-h-11 min-w-0 px-2 py-1 rounded-lg border border-line2 bg-sunken text-left text-xs text-faint aria-pressed:bg-chip2 aria-pressed:text-fg aria-pressed:font-semibold"
             >
-              <span className="block truncate">{label}</span>
+              {/* Wraps rather than cuts: "Break-even" and "Your price, affiliate" are wider than a third of a 320px phone. */}
+              <span className="block leading-tight break-words">{label}</span>
               <span className="block tabular-nums">{fmt(v, 2)}</span>
             </button>
           ))}

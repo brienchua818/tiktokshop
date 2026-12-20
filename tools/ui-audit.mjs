@@ -39,6 +39,7 @@
  *   AUDIT_ONLY=listorder node tools/ui-audit.mjs  only the list's Select/Undo/Arrange/sort walk (LISTORDER_SHOTS=<dir>)
  *   AUDIT_ONLY=listing-prevfill node tools/ui-audit.mjs  only "use previous" on price, stock and cost (PREVFILL_SHOTS=<dir>)
  *   AUDIT_ONLY=moved node tools/ui-audit.mjs   only the old address's "we moved" banner and hand-over (MOVED_SHOTS=<dir>)
+ *   AUDIT_ONLY=profit-list node tools/ui-audit.mjs  only the Profit tab's Whole list: target labels follow the sheet, fit at 320/393 (PLIST_SHOTS=<dir>)
  */
 import { chromium } from 'playwright'
 import http from 'node:http'
@@ -4887,6 +4888,153 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'rates')) {
             issues.forEach((i) => console.log(`       ${i}`))
           } else {
             console.log(`ok   ${label}: the rates line says where the rates came from, fits, and the tab uses them`)
+          }
+          await context.close()
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The Profit tab's Whole list (src/profit/ProfitList.tsx): its target labels
+ * follow the market's live target (Brien, 20 Dec 2026: "make the labels follow
+ * the sheet"). Singapore with the sheet at 35% and at 40% / 30% under S$100,
+ * and Malaysia (MY_RATES.target), on the narrowest phone and a common one,
+ * both looks, both themes: no sideways scroll; every card heading, verdict tag,
+ * warning and breakdown button label fits its box (not cut short, not spilling,
+ * not drawn over a neighbour); and the labels read the target in force.
+ * PLIST_SHOTS=<dir> saves dark screenshots at deviceScaleFactor 2.
+ */
+if (!ROTATION_ONLY && (!ONLY || ONLY === 'profit-list')) {
+  const PLIST_SHOTS = process.env.PLIST_SHOTS || ''
+  if (PLIST_SHOTS) fs.mkdirSync(PLIST_SHOTS, { recursive: true })
+  const devices = [
+    { name: 'iPhone SE 320', width: 320, height: 640 },
+    { name: 'iPhone 15', width: 393, height: 852 },
+  ]
+  const lists = {
+    sg: [
+      ['Product name', 'Unit price (USD)', 'CBM', 'Weight kg', 'Selling price'],
+      ['Lamp', '5', '0.02', '5', '19.88'],
+      ['Teak sideboard with rattan doors, extra long', '60', '0.05', '9', '388'],
+      ['Ramen bowl', '2', '0.005', '1', '12.88'],
+    ],
+    my: [
+      ['Product name', 'Cost', 'Weight kg', 'Selling price'],
+      ['Painting 60x60 abstract gold leaf', '100', '5', '230'],
+      ['Painting small', '40', '2', '60'],
+    ],
+  }
+  const cases = [
+    { market: 'sg', mode: '35', target: 0.35, targetLow: 0.35 },
+    { market: 'sg', mode: '40-30', target: 0.4, targetLow: 0.3 },
+    { market: 'my', mode: '35', target: 0.35, targetLow: 0.35 },
+    { market: 'my', mode: '40-30', target: 0.4, targetLow: 0.3 },
+  ]
+  for (const look of ['classic', 'studio']) {
+    for (const theme of ['dark', 'light']) {
+      for (const device of devices) {
+        for (const c of cases) {
+          const label = `profit-list ${c.market}/${c.mode} ${look}/${theme}/${device.name}`
+          const issues = []
+          const shot = PLIST_SHOTS && theme === 'dark'
+          const context = await browser.newContext({
+            viewport: { width: device.width, height: device.height },
+            deviceScaleFactor: shot ? 2 : 1,
+            hasTouch: true,
+            isMobile: true,
+            colorScheme: theme,
+          })
+          await context.route('**script.google.com/**', (route) => {
+            const action = new URL(route.request().url()).searchParams.get('action') ?? ''
+            let body = REPLIES[action]
+            if (action === 'rates') body = { ...REPLIES.rates, rates: { ...REPLIES.rates.rates, target: c.target, targetLow: c.targetLow } }
+            route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body === undefined ? { _status: 400, error: 'audit: no mock' } : body) })
+          })
+          await context.addInitScript(([tok, s, m, market, grid]) => {
+            localStorage.setItem('tikshop.session', tok)
+            localStorage.setItem('tikshop.shop', 'HZ')
+            localStorage.setItem('tikshop.skin', s)
+            localStorage.setItem('tikshop.theme', m)
+            localStorage.setItem('tikshop.profit.market', market)
+            localStorage.setItem('tikshop.profit.view', 'list')
+            localStorage.setItem('tikshop.profit.list', JSON.stringify({ name: 'Supplier list', grid }))
+          }, [session, look, theme, c.market, lists[c.market]])
+          const page = await context.newPage()
+          try {
+            await page.goto(`http://localhost:${PORT}/profit`, { waitUntil: 'networkidle' })
+            await page.waitForTimeout(400)
+            // Open every product's breakdown, so its "at" buttons are measured too.
+            for (const s of await page.locator('[aria-label="Products"] details summary').all()) await s.click()
+            await page.waitForTimeout(150)
+            const geo = await page.evaluate((vw) => {
+              const box = (el) => el.getBoundingClientRect()
+              const text = (el) => (el.textContent || '').trim()
+              const fit = (el) => ({ text: text(el).slice(0, 60), right: box(el).right, left: box(el).left, short: el.scrollWidth - el.clientWidth })
+              const cards = [...document.querySelectorAll('[aria-label="Products"] > section')].map((sec) => {
+                const heads = [...sec.querySelectorAll(':scope > .grid > div')].map((d) => d.querySelector('span'))
+                const tag = sec.querySelector(':scope > div > span.rounded-full')
+                const title = sec.querySelector(':scope > div p')
+                const flags = [...sec.querySelectorAll('ul > li')]
+                const at = [...sec.querySelectorAll('[aria-label="Breakdown at"] button span:first-child')]
+                const overlaps = []
+                const hb = heads.map(box)
+                for (let i = 0; i < hb.length; i++)
+                  for (let j = i + 1; j < hb.length; j++)
+                    if (hb[i].right > hb[j].left + 0.5 && hb[j].right > hb[i].left + 0.5 && hb[i].bottom > hb[j].top + 0.5 && hb[j].bottom > hb[i].top + 0.5) overlaps.push(`${text(heads[i])} / ${text(heads[j])}`)
+                if (tag && title) {
+                  const a = box(tag), b = box(title)
+                  if (a.left < b.right - 0.5 && a.top < b.bottom && b.top < a.bottom) overlaps.push(`tag ${text(tag)} / title`)
+                }
+                return { name: sec.getAttribute('aria-label'), heads: heads.map(fit), tag: tag ? fit(tag) : null, flags: flags.map(fit), at: at.map(fit), overlaps }
+              })
+              const summary = document.querySelector('section[aria-label="List summary"] p.text-sm')
+              return { vw, pageScroll: document.documentElement.scrollWidth - vw, cards, summary: summary ? { ...fit(summary), full: text(summary) } : null, all: document.body.innerText }
+            }, device.width)
+            if (geo.pageScroll > 0) issues.push(`the page scrolls sideways by ${geo.pageScroll}px`)
+            if (geo.cards.length !== lists[c.market].length - 1) issues.push(`${geo.cards.length} product cards, not ${lists[c.market].length - 1}`)
+            for (const card of geo.cards) {
+              for (const k of [...card.heads, card.tag, ...card.flags, ...card.at].filter(Boolean)) {
+                if (k.short > 0) issues.push(`${card.name}: "${k.text}" is cut short or spills by ${k.short}px`)
+                if (k.right > geo.vw + 0.5 || k.left < -0.5) issues.push(`${card.name}: "${k.text}" runs off the screen (${Math.round(k.left)}..${Math.round(k.right)} of ${geo.vw}px)`)
+              }
+              card.overlaps.forEach((o) => issues.push(`${card.name}: ${o} drawn over each other`))
+              if (!card.tag) issues.push(`${card.name}: no verdict tag`)
+            }
+            if (!geo.summary) issues.push('no summary line')
+            else if (geo.summary.right > geo.vw + 0.5) issues.push(`the summary runs off the screen to ${Math.round(geo.summary.right)}px`)
+            // The labels read the target in force.
+            const heads = geo.cards.map((x) => x.heads.map((h) => h.text).join(','))
+            const tags = geo.cards.map((x) => x.tag?.text)
+            const split = c.market === 'sg' && c.mode === '40-30'
+            const want = c.market === 'my'
+              ? { heads: ['Break-even,35% net profit', 'Break-even,35% net profit'], summary: 'make 35% or more', tags: /^(35%\+|Under 35%|Loss)$/ }
+              : split
+                ? { heads: ['Host even,Host 30%,Aff. even,Aff. 30%', 'Host even,Host 40%,Aff. even,Aff. 40%', 'Host even,Host 30%,Aff. even,Aff. 30%'], summary: 'make their target (40%, 30% under S$100)', tags: null }
+                : { heads: Array(3).fill('Host even,Host 35%,Aff. even,Aff. 35%'), summary: 'make 35% or more', tags: /^(35%\+|Under 35%|Loss)$/ }
+            if (JSON.stringify(heads) !== JSON.stringify(want.heads)) issues.push(`the card headings read ${JSON.stringify(heads)}`)
+            if (!geo.summary?.full.includes(want.summary)) issues.push(`the summary reads ${JSON.stringify(geo.summary?.full)}`)
+            if (want.tags && !tags.every((t) => want.tags.test(t || ''))) issues.push(`the verdict tags read ${JSON.stringify(tags)}`)
+            if (split) {
+              if (!/^(30%\+|Under 30%|Loss)$/.test(tags[0] || '') || !/^(40%\+|Under 40%|Loss)$/.test(tags[1] || '')) issues.push(`the verdict tags read ${JSON.stringify(tags)}, not each price's own band`)
+              if (/35%/.test(geo.all)) issues.push('a label still reads 35% with the sheet at 40% / 30%')
+            }
+            if (shot) {
+              const file = `${PLIST_SHOTS}/profit-list-${c.market}-${c.mode}-${look}-${device.name.replace(/\s+/g, '-')}.png`
+              await page.locator('section[aria-label="List summary"]').scrollIntoViewIfNeeded()
+              await page.screenshot({ path: file, fullPage: true })
+              console.log(`     screenshot ${file}`)
+            }
+          } catch (e) {
+            issues.push(`could not run: ${String(e).split('\n')[0].slice(0, 160)}`)
+          }
+          if (issues.length) {
+            failures += issues.length
+            console.log(`FAIL ${label}`)
+            issues.forEach((i) => console.log(`       ${i}`))
+          } else {
+            console.log(`ok   ${label}: no sideways scroll, every heading, tag, warning and breakdown label fits, and they read the target in force`)
           }
           await context.close()
         }

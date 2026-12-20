@@ -13,8 +13,8 @@
  * Pure functions only: no network, no storage.
  */
 
-import { RATES, listPrice, netProfit, targetPrice, unitCosts, verdict, type CostInput, type Verdict } from './calc'
-import { MY_RATES, PAINTING_SIZES, myCosts, myListPrice, myNet, type MyCurrency, type MyInput } from './calc-my'
+import { RATES, listPrice, netProfit, pctText, targetLabel, targetLabelAt, targetPrice, unitCosts, verdict, type CostInput, type Verdict } from './calc'
+import { MY_RATES, PAINTING_SIZES, myCosts, myListPrice, myNet, myTargetLabel, type MyCurrency, type MyInput } from './calc-my'
 import type { Grid } from './sheet'
 import { myPriceBreakdown, sgBreakdown, type PriceBreakdown } from './breakdown'
 
@@ -255,6 +255,13 @@ export type Result = {
   netHost: number | null
   netAff: number | null
   verdict: Verdict | null
+  /**
+   * The targets as labels, from the market's live rates (the sheet's, for
+   * Singapore): the margin the host and affiliate prices are held to, and the
+   * one the row's own price is judged against. Each is that price's own band,
+   * so at 40% / 30% under S$100 a S$28.88 price reads "30%" and a S$128 one "40%".
+   */
+  targets: { host: string; aff: string; verdict: string }
   flags: Flag[]
   /** Every line of one sale at a price, for "Show breakdown"; null when the row cannot be priced. */
   explain: ((price: number, affiliate: boolean) => PriceBreakdown) | null
@@ -278,7 +285,8 @@ export function priceSg(item: Item, s: SgSettings): Result {
     agentFee: s.agentFee,
   }
   const c = unitCosts(input)
-  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null, explain: null }
+  const t = targetLabel()
+  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null, explain: null, targets: { host: t, aff: t, verdict: t } }
   if (item.cost == null) return { item, ...empty, flags: [{ text: 'No cost', tone: 'bad' }] }
   if (!c) return { item, ...empty, flags: [{ text: 'No size: add CBM or carton L × W × H', tone: 'bad' }] }
   if (s.delivery === 'jnt' && !s.freeDelivery && item.kg == null) flags.push({ text: 'No weight: J&T 1 kg fee used', tone: 'warn' })
@@ -286,7 +294,7 @@ export function priceSg(item: Item, s: SgSettings): Result {
   if (s.delivery === 'jnt' && c.cbm >= 0.1) flags.push({ text: 'Large carton: bulky delivery?', tone: 'warn' })
   const host = targetPrice(c.total, false)
   const aff = targetPrice(c.total, true)
-  if (host == null) flags.push({ text: 'No price reaches 35%', tone: 'bad' })
+  if (host == null) flags.push({ text: `No price reaches ${t}`, tone: 'bad' })
   const p = item.price
   const netHost = p ? netProfit(p, c.total, false) : null
   const netAff = p ? netProfit(p, c.total, true) : null
@@ -302,6 +310,7 @@ export function priceSg(item: Item, s: SgSettings): Result {
     netHost,
     netAff,
     verdict: v,
+    targets: { host: targetLabelAt(host), aff: targetLabelAt(aff), verdict: p ? targetLabelAt(p) : t },
     flags,
     explain: (price, affiliate) => sgBreakdown(price, input, c, affiliate),
   }
@@ -339,7 +348,8 @@ export function priceMy(item: Item, s: MySettings): Result {
     stock: preset ? preset.stock : undefined,
     carton: preset ? preset.carton : s.carton,
   }
-  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null, explain: null }
+  const t = myTargetLabel()
+  const empty = { cost: null, hostEven: null, host: null, affEven: null, aff: null, netHost: null, netAff: null, verdict: null, explain: null, targets: { host: t, aff: t, verdict: t } }
   if (item.cost == null) return { item, ...empty, flags: [{ text: 'No cost', tone: 'bad' }] }
   const c = myCosts(input)
   if (!c) return { item, ...empty, flags: [{ text: 'Check the RM rate', tone: 'bad' }] }
@@ -350,7 +360,7 @@ export function priceMy(item: Item, s: MySettings): Result {
   // Brien, 13 Dec 2026: Isis (iStoreISend) runs every Malaysia livestream for 10%, so there is
   // one price per painting with Isis's cut in it, and no host or affiliate split.
   const host = myListPrice(c, MY_RATES.target, false)
-  if (host == null) flags.push({ text: 'No price reaches 35%', tone: 'bad' })
+  if (host == null) flags.push({ text: `No price reaches ${t}`, tone: 'bad' })
   const p = item.price
   const netHost = p ? myNet(p, c, false) : null
   let v: Verdict | null = null
@@ -366,6 +376,7 @@ export function priceMy(item: Item, s: MySettings): Result {
     netHost,
     netAff: null,
     verdict: v,
+    targets: { host: t, aff: t, verdict: t },
     flags,
     explain: (price) => myPriceBreakdown(price, input, c),
   }
@@ -375,7 +386,7 @@ export type Summary = {
   items: number
   priced: number
   flagged: number
-  /** At the list's own prices: how many make the 35% mark, make less, or lose money (affiliate selling in Singapore, after Isis in Malaysia). */
+  /** At the list's own prices: how many make their target, make less, or lose money (affiliate selling in Singapore, after Isis in Malaysia). */
   ok: number
   thin: number
   loss: number
@@ -406,7 +417,7 @@ export function toCsv(header: Header, results: Result[], money: string, settings
   const original = Array.from({ length: width }, (_, c) => header.labels[c] ?? '')
   if (single) {
     // Malaysia: one price per painting, Isis's commission inside it.
-    const lines = [[...original, `Cost to cover (${money})`, `Break-even (${money})`, `35% price (${money})`, `Net at your price (${money})`, 'Margin at your price', 'Warnings'].map(csvCell).join(',')]
+    const lines = [[...original, `Cost to cover (${money})`, `Break-even (${money})`, `${myTargetLabel()} price (${money})`, `Net at your price (${money})`, 'Margin at your price', 'Warnings'].map(csvCell).join(',')]
     for (const r of results) {
       const p = r.item.price
       const cells = Array.from({ length: width }, (_, c) => r.item.cells[c] ?? '')
@@ -416,12 +427,13 @@ export function toCsv(header: Header, results: Result[], money: string, settings
     lines.push('', csvCell('Settings used'), ...settings.map((s) => csvCell(s)))
     return lines.join('\r\n') + '\r\n'
   }
+  const t = targetLabel()
   const added = [
     `Cost to cover (${money})`,
     `We host break-even (${money})`,
-    `We host 35% price (${money})`,
+    `We host ${t} price (${money})`,
     `Affiliate break-even (${money})`,
-    `Affiliate 35% price (${money})`,
+    `Affiliate ${t} price (${money})`,
     `Net we host at your price (${money})`,
     'Margin we host at your price',
     `Net affiliate at your price (${money})`,
@@ -459,10 +471,10 @@ export function toCsv(header: Header, results: Result[], money: string, settings
 export function sgSettingsText(s: SgSettings): string[] {
   const cur = { USD: 'US$', CNY: 'CN¥', SGD: 'S$' }[s.currency]
   return [
-    `Market: Singapore, prices in S$ incl. ${RATES.gst * 100}% GST`,
-    `Costs in ${cur} unless the row says otherwise; agent fee ${s.agentFee ? `on (${RATES.agent * 100}%)` : 'off'}`,
+    `Market: Singapore, prices in S$ incl. ${pctText(RATES.gst)} GST`,
+    `Costs in ${cur} unless the row says otherwise; agent fee ${s.agentFee ? `on (${pctText(RATES.agent)})` : 'off'}`,
     `Sea freight S$${(RATES.freightPerCbm).toFixed(2)} per CBM; delivery ${s.freeDelivery ? 'free (we pay none)' : s.delivery === 'bulky' ? 'bulky furniture by CBM' : 'J&T by weight'}`,
-    `Target net margin ${RATES.target * 100}%; affiliate ${RATES.affiliate * 100}%; prices end in .88 under S$100, in 8 from S$108`,
+    `Target net margin ${targetLabel('long')}; affiliate ${pctText(RATES.affiliate)}; prices end in .88 under S$100, in 8 from S$108`,
   ]
 }
 
@@ -475,6 +487,6 @@ export function mySettingsText(s: MySettings): string[] {
     `JD warehouse ${s.warehouse ? `on, ${s.warehouse.days ?? 0} days storage` : 'off'}; BXP ${s.bxp ? 'on' : 'off'}; Isis ${+((s.agency ?? 0) * 100).toFixed(1)}% of each sale; returns ${+((s.returns ?? 0) * 100).toFixed(1)}%`,
     `Carton price from the painting size when the carton matches one of the five sizes, else RM${s.carton ?? 0}`,
     `Freight CN¥${MY_RATES.freightCnyPerCbm} per CBM of carton${s.freightOverride != null ? ` (or RM${s.freightOverride} a piece as typed)` : ''}; SST ${s.sst ?? true ? 'paid' : 'not paid'}; import tax ${+((s.importTax ?? 0) * 100).toFixed(1)}%, duty ${+((s.importDuty ?? 0) * 100).toFixed(1)}%`,
-    `Target net margin ${MY_RATES.target * 100}%`,
+    `Target net margin ${myTargetLabel()}`,
   ]
 }

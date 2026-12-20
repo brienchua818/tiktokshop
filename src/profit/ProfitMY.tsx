@@ -9,6 +9,7 @@ import {
   myCosts,
   myFees,
   myListPrice,
+  myTargetLabel,
   type MyCurrency,
   type MyInput,
   type Zone,
@@ -189,7 +190,7 @@ export default function ProfitMY() {
   const set = <K extends keyof Fields>(k: K, v: Fields[K]) =>
     setF((old) => {
       const next = { ...old, [k]: v }
-      // A new painting (or new costs) starts again at its 35% we-host price.
+      // A new painting (or new costs) starts again at its target (MY_RATES.target) price.
       setPriceState(null)
       setPriceText('')
       save(next, null)
@@ -271,7 +272,7 @@ export default function ProfitMY() {
             {(
               [
                 ['Break-even', marks.even, 'text-bad border-bad-line'],
-                ['35% net profit after Isis', marks.target, 'text-host border-host'],
+                [`${myTargetLabel()} net profit after Isis`, marks.target, 'text-host border-host'],
               ] as const
             ).map(([label, v, tone]) => (
               <button
@@ -537,7 +538,7 @@ function MyResult({ title, price, costs }: { title: string; price: number; costs
         <p className="text-xs text-faint truncate">net profit per painting · {pct(margin)}</p>
         {target != null && target !== price && (
           <p className="text-xs text-faint truncate">
-            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the 35% price of {rm(target, 0)}
+            {rm(Math.abs(target - price), 0)} {price < target ? 'under' : 'over'} the {myTargetLabel()} price of {rm(target, 0)}
           </p>
         )}
       </div>

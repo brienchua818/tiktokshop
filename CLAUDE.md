@@ -1,5 +1,18 @@
 # TikShop — working rules for anyone (human or Claude) changing this app
 
+<!-- house-rules:start. Managed copy: edit Tools/House Rules/House Rules.md in sheldon-workspace and run apply_house_rules.py; edits made here are overwritten. -->
+## House rules (Sheldon Global)
+- Brien Chua, founder, Sheldon Global Pte Ltd, Singapore. Times are Asia/Singapore (SGT, UTC+8): read the clock before writing one, never guess.
+- British spelling. Exact punctuation and capitalisation, filenames included. No hedging, padding or sycophancy. Recommend one option.
+- Replies in point form with sub-indentation, one meaningful emoji per point or table row (⚠️ risk, 💰 money, 👤 person, ✅ done, ❌ blocked, 📁 file, 🔍 finding, 📅 date, 🚚 logistics).
+- Act first, verify, then report what was checked and what was not. Ask only when genuinely blocked, or before anything irreversible or that spends money.
+- Brands, exactly: HOUZE (all caps), Table Matters (never "TM"), Painting Matters, Matters & Co., Sinaran Kayangan, Squishy Matters, Aroma Matters, Carpet Matters.
+- Deliverables go to Google Drive (CLAUDE GDRIVE unless this repo names another folder), never only into a repo or onto the laptop. Cloudinary is retired.
+- Secrets never go into a repo, Drive, a handover or chat. No customer or staff personal data in a repo.
+- Git: SSH remotes only, LF line endings. For code, one branch per change, merged to `main`, then deleted.
+- Standing rules and cross-project state live in `brienchua818/sheldon-workspace`: `memory/Claude Code Rules/Workspace/MEMORY.md` and `Shared/Handover.md`.
+<!-- house-rules:end -->
+
 This app is used standing in a factory during a livestream, and its export is
 what a factory gets paid against. A failure costs a stream or a payment. The
 rules below exist because each one was learned by breaking something. They are

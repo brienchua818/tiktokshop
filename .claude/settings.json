@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git fetch:*)",
+      "Bash(git pull:*)",
+      "Bash(git branch:*)",
+      "Bash(npm test)",
+      "Bash(npm run test:web)",
+      "Bash(npm run test:apps-script)",
+      "Bash(npm run typecheck)",
+      "Bash(npm run build)",
+      "Bash(python3 apps-script/build-single-file.py --check)",
+      "Bash(python3 apps-script/build-error-codes.py)"
+    ]
+  }
+}

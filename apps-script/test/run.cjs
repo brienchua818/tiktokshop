@@ -15759,7 +15759,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
   // Settings!A:B as the sheet held it on 19 Dec 2026, raw values.
   const SETTINGS = [
     ['SETTINGS  ·  every rate the calculator uses', ''], ['Gold cells are inputs.', ''], ['SETTING', 'VALUE'],
-    ['USD to SGD rate', 1.3], ['CNY per SGD (1 SGD buys this many CNY)', 5.2],
+    ['USD to SGD rate', 1.3], ['CNY per SGD (1 SGD buys this many CNY)', 5.15],
     ['TikTok platform commission (Furniture, BXP)', 0.07085], ['LIVE Xtra package', 0.0327], ['Transaction fee', 0.0327],
     ['BXP Coins Cashback fee', 0.0545], ['BXP Coins Cashback cap per item', 30], ['Affiliate commission', 0.17],
     ['Affiliate commission - Streamer', 0.15], ['Affiliate commission - TAP', 0.17], ['Affiliate commission - TSP', 0.2],
@@ -15784,7 +15784,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
   // 'Settings - MY'!A:B as the sheet holds it on 20 Dec 2026 (values raw, as getValues gives them).
   const MY_ROWS = [
     ['SETTINGS - MY  ·  every Malaysia rate', ''], ['Gold cells are inputs.', ''], ['SETTING', 'VALUE'],
-    ['MYR per SGD (RM for S$1)', 3.19], ['TikTok MY commission, Home Decor, non-BXP', 0.1404],
+    ['MYR per SGD (RM for S$1)', 3.21], ['TikTok MY commission, Home Decor, non-BXP', 0.1404],
     ['TikTok MY commission, Home Decor, BXP', 0.1134], ['TikTok MY BXP fee', 0.0486], ['TikTok MY transaction fee', 0.0378],
     ['TikTok MY platform support fee per order (RM)', 0.54], ['SST included in TikTok MY fees', 0.08],
     ['Shipping SST on the actual shipping fee', 0.06], ['Isis agency commission (MY)', 0.1], ['Affiliate commission (MY)', 0.17],
@@ -15828,7 +15828,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     const r = rows(); r.splice(4, 0, ['MYR per SGD', 3.4], ['', ''])
     r.find((x) => x[0] === 'USD to SGD rate')[1] = 1.32
     const p = L('parseRatesRows_')(r)
-    eq([p.problems, p.values.fx, p.values.cnyPerSgd, p.values.commission], [[], 1.32, 5.2, 0.07085])
+    eq([p.problems, p.values.fx, p.values.cnyPerSgd, p.values.commission], [[], 1.32, 5.15, 0.07085])
   })
 
   check('a rate out of range or missing is a problem, and keeps the last good value, else the default', () => {
@@ -15941,7 +15941,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     delete CACHE.store['rates:v2:merged']
     setRows(() => { const r = rows(); r[4][1] = 'five'; return r })
     const a = L('readRates_')()
-    eq([a.source, a.rates.cnyPerSgd, warns.length, warns[0][0]], ['cache', 5.2, 1, 'TS-RAT-01'])
+    eq([a.source, a.rates.cnyPerSgd, warns.length, warns[0][0]], ['cache', 5.15, 1, 'TS-RAT-01'])
     eq(a.warnings, ['cnyPerSgd: not a number (five)'])
     delete CACHE.store['rates:v2:merged']
     L('readRates_')()
@@ -16029,7 +16029,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     setRows(() => rows())
     const out = JSON.parse(gs.handle_({ parameter: { action: 'rates' } }, 'GET').text)
     eq([out.rates.affiliate, out.rates.affStreamer, out.rates.affTap, out.rates.affTsp], [0.17, 0.15, 0.17, 0.2])
-    eq([out.my.source, out.my.rates.myrPerSgd, out.my.rates.size60x60_carton], ['sheet', 3.19, 4.84])
+    eq([out.my.source, out.my.rates.myrPerSgd, out.my.rates.size60x60_carton], ['sheet', 3.21, 4.84])
     eq(Object.keys(out).sort(), ['asOf', 'my', 'rates', 'source', 'warnings'])
   })
 

@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
+import { DEFAULT_RATES, setRates } from './calc'
 import { JD_RATES, PAINTING_SIZES, warehouseCost, chargeableKg, jntMyFee, myBreakdown, myCosts, myExactPrice, myListPrice, myNet, myRate, toMyr, type MyInput } from './calc-my'
+
+// The hand-worked figures below use RM3.19 and CN¥5.2 per S$, the rates in force when they were worked (to 21 Dec 2026).
+// Set at load, not in beforeAll: some describes work their figures out while the file is collected.
+setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 })
+afterAll(() => setRates(null))
 
 const painting: MyInput = {
   cost: 100,

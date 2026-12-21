@@ -17,11 +17,11 @@ export const DEFAULT_RATES = {
   /** S$ per US$. */
   fx: 1.3,
   /**
-   * CN¥ per S$: 1 SGD buys 5.2 CNY, so a CNY cost is amount / 5.2 in S$.
-   * Brien, 9 Dec 2026 ("use the exchange rate of 5.2 against Singapore
-   * dollar"). Not on the Google Sheet's Settings tab: the owner's figure.
+   * CN¥ per S$: 1 SGD buys 5.15 CNY, so a CNY cost is amount / 5.15 in S$.
+   * Brien, 21 Dec 2026: 5.15 to match the market (was 5.2 from 9 Dec). The
+   * sheet's Settings tab (CNY per SGD) is the master; this is the fallback.
    */
-  cnyPerSgd: 5.2,
+  cnyPerSgd: 5.15,
   /** Sourcing agent, on the supplier cost. */
   agent: 0.05,
   /** Sea freight: S$4,000 per 68 CBM container. */
@@ -134,7 +134,7 @@ export type Costs = {
   fromCarton: boolean
 }
 
-/** S$ per one unit of `currency`: 1.3 for US$, 1 / 5.2 for CN¥, 1 for S$. */
+/** S$ per one unit of `currency`: 1.3 for US$, 1 / 5.15 for CN¥, 1 for S$. */
 export function toSgd(currency: CostInput['currency']): number {
   return currency === 'USD' ? RATES.fx : currency === 'CNY' ? 1 / RATES.cnyPerSgd : 1
 }

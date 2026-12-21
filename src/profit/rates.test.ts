@@ -60,7 +60,7 @@ describe('rates store', () => {
     await refreshRates(impl)
     expect(JSON.parse(localStorage.getItem(STORE_KEY)!).rates.cnyPerSgd).toBe(5.1)
     resetRatesForTest()
-    expect(RATES.cnyPerSgd).toBe(5.2)
+    expect(RATES.cnyPerSgd).toBe(5.15)
     const offline = vi.fn(async () => {
       throw new TypeError('Failed to fetch')
     }) as unknown as typeof fetch

@@ -6,7 +6,8 @@
  * on this device to price other items (storage boxes, carton prices).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { MY_DEFAULTS, MY_RATES, PAINTING_SIZES, myBreakdown, myCosts, myListPrice, setMyRates } from './calc-my'
+import { MY_DEFAULTS, MY_RATES, PAINTING_SIZES, myBreakdown, myCosts, myListPrice, myNet, setMyRates } from './calc-my'
+import { DEFAULT_RATES, setRates } from './calc'
 import { loadMyFields, myInputOf, num, type MyFields } from './ProfitMY'
 import { OVERRIDES_KEY, editedKeys, loadMyOverrides, resetMyOverrides, setMyOverride } from './my-rates'
 import { parseRates } from './rates'
@@ -74,16 +75,21 @@ const T3 = (): MyFields => ({
   affType: 'tap',
 })
 
-/** The sheet as T1-T3 were read from it: freight CN¥580 per CBM until 21 Dec 2026, when it went to 780. */
-const SHEET_580 = { ...MY_DEFAULTS, freightCnyPerCbm: 580 }
+/**
+ * The sheet as T1-T3 were read from it: freight CN¥580 per CBM, RM3.19 and CN¥5.2 per S$.
+ * On 21 Dec 2026 freight went to 780, then the two exchange rates to 3.21 and 5.15.
+ */
+const SHEET_580 = { ...MY_DEFAULTS, freightCnyPerCbm: 580, myrPerSgd: 3.19 }
 beforeEach(() => {
   localStorage.clear()
   setMyRates(SHEET_580)
+  setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 })
   loadMyOverrides()
 })
 afterEach(() => {
   localStorage.clear()
   setMyRates(null)
+  setRates(null)
   loadMyOverrides()
 })
 
@@ -117,7 +123,7 @@ describe('QUICK PRICE - MY at CN¥780 per CBM (Brien, 21 Dec 2026: grey channel,
   // Read off the live sheet on 21 Dec 2026 right after Settings - MY row 19 went from 580 to 780:
   // freight RM5.87 -> RM7.90, total cost RM36.04 -> RM38.06, list at RM94 -> RM99, don't go below RM50 -> RM52.
   it('CNY 35, carton 55×75×4, 3 kg, Peninsular, JD, carton RM4.84, Isis, no affiliate: RM99 / RM52 as the sheet shows', () => {
-    setMyRates(null) // the built-in defaults, now 780
+    setMyRates({ ...MY_DEFAULTS, myrPerSgd: 3.19 }) // freight 780 by default; exchange rates as they were that morning
     expect(MY_RATES.freightCnyPerCbm).toBe(780)
     const f: MyFields = { ...START(), cost: '35', currency: 'CNY', l: '55', w: '75', h: '4', kg: '3', sl: '61', sw: '61', sh: '4', carton: '4.84', affType: 'none' }
     const c = myCosts(myInputOf(f))!
@@ -125,6 +131,22 @@ describe('QUICK PRICE - MY at CN¥780 per CBM (Brien, 21 Dec 2026: grey channel,
     expect(cents(c.fixed)).toBe(38.06)
     expect(myListPrice(c, MY_RATES.target, false)).toBe(99)
     expect(myListPrice(c, 0, false)).toBe(52)
+  })
+})
+
+describe('QUICK PRICE - MY at RM3.21 and CN¥5.15 per S$ (Brien, 21 Dec 2026: market rates)', () => {
+  // Read off the live sheet on 21 Dec 2026 after Settings B5 went to 5.15 and Settings - MY B4 to 3.21, with
+  // RM88 typed as the selling price: 1 CNY = RM0.6233, cost RM21.82, freight + import RM8.02, total RM38.53,
+  // net RM26.15 (29.7%) after commission RM11.44, transaction RM3.49, support RM0.50 and Isis RM8.80.
+  it('CNY 35, carton 55×75×4, 3 kg, Peninsular, JD, carton RM4.84, Isis, no affiliate, at RM88: RM26.15 net', () => {
+    setMyRates(null)
+    setRates(null)
+    expect([MY_RATES.myrPerSgd, MY_RATES.freightCnyPerCbm]).toEqual([3.21, 780])
+    const f: MyFields = { ...START(), cost: '35', currency: 'CNY', l: '55', w: '75', h: '4', kg: '3', sl: '61', sw: '61', sh: '4', carton: '4.84', affType: 'none' }
+    const c = myCosts(myInputOf(f))!
+    expect(cents(c.base)).toBe(21.82)
+    expect(cents(c.fixed)).toBe(38.53)
+    expect(cents(myNet(88, c, false))).toBe(26.15)
   })
 })
 

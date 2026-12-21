@@ -115,13 +115,13 @@ describe('profit maths matches the QUICK PRICE sheet', () => {
     expect(listPrice(free.total, RATES.target, false)).toBe(listPrice(unitCosts({ ...base, deliveryOverride: 0 })!.total, RATES.target, false))
   })
 
-  it('converts a CNY cost to S$ at 1 SGD = 5.2 CNY (Brien, 9 Dec)', () => {
-    expect(RATES.cnyPerSgd).toBe(5.2)
-    expect(toSgd('CNY')).toBeCloseTo(1 / 5.2, 12)
+  it('converts a CNY cost to S$ at 1 SGD = 5.15 CNY (Brien, 21 Dec; was 5.2 from 9 Dec)', () => {
+    expect(RATES.cnyPerSgd).toBe(5.15)
+    expect(toSgd('CNY')).toBeCloseTo(1 / 5.15, 12)
     expect(toSgd('USD')).toBe(RATES.fx)
     expect(toSgd('SGD')).toBe(1)
-    // CN¥52 = S$10, plus 5% agent = S$10.50; freight and delivery are S$ either way.
-    const cny = unitCosts({ cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt' })!
+    // CN¥51.50 = S$10, plus 5% agent = S$10.50; freight and delivery are S$ either way.
+    const cny = unitCosts({ cost: 51.5, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt' })!
     const sgd = unitCosts({ cost: 10, currency: 'SGD', cbm: 0.02, kg: 5, delivery: 'jnt' })!
     expect(cents(cny.base)).toBe(10.5)
     expect(cents(cny.total)).toBe(cents(sgd.total))
@@ -129,11 +129,11 @@ describe('profit maths matches the QUICK PRICE sheet', () => {
   })
 
   it('leaves the 5% agent out only when the agent fee is switched off (Brien, 12 Dec)', () => {
-    const base: CostInput = { cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt' }
+    const base: CostInput = { cost: 51.5, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt' }
     const on = unitCosts(base)!
     const explicitOn = unitCosts({ ...base, agentFee: true })!
     const off = unitCosts({ ...base, agentFee: false })!
-    // CN¥52 = S$10: S$10.50 with the agent, S$10.00 without; freight and delivery untouched.
+    // CN¥51.50 = S$10: S$10.50 with the agent, S$10.00 without; freight and delivery untouched.
     expect(cents(on.base)).toBe(10.5)
     expect(explicitOn.base).toBe(on.base)
     expect(cents(off.base)).toBe(10)
@@ -202,6 +202,7 @@ describe('injected rates (the sheet is the master, 19 Dec 2026)', () => {
     const { setRates, DEFAULT_RATES } = await import('./calc')
     const input: CostInput = { cost: 52, currency: 'CNY', cbm: 0.02, kg: 5, delivery: 'jnt', dims: [20, 10, 5] }
     try {
+      setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 }) // the sheet as it was read on 19 Dec
       // The sheet's QUICK PRICE, set to CNY 52 (carton 20x10x5, 5 kg, J&T) with the agent fee, read 19 Dec: base S$10.50, total S$13.43, list S$35.88.
       const c = unitCosts({ ...input, agentFee: true })!
       expect(c.base).toBeCloseTo(10.5, 10)

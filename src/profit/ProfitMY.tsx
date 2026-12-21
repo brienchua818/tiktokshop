@@ -128,7 +128,7 @@ const START: Fields = {
   bxp: false,
   agencyOn: true,
   affType: 'none',
-  // Brien's CNY 580 per CBM freight is all inclusive, and he pays no SST.
+  // Brien's CNY 780 per CBM grey-channel freight includes all taxes, SST and tariffs, and he pays no SST.
   importTax: '0',
   importDuty: '0',
   sstOn: false,

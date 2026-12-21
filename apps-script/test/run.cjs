@@ -15790,7 +15790,7 @@ console.log('\nRates from the Profit Calculator sheet (Rates.gs)')
     ['Shipping SST on the actual shipping fee', 0.06], ['Isis agency commission (MY)', 0.1], ['Affiliate commission (MY)', 0.17],
     ['Affiliate commission - Streamer', 0.15], ['Affiliate commission - TAP', 0.17], ['Affiliate commission - TSP', 0.2],
     ['Target net margin (MY)', 0.35], ['Sourcing agent fee (MY, when switched on)', 0.05],
-    ['Sea freight China to Malaysia (CNY per CBM)', 580], ['Malaysian sales tax at import, wall art (reference)', 0.1],
+    ['Sea freight China to Malaysia (CNY per CBM)', 780], ['Malaysian sales tax at import, wall art (reference)', 0.1],
     ['Import duty without Form E, prints and frames (reference)', 0.2], ['Default returns we pay for', 0], [],
     ['TIKTOK SHOP MY PARCEL RULES', 'VALUE'], ['Volumetric divisor (L x W x H / this)', 5000], ['Chargeable weight minimum (kg)', 1],
     ['Standard parcel limit (kg)', 15], ['Max side (cm)', 150], ['Max L + W + H (cm)', 300], [],

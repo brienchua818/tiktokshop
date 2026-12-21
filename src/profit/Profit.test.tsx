@@ -5,6 +5,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import Profit from './Profit'
 import { loadMyOverrides } from './my-rates'
+import { MY_DEFAULTS, setMyRates } from './calc-my'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -225,8 +226,10 @@ async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: st
 }
 
 describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
+  // Prices here were read off QUICK PRICE - MY at freight CN¥580 per CBM (to 20 Dec 2026), so they keep that rate.
   beforeEach(() => {
     localStorage.clear()
+    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580 })
     loadMyOverrides()
     document.body.innerHTML = ''
   })
@@ -379,8 +382,10 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
 })
 
 describe('Profit tab, Malaysia: usable on the phone (20 Dec 2026)', () => {
+  // Prices here were read off QUICK PRICE - MY at freight CN¥580 per CBM (to 20 Dec 2026), so they keep that rate.
   beforeEach(() => {
     localStorage.clear()
+    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580 })
     loadMyOverrides()
     document.body.innerHTML = ''
   })

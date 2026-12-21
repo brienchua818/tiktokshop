@@ -155,7 +155,7 @@ var RATES_MY_SPEC = [
   { key: 'affTsp', label: 'Affiliate commission - TSP', min: 0, max: 0.6, d: 0.2 },
   { key: 'target', label: 'Target net margin (MY)', min: 0.05, max: 0.8, d: 0.35 },
   { key: 'agent', label: 'Sourcing agent fee (MY, when switched on)', min: 0, max: 0.3, d: 0.05 },
-  { key: 'freightCnyPerCbm', label: 'Sea freight China to Malaysia (CNY per CBM)', min: 0, max: 5000, d: 580 },
+  { key: 'freightCnyPerCbm', label: 'Sea freight China to Malaysia (CNY per CBM)', min: 0, max: 5000, d: 780 },
   { key: 'importTaxRef', label: 'Malaysian sales tax at import, wall art (reference)', min: 0, max: 0.5, d: 0.1 },
   { key: 'importDutyRef', label: 'Import duty without Form E, prints and frames (reference)', min: 0, max: 0.5, d: 0.2 },
   { key: 'returnsDefault', label: 'Default returns we pay for', min: 0, max: 0.5, d: 0 },

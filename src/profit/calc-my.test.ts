@@ -121,7 +121,7 @@ describe('a CN¥100 painting, 5 kg, Peninsular, buyer pays shipping', () => {
     const without = myCosts({ ...painting, dims: box })!
     expect(withJd.warehouse!.cbm).toBeCloseTo(0.022204, 6)
     expect(withJd.fixed - without.fixed).toBeCloseTo(warehouseCost(jd, [91, 61, 4]).total, 6)
-    expect(without.freight).toBeCloseTo(0.0346875 * 580 * (3.19 / 5.2), 6) // CN¥580 per CBM of carton
+    expect(without.freight).toBeCloseTo(0.0346875 * 780 * (3.19 / 5.2), 6) // CN¥780 per CBM of carton
     // No stored size given: storage falls back to the carton.
     expect(myCosts({ ...painting, dims: box, warehouse: jd })!.warehouse!.cbm).toBeCloseTo(0.0346875, 6)
   })

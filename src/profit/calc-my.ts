@@ -53,8 +53,11 @@ export const MY_DEFAULTS = {
   target: 0.35,
   /** Sourcing agent fee on the supplier cost, when switched on. */
   agent: 0.05,
-  /** Brien, 13 Dec 2026: "cny 580/cbm of goods. All Inclusive." Charged on the carton. */
-  freightCnyPerCbm: 580,
+  /**
+   * Brien, 21 Dec 2026: CNY 780 per CBM of goods (was 580 from 13 Dec). Grey channel, all inclusive:
+   * door-to-door delivery, all taxes, SST and any tariff. Charged on the carton.
+   */
+  freightCnyPerCbm: 780,
   /** Reference only: the screen opens import tax and duty at 0. */
   importTaxRef: 0.1,
   importDutyRef: 0.2,
@@ -435,8 +438,8 @@ export type MyInput = {
    * sales tax charged at import, 0–1: 10% on wall art (headings 97.01, 49.11,
    * 44.14 are in neither the 5% list nor the exempt list of the Sales Tax
    * (Rate of Sales Tax) Order 2025, P.U.(A) 170/2025, and P.U.(A) 171/2025, in
-   * force 1 Jul 2025). Absent means none. Brien's CNY 580 per CBM freight is
-   * all inclusive, so the screen opens at 0.
+   * force 1 Jul 2025). Absent means none. Brien's CNY 780 per CBM grey-channel freight
+   * includes all taxes, SST and tariffs, so the screen opens at 0.
    */
   importTax?: number | null
   /**

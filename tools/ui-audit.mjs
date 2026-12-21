@@ -4916,7 +4916,9 @@ if (!ROTATION_ONLY && (!ONLY || ONLY === 'my')) {
     { name: 'iPhone 15', width: 393, height: 852 },
     { name: 'iPad 834', width: 834, height: 1194 },
   ]
-  const myReply = { ...REPLIES.rates, my: { rates: { myrPerSgd: 3.19, target: 0.35, affTap: 0.17, size140x70_carton: 10.36 }, source: 'sheet', warnings: [] } }
+  // T1 was read from the sheet at CN¥580 per CBM, so the fixture pins 580; the
+  // built-in default is 780 (Brien, 21 Dec 2026) and is tested in my-usable.test.ts.
+  const myReply = { ...REPLIES.rates, my: { rates: { myrPerSgd: 3.19, freightCnyPerCbm: 580, target: 0.35, affTap: 0.17, size140x70_carton: 10.36 }, source: 'sheet', warnings: [] } }
   for (const look of ['classic', 'studio']) {
     for (const theme of ['light', 'dark']) {
       for (const device of devices) {

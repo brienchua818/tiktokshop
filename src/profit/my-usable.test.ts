@@ -74,9 +74,11 @@ const T3 = (): MyFields => ({
   affType: 'tap',
 })
 
+/** The sheet as T1-T3 were read from it: freight CN¥580 per CBM until 21 Dec 2026, when it went to 780. */
+const SHEET_580 = { ...MY_DEFAULTS, freightCnyPerCbm: 580 }
 beforeEach(() => {
   localStorage.clear()
-  setMyRates(null)
+  setMyRates(SHEET_580)
   loadMyOverrides()
 })
 afterEach(() => {
@@ -108,6 +110,21 @@ describe('QUICK PRICE - MY reference rows, through the app', () => {
     const f = T1()
     const rateOf = (t: MyFields['affType']) => myInputOf({ ...f, affType: t }).affiliateRate
     expect([rateOf('none'), rateOf('streamer'), rateOf('tap'), rateOf('tsp')]).toEqual([0, 0.15, 0.17, 0.2])
+  })
+})
+
+describe('QUICK PRICE - MY at CN¥780 per CBM (Brien, 21 Dec 2026: grey channel, all inclusive)', () => {
+  // Read off the live sheet on 21 Dec 2026 right after Settings - MY row 19 went from 580 to 780:
+  // freight RM5.87 -> RM7.90, total cost RM36.04 -> RM38.06, list at RM94 -> RM99, don't go below RM50 -> RM52.
+  it('CNY 35, carton 55×75×4, 3 kg, Peninsular, JD, carton RM4.84, Isis, no affiliate: RM99 / RM52 as the sheet shows', () => {
+    setMyRates(null) // the built-in defaults, now 780
+    expect(MY_RATES.freightCnyPerCbm).toBe(780)
+    const f: MyFields = { ...START(), cost: '35', currency: 'CNY', l: '55', w: '75', h: '4', kg: '3', sl: '61', sw: '61', sh: '4', carton: '4.84', affType: 'none' }
+    const c = myCosts(myInputOf(f))!
+    expect(cents(c.freight)).toBe(7.9)
+    expect(cents(c.fixed)).toBe(38.06)
+    expect(myListPrice(c, MY_RATES.target, false)).toBe(99)
+    expect(myListPrice(c, 0, false)).toBe(52)
   })
 })
 
@@ -162,7 +179,7 @@ describe('Settings - MY in force, with this device’s overrides on top', () => 
     expect(JSON.parse(localStorage.getItem(OVERRIDES_KEY)!)).toEqual({ freightCnyPerCbm: 700, cnyPerSgd: 5 })
     const edited = quick(T1())
     // A reload: the module state is rebuilt from storage.
-    setMyRates(null)
+    setMyRates(SHEET_580)
     loadMyOverrides()
     expect(MY_RATES.freightCnyPerCbm).toBe(700)
     expect(quick(T1())).toEqual(edited)

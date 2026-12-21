@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { inCents, myPriceBreakdown, sgBreakdown, type PriceBreakdown } from './breakdown'
 import { netProfit, unitCosts, type CostInput } from './calc'
-import { MY_RATES, PAINTING_SIZES, myCosts, myListPrice, myNet } from './calc-my'
+import { afterEach, beforeEach } from 'vitest'
+import { MY_DEFAULTS, MY_RATES, PAINTING_SIZES, myCosts, myListPrice, myNet, setMyRates } from './calc-my'
 import { loadMyFields, myInputOf } from './ProfitMY'
 
 /** Shown in cents, price − every line is the net, with no cent lost to rounding. */
@@ -46,6 +47,10 @@ describe('Singapore breakdown', () => {
 })
 
 describe('Malaysia breakdown', () => {
+  // These prices were read off QUICK PRICE - MY when freight was CN¥580 per CBM (to 20 Dec 2026);
+  // the sheet's formula is what they check, so they keep that rate.
+  beforeEach(() => setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580 }))
+  afterEach(() => setMyRates(null))
   const at = (name: string, cost: number, jd = true) => {
     const s = PAINTING_SIZES.find((x) => x.name === name)!
     const f = loadMyFields()

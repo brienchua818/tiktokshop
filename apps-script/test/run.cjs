@@ -12776,7 +12776,7 @@ console.log('\nword pad')
     eq(out, VEC.plaintext)
     eq(JSON.parse(out).files[0].source, 'function doGet() {\r\n  return "café ✓ 送货";\r\n}\r\n')
     eq(sha(Buffer.from(VEC.enc, 'ascii')), VEC.manifest.blobSha256)
-    eq(VEC.manifest.blobSha256, '004924483464b3729d810051a7fc7de0b2ccebd2fac5c1dbf16f1ca0dd3affba', 'pinned in test_publish_sister.py too')
+    eq(VEC.manifest.blobSha256, 'b33d1121de3fe14c3d73dfac1b7328c8d4f7778bb3f408271af24c80e42e1053', 'pinned in test_publish_sister.py too')
   })
 
   check('sister: Sister.gs computes the same key fingerprint as publish_sister.py (in the vector\'s plaintext and manifest)', () => {

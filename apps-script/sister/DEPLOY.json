@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "77964477d32d35578c0b4f4e496fd4c58b78d22c191705e7bbc67c64ae0be516",
+      "blobSha256": "804a9db55d52238064e7ce5f37127d370f7181509ef5affb10844595f377249a",
       "branch": "main",
-      "build": "8f801eb 2026-12-29",
-      "createdAt": "2026-12-29T13:35:37Z",
+      "build": "4ffc0c1 2026-12-29",
+      "createdAt": "2026-12-29T13:57:05Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -15,17 +15,17 @@
       "deployments": 2,
       "files": [
         {
-          "bytes": 431762,
+          "bytes": 433919,
           "name": "Code",
           "path": "scheduler-gas/Code.gs",
-          "sha256": "12827be0d0a2f9e922efa52bfa4d8e79d17294e99c7faa655b9c28234a103787",
+          "sha256": "894688f6dd1a2b8fa2c8a95531eab85b7fff82b4f3865c85c9039da06637ff60",
           "type": "SERVER_JS"
         },
         {
           "bytes": 168631,
           "name": "PageApp",
           "path": "scheduler-gas/PageApp.html",
-          "sha256": "30bf5ba8b7c2fbbcde3b1acb253a017a1584c6c7f4df914bf891f47fc8b8a771",
+          "sha256": "a3a4883d6d72193ee1cb645a2bfe17c6461876d323060bc49c1db0a19cccd6b2",
           "type": "HTML"
         },
         {
@@ -47,6 +47,13 @@
           "name": "PageJtReprint",
           "path": "scheduler-gas/PageJtReprint.html",
           "sha256": "caca352313b965442358bfe304c08de284d0f2608a9ca02f1f01403cf5f620de",
+          "type": "HTML"
+        },
+        {
+          "bytes": 6139,
+          "name": "PagePickup",
+          "path": "scheduler-gas/PagePickup.html",
+          "sha256": "d40608915c52adaecd99561c3aecb408596f3f392d4f3a926ff945ea1718f3d4",
           "type": "HTML"
         }
       ],

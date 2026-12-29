@@ -4,35 +4,28 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "419b03456034fa5cf9b54e99cb81694c955960fc2d368bfb42ae3f1d6ca7673e",
+      "blobSha256": "77964477d32d35578c0b4f4e496fd4c58b78d22c191705e7bbc67c64ae0be516",
       "branch": "main",
-      "build": "36841e4 2026-12-28",
-      "createdAt": "2026-12-28T06:46:18Z",
+      "build": "8f801eb 2026-12-29",
+      "createdAt": "2026-12-29T13:35:37Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
-        "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY",
-        "AKfycbyFvJhiBJE23LBIoX1LhH0Eul8s5TXGLoFpw_noUr5LqT9_JrqQEaLbz5YdYk6tr_0",
-        "AKfycbwH8su8ACdmiDqwbFt7hRrIOQhvy_rv10cb7pziqakRl5WVasDSNkkKfEgXOAs46GGu",
-        "AKfycbw3LIgPSL6hg1GAY4I-evYZ0Znw_CC7RmR0y-FpllXglL-3HZ1QIoi3tjZkEOiIGZW-",
-        "AKfycbzlSkNgVynWTmCll6nQZiBh4vrnfDhMzW5h2nWYAQdxw3nFO3on5ZVRtqYE03vYUsNP",
-        "AKfycbxRjS4W9Mo4gWXP6475TQWmdBjOqOklyZgJ8BmQDJ1WFfipq9q_sWEgHT8NshhuJo2e",
-        "AKfycbxhalACKfUQjj4vd-STeorx4GzA6vFj49Ux6e3AUEJOWHPTc3r909ei9iNRnJChJEsh",
-        "AKfycbwotg_Wz8opB_mmq7a1KJxI-KZ40XZZkgwT45Vukk-WGXQ9KDq-jvZCUDtCVuAwCsZ2"
+        "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
       ],
-      "deployments": 9,
+      "deployments": 2,
       "files": [
         {
-          "bytes": 425728,
+          "bytes": 431762,
           "name": "Code",
           "path": "scheduler-gas/Code.gs",
-          "sha256": "0456cfa0a070a456883c9312670e15ec3c7daf0ed2bb4f15bdd26c2a304c93fd",
+          "sha256": "12827be0d0a2f9e922efa52bfa4d8e79d17294e99c7faa655b9c28234a103787",
           "type": "SERVER_JS"
         },
         {
-          "bytes": 162143,
+          "bytes": 168631,
           "name": "PageApp",
           "path": "scheduler-gas/PageApp.html",
-          "sha256": "88756d6c0e055a9711ab3bd775e3081129eba4dbe82f0df5228ad284ed29ca75",
+          "sha256": "30bf5ba8b7c2fbbcde3b1acb253a017a1584c6c7f4df914bf891f47fc8b8a771",
           "type": "HTML"
         },
         {
@@ -55,25 +48,11 @@
           "path": "scheduler-gas/PageJtReprint.html",
           "sha256": "caca352313b965442358bfe304c08de284d0f2608a9ca02f1f01403cf5f620de",
           "type": "HTML"
-        },
-        {
-          "bytes": 5936,
-          "name": "PagePickup",
-          "path": "scheduler-gas/PagePickup.html",
-          "sha256": "24085b0777e83167be9840a77e050338a3fefd3d797127443d161725286a5cbb",
-          "type": "HTML"
-        },
-        {
-          "bytes": 170424,
-          "name": "PageInHouse",
-          "path": "scheduler-gas/PageInHouse.html",
-          "sha256": "e62c6ce87ace2520fd639af18770dca259c138013421481947934c6a1c99b1bf",
-          "type": "HTML"
         }
       ],
       "force": false,
       "keyFp": "c6d470d1d0a4d505",
-      "mode": "preview",
+      "mode": "apply",
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"

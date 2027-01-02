@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "be9b9e9dbfb259ed027d502c43d0ec54e61d39fe7617877e369d3b25f1ab944d",
+      "blobSha256": "d18c6c302f7cbafc4d725358db22e0c673c4370b1a5fb5994e96442c859ec960",
       "branch": "main",
-      "build": "9e628a6 2026-12-29",
-      "createdAt": "2026-12-29T15:13:49Z",
+      "build": "771d73a 2027-01-02",
+      "createdAt": "2027-01-02T00:23:46Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -15,10 +15,10 @@
       "deployments": 2,
       "files": [
         {
-          "bytes": 436679,
+          "bytes": 436691,
           "name": "Code",
           "path": "scheduler-gas/Code.gs",
-          "sha256": "8ee6d8589a3fb2152f7fc183cf11caa6beb3fdbe9eef6cddaa71c55a6950b799",
+          "sha256": "e8be3f47a79855ded19e7163c3e1db7a596562888f7afb774d8db69a0c165520",
           "type": "SERVER_JS"
         },
         {
@@ -59,7 +59,7 @@
       ],
       "force": false,
       "keyFp": "c6d470d1d0a4d505",
-      "mode": "apply",
+      "mode": "preview",
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"

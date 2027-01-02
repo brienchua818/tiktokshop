@@ -21912,7 +21912,7 @@ var RATES_WARNED_KEY = 'rates:v1:warned';
  */
 var RATES_DEFAULTS = {
   fx: 1.3,
-  cnyPerSgd: 5.2,
+  cnyPerSgd: 5.15,
   agent: 0.05,
   freightPerCbm: 4000 / 68,
   commission: 0.07085,
@@ -21999,7 +21999,7 @@ var RATES_MY_SIZES = [
 ];
 
 var RATES_MY_SPEC = [
-  { key: 'myrPerSgd', label: 'MYR per SGD (RM for S$1)', min: 1, max: 6, d: 3.19 },
+  { key: 'myrPerSgd', label: 'MYR per SGD (RM for S$1)', min: 1, max: 6, d: 3.21 },
   { key: 'commissionNonBxp', label: 'TikTok MY commission, Home Decor, non-BXP', min: 0, max: 0.4, d: 0.1404 },
   { key: 'commissionBxp', label: 'TikTok MY commission, Home Decor, BXP', min: 0, max: 0.4, d: 0.1134 },
   { key: 'bxp', label: 'TikTok MY BXP fee', min: 0, max: 0.2, d: 0.0486 },
@@ -23234,4 +23234,4 @@ function json_(obj, status) {
 // ======================================================= build stamp
 
 /** Which paste is running. Served by `ping` and printed by checkSetup. */
-var BACKEND_BUILD = 'a8b4e62 2026-12-21';
+var BACKEND_BUILD = '6e363d4 2026-12-21';

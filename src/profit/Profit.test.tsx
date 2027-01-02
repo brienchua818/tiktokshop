@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 /** The Profit tab: renders the sheet's prices, and the free-delivery switch really removes delivery (1 Dec 2026). */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import Profit from './Profit'
 import { loadMyOverrides } from './my-rates'
 import { MY_DEFAULTS, setMyRates } from './calc-my'
+import { DEFAULT_RATES, setRates } from './calc'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -82,18 +83,18 @@ describe('Profit tab', () => {
     expect(el.textContent).toContain('Delivery we pay (free delivery)')
   })
 
-  it('converts a CNY supplier cost at S$1 = CN¥5.2 (Brien, 9 Dec), opening on a remembered CNY', async () => {
-    withAgent({ cost: '52', currency: 'CNY' })
+  it('converts a CNY supplier cost at S$1 = CN¥5.15 (Brien, 21 Dec), opening on a remembered CNY', async () => {
+    withAgent({ cost: '51.5', currency: 'CNY' })
     const el = await mount()
     const group = el.querySelector('[role="group"][aria-label="Currency"]')!
     expect([...group.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['USD', 'SGD', 'CNY'])
     expect(button(el, /^CNY$/).getAttribute('aria-pressed')).toBe('true')
-    // CN¥52 = S$10.00, plus the 5% agent.
-    expect(el.textContent).toContain('Cost + 5% agent · S$1 = CN¥5.2')
+    // CN¥51.50 = S$10.00, plus the 5% agent.
+    expect(el.textContent).toContain('Cost + 5% agent · S$1 = CN¥5.15')
     expect(el.textContent).toContain('S$10.50')
     await act(async () => button(el, /^SGD$/).click())
-    // S$52 + 5% agent: the same figure, now in dollars, so it moves.
-    expect(el.textContent).toContain('S$54.60')
+    // S$51.50 + 5% agent: the same figure, now in dollars, so it moves.
+    expect(el.textContent).toContain('S$54.08')
   })
 
   it('switches the 5% agent fee on and off again (Brien, 13 Dec)', async () => {
@@ -226,13 +227,15 @@ async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: st
 }
 
 describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
-  // Prices here were read off QUICK PRICE - MY at freight CN¥580 per CBM (to 20 Dec 2026), so they keep that rate.
+  // Prices here were read off QUICK PRICE - MY at freight CN¥580 per CBM, RM3.19 and CN¥5.2 per S$ (to 20 Dec 2026), so they keep those rates.
   beforeEach(() => {
     localStorage.clear()
-    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580 })
+    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580, myrPerSgd: 3.19 })
+    setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 })
     loadMyOverrides()
     document.body.innerHTML = ''
   })
+  afterEach(() => setRates(null))
 
   it('puts the currency on the same row as the supplier cost, in both markets (Brien, 14 Dec)', async () => {
     const el = await mount()
@@ -382,13 +385,15 @@ describe('Profit tab, Malaysia (Sinaran Kayangan)', () => {
 })
 
 describe('Profit tab, Malaysia: usable on the phone (20 Dec 2026)', () => {
-  // Prices here were read off QUICK PRICE - MY at freight CN¥580 per CBM (to 20 Dec 2026), so they keep that rate.
+  // Prices here were read off QUICK PRICE - MY at freight CN¥580 per CBM, RM3.19 and CN¥5.2 per S$ (to 20 Dec 2026), so they keep those rates.
   beforeEach(() => {
     localStorage.clear()
-    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580 })
+    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580, myrPerSgd: 3.19 })
+    setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 })
     loadMyOverrides()
     document.body.innerHTML = ''
   })
+  afterEach(() => setRates(null))
   const q = (el: HTMLElement, label: string) => el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement
   const openMy = async () => {
     const el = await mount()

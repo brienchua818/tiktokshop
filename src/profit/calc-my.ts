@@ -23,8 +23,8 @@ import { RATES, pctText } from './calc'
  * figure sit next to its row on the sheet.
  */
 export const MY_DEFAULTS = {
-  /** RM per S$ (Wise mid-market, copy dated 27 Oct 2026). */
-  myrPerSgd: 3.19,
+  /** RM per S$: Brien, 21 Dec 2026, market 3.215 (was 3.19, Wise 27 Oct 2026). */
+  myrPerSgd: 3.21,
   /**
    * Commission, Lifestyle > Home Supplies > Home Decor, Marketplace seller,
    * from 31 Oct 2026 (TikTok Shop MY Academy). 8% SST included, as TikTok quotes it.

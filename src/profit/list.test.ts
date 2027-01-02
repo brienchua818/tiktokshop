@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseDelimited, readXlsx, readSheetFile, type Grid } from './sheet'
 import { findHeader, guessCurrency, guessMapping, guessUnit, matchPainting, priceMy, priceSg, readItems, summarise, toCsv, type MySettings, type SgSettings } from './list'
-import { targetPrice, unitCosts, listPrice } from './calc'
+import { DEFAULT_RATES, setRates, targetPrice, unitCosts, listPrice } from './calc'
 import { MY_RATES, myCosts, myListPrice, myNet, type MyInput } from './calc-my'
+
+// The hand-worked figures below use RM3.19 and CN¥5.2 per S$, the rates in force when they were worked (to 21 Dec 2026).
+beforeAll(() => setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 }))
+afterAll(() => setRates(null))
 
 // A small zip writer for the tests: stored (method 0) or deflated (method 8) entries.
 async function makeZip(files: Record<string, string>, deflate = false): Promise<Uint8Array> {

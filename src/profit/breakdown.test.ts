@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { inCents, myPriceBreakdown, sgBreakdown, type PriceBreakdown } from './breakdown'
-import { netProfit, unitCosts, type CostInput } from './calc'
+import { DEFAULT_RATES, netProfit, setRates, unitCosts, type CostInput } from './calc'
 import { afterEach, beforeEach } from 'vitest'
 import { MY_DEFAULTS, MY_RATES, PAINTING_SIZES, myCosts, myListPrice, myNet, setMyRates } from './calc-my'
 import { loadMyFields, myInputOf } from './ProfitMY'
@@ -48,9 +48,15 @@ describe('Singapore breakdown', () => {
 
 describe('Malaysia breakdown', () => {
   // These prices were read off QUICK PRICE - MY when freight was CN¥580 per CBM (to 20 Dec 2026);
-  // the sheet's formula is what they check, so they keep that rate.
-  beforeEach(() => setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580 }))
-  afterEach(() => setMyRates(null))
+  // the sheet's formula is what they check, so they keep that rate, and RM3.19 / CN¥5.2 per S$ (to 21 Dec).
+  beforeEach(() => {
+    setMyRates({ ...MY_DEFAULTS, freightCnyPerCbm: 580, myrPerSgd: 3.19 })
+    setRates({ ...DEFAULT_RATES, cnyPerSgd: 5.2 })
+  })
+  afterEach(() => {
+    setMyRates(null)
+    setRates(null)
+  })
   const at = (name: string, cost: number, jd = true) => {
     const s = PAINTING_SIZES.find((x) => x.name === name)!
     const f = loadMyFields()

@@ -4,10 +4,10 @@
   "projects": [
     {
       "blob": "scheduler.enc",
-      "blobSha256": "d18c6c302f7cbafc4d725358db22e0c673c4370b1a5fb5994e96442c859ec960",
+      "blobSha256": "3959d5dbda5984a9014e1471759cb9399269c79b2f9ee3e64153310ad5f48254",
       "branch": "main",
       "build": "771d73a 2027-01-02",
-      "createdAt": "2027-01-02T00:23:46Z",
+      "createdAt": "2027-01-02T00:25:15Z",
       "deploymentIds": [
         "AKfycbw9tyJVVbNwkrZOkYf4nblhAqB9yqD7CVU3QKfdvwQ8PbxyIICNLjmMgKFczQRVrQI",
         "AKfycbxfInyJJEhK86WrCS9PxnlYRrZrbfTSX0VxmYHrMsSCVzsICkSADeulpwSFEQ7nwHoY"
@@ -59,7 +59,7 @@
       ],
       "force": false,
       "keyFp": "c6d470d1d0a4d505",
-      "mode": "preview",
+      "mode": "apply",
       "name": "scheduler",
       "scriptId": "1xXu1aHkg4hLGF8BNS_7hGqF6yVh5GUFp4ORv46Nztg3SW46zfDSw4lAM",
       "title": "Scheduler"
